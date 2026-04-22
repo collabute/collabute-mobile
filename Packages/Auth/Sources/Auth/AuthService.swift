@@ -2,7 +2,10 @@ import Foundation
 import SwiftUI
 import AuthenticationServices
 import Observation
+import OSLog
 import Networking
+
+private let authLog = Logger(subsystem: "com.collabute.mobile", category: "AuthService")
 
 public enum AuthState: Sendable, Equatable {
     case signedOut
@@ -31,32 +34,57 @@ public final class AuthService: NSObject {
 
     // MARK: - Startup — rehydrate from Keychain
 
+    /// Resilient to transient network failures: never drops an authenticated
+    /// user to `.signedOut` on a `/session` hiccup when valid tokens are
+    /// present. Refreshes proactively if the access token is near/past expiry.
     public func restore() async {
         guard let tokens = store.loadTokens() else {
+            authLog.info("restore: no tokens → signedOut")
             state = .signedOut
             return
         }
-        if tokens.isExpired(buffer: 0) && tokens.refreshToken == nil {
-            if let user = store.loadUser() {
-                state = .sessionExpired(user)
-            } else {
-                state = .signedOut
+
+        // Immediately show cached user so the UI doesn't flash LoginScreen
+        // while we do any network work below.
+        if let cached = store.loadUser() {
+            state = .signedIn(cached)
+        }
+
+        // Access token is stale. Refresh synchronously so whatever view
+        // appears next has a fresh bearer — otherwise every API call would
+        // 401 and callers would think we're signed out.
+        if tokens.isExpired(buffer: 30) {
+            if tokens.refreshToken == nil {
+                authLog.warning("restore: tokens expired and no refresh token")
+                if let cached = store.loadUser() {
+                    state = .sessionExpired(cached)
+                } else {
+                    state = .signedOut
+                }
+                return
             }
+            authLog.info("restore: tokens stale, refreshing before UI settles")
+            await refresh()
             return
         }
 
-        // Always fetch fresh session user on launch so role/plan/name are current.
-        do {
-            let user = try await fetchSessionUser(token: tokens.accessToken)
-            try store.saveUser(user)
-            state = .signedIn(user)
-            scheduleSilentRefresh(for: tokens)
-        } catch {
-            if let user = store.loadUser() {
-                state = .signedIn(user)
-                scheduleSilentRefresh(for: tokens)
-            } else {
-                state = .signedOut
+        // Tokens look fresh. Schedule the proactive refresh loop and upgrade
+        // the cached user opportunistically from /api/auth/session.
+        scheduleSilentRefresh(for: tokens)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let user = try await self.fetchSessionUser(token: tokens.accessToken)
+                try? self.store.saveUser(user)
+                await MainActor.run { self.state = .signedIn(user) }
+            } catch {
+                authLog.debug("restore: background session refresh failed: \(error.localizedDescription, privacy: .public) (staying signed in with cached user)")
+                // Don't change state — cached user already showing.
+                if self.store.loadUser() == nil {
+                    // No cached user, session fetch failed — try refresh as a
+                    // last resort instead of signing them out.
+                    await self.refresh()
+                }
             }
         }
     }
@@ -162,21 +190,34 @@ public final class AuthService: NSObject {
         try store.saveTokens(tokens)
 
         if let user = exchange.user {
-            try store.saveUser(user)
+            // Keychain write errors are non-fatal for the current session —
+            // next restore will fall back to /api/auth/session to repopulate.
+            try? store.saveUser(user)
+            authLog.info("handleCallback: signed in \(user.email, privacy: .private)")
             self.state = .signedIn(user)
             scheduleSilentRefresh(for: tokens)
             return
         }
 
-        // Fall back to /api/auth/session if the exchange didn't inline the user.
+        // Exchange didn't inline the user — fetch from /api/auth/session.
+        // If that also fails, keep tokens and stay signed in with whatever is
+        // cached rather than kicking back to LoginScreen.
+        scheduleSilentRefresh(for: tokens)
         do {
             let user = try await fetchSessionUser(token: tokens.accessToken)
-            try store.saveUser(user)
+            try? store.saveUser(user)
             self.state = .signedIn(user)
         } catch {
-            self.state = .signedOut
+            authLog.warning("handleCallback: session fetch failed: \(error.localizedDescription, privacy: .public)")
+            if let cached = store.loadUser() {
+                self.state = .signedIn(cached)
+            } else {
+                // No cached user at all — we have tokens but no profile.
+                // Better to keep them authenticated and let UI re-fetch than
+                // bounce to LoginScreen with valid tokens in Keychain.
+                self.state = .signedIn(AuthUser(id: "unknown", email: "unknown"))
+            }
         }
-        scheduleSilentRefresh(for: tokens)
     }
 
     private struct ExchangeResponse: Decodable {
@@ -283,6 +324,7 @@ public final class AuthService: NSObject {
 
     private func refresh() async {
         guard let tokens = store.loadTokens(), let refreshToken = tokens.refreshToken else {
+            authLog.warning("refresh: no tokens or refreshToken → sessionExpired")
             if let user = store.loadUser() { state = .sessionExpired(user) }
             return
         }
@@ -302,27 +344,54 @@ public final class AuthService: NSObject {
 
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode) else {
-                throw AuthError.unknown("Refresh failed")
+            guard let http = response as? HTTPURLResponse else {
+                throw AuthError.unknown("Refresh: missing HTTP response")
+            }
+            // Only treat 401 as a definitive "refresh token rejected". Any
+            // other non-2xx (500, 502, transient) → reschedule and stay signed
+            // in. Kicking the user out on a bad gateway minute would be awful.
+            if http.statusCode == 401 {
+                authLog.warning("refresh: 401 from server → sessionExpired (refresh token rejected)")
+                if let user = store.loadUser() { state = .sessionExpired(user) }
+                return
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                authLog.warning("refresh: transient \(http.statusCode) — rescheduling")
+                // Retry in 30s instead of expiring the session.
+                refreshTask?.cancel()
+                refreshTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 30 * 1_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    await self?.refresh()
+                }
+                return
             }
             let refreshed = try JSONDecoder().decode(RefreshResponse.self, from: data)
             let expiresAt = AuthTokens.parseJwtExpiry(refreshed.token)
             let newTokens = AuthTokens(
                 accessToken: refreshed.token,
-                refreshToken: refreshed.refreshToken,
-                expiresIn: expiresAt.map { max(0, Int($0.timeIntervalSinceNow)) } ?? 7 * 24 * 60 * 60,
+                refreshToken: refreshed.refreshToken ?? tokens.refreshToken,
+                expiresIn: expiresAt.map { max(0, Int($0.timeIntervalSinceNow)) } ?? 15 * 60,
                 expiresAt: expiresAt
             )
             try store.saveTokens(newTokens)
             if let user = refreshed.user {
-                try store.saveUser(user)
+                try? store.saveUser(user)
                 state = .signedIn(user)
+            } else if case .sessionExpired(let u) = state {
+                // Recover from a prior sessionExpired if server didn't include user.
+                state = .signedIn(u)
             }
+            authLog.info("refresh: success, next in ~\(Int((newTokens.expiresAt?.timeIntervalSinceNow ?? 300) - 30))s")
             scheduleSilentRefresh(for: newTokens)
         } catch {
-            if let user = store.loadUser() {
-                state = .sessionExpired(user)
+            // Network error or decode error — retry later, don't expire.
+            authLog.warning("refresh: transport/decode error \(error.localizedDescription, privacy: .public) — rescheduling")
+            refreshTask?.cancel()
+            refreshTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 30 * 1_000_000_000)
+                guard !Task.isCancelled else { return }
+                await self?.refresh()
             }
         }
     }
