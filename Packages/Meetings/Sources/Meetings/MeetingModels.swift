@@ -49,7 +49,9 @@ public struct MeetingListItem: Codable, Sendable, Identifiable, Hashable {
     public let participantCount: Int
     public let taskCount: Int
     public let hasTranscription: Bool
-    public let mode: MeetingMode
+    // Optional because older meeting-service builds omit `mode` from the list response.
+    // Treat missing as .standard at the call site.
+    public let mode: MeetingMode?
     public let participantsPreview: [MeetingParticipantPreview]?
     public let viewerAccess: MeetingViewerAccess?
 
@@ -57,7 +59,7 @@ public struct MeetingListItem: Codable, Sendable, Identifiable, Hashable {
         id: String, title: String?, source: MeetingSource, status: MeetingStatus,
         scheduledStart: Date?, actualStart: Date?, actualEnd: Date?, createdAt: Date,
         participantCount: Int, taskCount: Int, hasTranscription: Bool,
-        mode: MeetingMode, participantsPreview: [MeetingParticipantPreview]?,
+        mode: MeetingMode?, participantsPreview: [MeetingParticipantPreview]?,
         viewerAccess: MeetingViewerAccess?
     ) {
         self.id = id; self.title = title; self.source = source; self.status = status
@@ -90,7 +92,9 @@ public struct MeetingDetail: Codable, Sendable, Identifiable, Hashable {
     public let participantCount: Int
     public let taskCount: Int
     public let hasTranscription: Bool
-    public let mode: MeetingMode
+    // Optional because older meeting-service builds omit `mode` from the detail response.
+    // Treat missing as .standard at the call site.
+    public let mode: MeetingMode?
     public let participantsPreview: [MeetingParticipantPreview]?
     // MeetingDetail-only
     public let brief: String?
