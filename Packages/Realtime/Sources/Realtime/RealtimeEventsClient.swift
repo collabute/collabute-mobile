@@ -74,9 +74,6 @@ public final class RealtimeEventsClient {
                 .reconnectWaitMax(30),
                 .compress,
                 .log(false),
-                // Bearer header instead of auth payload — prevents tokens from
-                // landing in any URL-style log path (polling fallback, redirects).
-                .extraHeaders(["Authorization": "Bearer \(token)"]),
             ]
         )
         self.manager = manager
@@ -84,12 +81,11 @@ public final class RealtimeEventsClient {
         self.socket = socket
 
         installHandlers(socket)
-        socket.connect()
+        // Meeting-service reads `handshake.auth.token`. forceWebsockets prevents
+        // the polling fallback from putting this payload into a URL query.
+        socket.connect(withPayload: ["token": token])
 
-        // Subscribe to user-scoped events so the server routes real-time
-        // updates (inbox, task changes, meeting status) to this socket. The
-        // server authenticates via the Authorization header, not the payload.
-        socket.emit("user:subscribe")
+        socket.emit("user:subscribe", ["token": token])
     }
 
     public func disconnect() {

@@ -74,6 +74,11 @@ public actor AudioCaptureService {
         processor.makeStream()
     }
 
+    /// Normalized 0…1 RMS level per input buffer. Use to drive a live waveform.
+    public func levels() -> AsyncStream<Double> {
+        processor.makeLevelStream()
+    }
+
     public func start(meetingId: String) async throws {
         guard state != .running else { return }
         if Self.currentPermission() != .granted {

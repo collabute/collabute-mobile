@@ -1,6 +1,9 @@
 import Foundation
 import SocketIO
 import Observation
+import OSLog
+
+private let audioWsLog = Logger(subsystem: "com.collabute.mobile", category: "AudioStream")
 
 /// Socket.IO wrapper mirroring the desktop's `AudioStreamClient`.
 ///
@@ -62,6 +65,8 @@ public final class AudioStreamClient {
 
         connectionState = .connecting
 
+        audioWsLog.info("connect → \(self.wsBaseURL.absoluteString, privacy: .public) meeting=\(self.meetingId, privacy: .public)")
+
         let manager = SocketManager(
             socketURL: wsBaseURL,
             config: [
@@ -72,9 +77,6 @@ public final class AudioStreamClient {
                 .reconnectWaitMax(5),
                 .compress,
                 .log(false),
-                // Auth via HTTP header so the token never appears in a URL
-                // query (polling fallback, redirect chains, proxy logs).
-                .extraHeaders(["Authorization": "Bearer \(token)"]),
             ]
         )
         self.manager = manager
@@ -84,7 +86,10 @@ public final class AudioStreamClient {
 
         installHandlers(socket)
 
-        socket.connect()
+        // Meeting-service reads `client.handshake.auth.token`; the Authorization
+        // header path doesn't exist server-side. forceWebsockets(true) prevents
+        // the polling fallback that would put this in a URL query.
+        socket.connect(withPayload: ["token": token])
     }
 
     public func sendChunk(_ payload: AudioChunkPayload) {
@@ -118,40 +123,61 @@ public final class AudioStreamClient {
 
     private func installHandlers(_ socket: SocketIOClient) {
         socket.on(clientEvent: .connect) { [weak self] _, _ in
+            audioWsLog.info("socket .connect")
             Task { @MainActor in self?.onConnect() }
         }
-        socket.on(clientEvent: .disconnect) { [weak self] _, _ in
+        socket.on(clientEvent: .disconnect) { [weak self] data, _ in
+            let reason = (data.first as? String) ?? "unknown"
+            audioWsLog.info("socket .disconnect reason=\(reason, privacy: .public)")
             Task { @MainActor in self?.onDisconnect() }
         }
         socket.on(clientEvent: .error) { [weak self] data, _ in
             let message = (data.first as? String) ?? "Socket error"
+            audioWsLog.error("socket .error: \(message, privacy: .public)")
             Task { @MainActor in self?.onError(message) }
         }
         socket.on(clientEvent: .reconnect) { [weak self] _, _ in
+            audioWsLog.info("socket .reconnect → rejoining meeting")
             Task { @MainActor in self?.onConnect() } // rejoin on reconnect
         }
         socket.on(clientEvent: .reconnectAttempt) { [weak self] data, _ in
             let attempt = (data.first as? Int) ?? 0
+            audioWsLog.info("socket .reconnectAttempt attempt=\(attempt)")
             Task { @MainActor in self?.connectionState = .reconnecting(attempt: attempt) }
         }
 
         socket.on(WSEvents.Server.transcriptRealtime) { [weak self] data, _ in
-            guard let payload = data.first as? [String: Any] else { return }
-            guard let segment = Self.decodeTranscript(payload) else { return }
+            guard let payload = data.first as? [String: Any] else {
+                audioWsLog.warning("transcript:realtime with non-dict payload")
+                return
+            }
+            guard let segment = Self.decodeTranscript(payload) else {
+                audioWsLog.warning("transcript:realtime decode failed — keys: \(payload.keys.joined(separator: ","), privacy: .public)")
+                return
+            }
+            audioWsLog.info("transcript isFinal=\(segment.isFinal) \"\(segment.text.prefix(40), privacy: .private)\"")
             Task { @MainActor in self?.emitTranscript(segment) }
         }
 
-        socket.on(WSEvents.Server.meetingJoined) { _, _ in }
+        socket.on(WSEvents.Server.meetingJoined) { data, _ in
+            audioWsLog.info("meeting:joined ack received")
+            _ = data
+        }
         socket.on(WSEvents.Server.error) { [weak self] data, _ in
             let message = (data.first as? [String: Any])?["message"] as? String ?? "Backend error"
+            audioWsLog.error("server error event: \(message, privacy: .public)")
             Task { @MainActor in self?.onError(message) }
         }
     }
 
     private func onConnect() {
         connectionState = .connected
+        audioWsLog.info("emit meeting:join meetingId=\(self.meetingId, privacy: .public)")
         socket?.emit(WSEvents.Client.meetingJoin, ["meetingId": meetingId])
-        if !chunkQueue.isEmpty { scheduleFlush() }
+        if !chunkQueue.isEmpty {
+            audioWsLog.info("draining queued chunks=\(self.chunkQueue.count)")
+            scheduleFlush()
+        }
     }
 
     private func onDisconnect() {
@@ -214,5 +240,6 @@ public final class AudioStreamClient {
         for chunk in toSend {
             socket.emit(WSEvents.Client.audioChunk, chunk.asDictionary())
         }
+        audioWsLog.debug("flushed \(toSend.count) chunks seq=\(toSend.last?.sequenceNumber ?? -1)")
     }
 }

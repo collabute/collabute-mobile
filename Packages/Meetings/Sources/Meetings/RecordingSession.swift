@@ -1,8 +1,11 @@
 import Foundation
 import SwiftUI
 import Observation
+import OSLog
 import Audio
 import Networking
+
+private let recLog = Logger(subsystem: "com.collabute.mobile", category: "Recording")
 
 /// Orchestrates the full capture lifecycle for one meeting.
 ///
@@ -48,6 +51,8 @@ public final class RecordingSession: Identifiable {
     private var tickTask: Task<Void, Never>?
     private var chunkPumpTask: Task<Void, Never>?
     private var transcriptPumpTask: Task<Void, Never>?
+    private var levelPumpTask: Task<Void, Never>?
+    private var chunksSent: Int = 0
 
     public init(
         api: MeetingsAPI,
@@ -108,6 +113,7 @@ public final class RecordingSession: Identifiable {
 
         // 3. Connect WS (skipped if no token available — dev bypass path)
         if let token = await tokenProvider() {
+            recLog.info("creating AudioStreamClient meeting=\(meeting.id, privacy: .public)")
             let client = AudioStreamClient(wsBaseURL: wsBaseURL, token: token, meetingId: meeting.id)
             streamClient = client
             await client.connect()
@@ -117,8 +123,15 @@ public final class RecordingSession: Identifiable {
             chunkPumpTask = Task { [weak self] in
                 for await chunk in chunkStream {
                     guard !Task.isCancelled else { break }
-                    await MainActor.run { self?.streamClient?.sendChunk(chunk) }
+                    await MainActor.run {
+                        self?.streamClient?.sendChunk(chunk)
+                        self?.chunksSent += 1
+                        if let n = self?.chunksSent, n % 10 == 0 {
+                            recLog.debug("chunks sent=\(n)")
+                        }
+                    }
                 }
+                recLog.info("chunk pump ended")
             }
             // Pump transcripts from stream client
             let transcriptStream = client.transcripts()
@@ -127,6 +140,19 @@ public final class RecordingSession: Identifiable {
                     guard !Task.isCancelled else { break }
                     await MainActor.run { self?.handleTranscript(segment) }
                 }
+                recLog.info("transcript pump ended")
+            }
+        } else {
+            recLog.warning("no access token — skipping WS connect (dev bypass)")
+        }
+
+        // Pump mic RMS levels → audioLevel so the waveform reflects the user.
+        // Runs even without a WS token so preview works offline.
+        let levelStream = await captureService.levels()
+        levelPumpTask = Task { [weak self] in
+            for await level in levelStream {
+                guard !Task.isCancelled else { break }
+                await MainActor.run { self?.audioLevel = level }
             }
         }
 
@@ -145,6 +171,7 @@ public final class RecordingSession: Identifiable {
         startedAt = Date()
         startTicking()
         state = .recording
+        recLog.info("state → recording meeting=\(meeting.id, privacy: .public)")
     }
 
     public func togglePause() async {
@@ -162,13 +189,19 @@ public final class RecordingSession: Identifiable {
     }
 
     public func stop(save: Bool) async {
-        guard state != .stopping, state != .idle, !state.isFailure else { return }
+        guard state != .stopping, state != .idle, !state.isFailure else {
+            recLog.info("stop ignored — already in state=\(String(describing: self.state), privacy: .public)")
+            return
+        }
+        recLog.info("stop requested save=\(save)")
         state = .stopping
 
         await captureService.stop()
         chunkPumpTask?.cancel(); chunkPumpTask = nil
         transcriptPumpTask?.cancel(); transcriptPumpTask = nil
+        levelPumpTask?.cancel(); levelPumpTask = nil
         stopTicking()
+        audioLevel = 0
 
         if let client = streamClient {
             await client.finishAndDisconnect()
@@ -176,7 +209,12 @@ public final class RecordingSession: Identifiable {
         }
 
         if save, let id = meetingId {
-            do { _ = try await api.endMeeting(id: id) } catch { /* non-fatal */ }
+            do {
+                _ = try await api.endMeeting(id: id)
+                recLog.info("endMeeting ok id=\(id, privacy: .public)")
+            } catch {
+                recLog.warning("endMeeting failed: \(error.localizedDescription, privacy: .public)")
+            }
             state = .finished(meetingId: id)
         } else {
             state = .idle
@@ -184,6 +222,7 @@ public final class RecordingSession: Identifiable {
             startedAt = nil
             elapsed = 0
         }
+        recLog.info("stop complete — final state=\(String(describing: self.state), privacy: .public) chunksSent=\(self.chunksSent)")
     }
 
     public func cancelAndDiscard() async {
@@ -193,6 +232,7 @@ public final class RecordingSession: Identifiable {
     // MARK: - Transcript rolling
 
     private func handleTranscript(_ segment: LiveTranscriptSegment) {
+        recLog.info("transcript arrived isFinal=\(segment.isFinal) len=\(segment.text.count)")
         // Keep only the last two lines (mockup shows 2 max).
         if let last = latestTranscripts.last, last.id == segment.id {
             latestTranscripts[latestTranscripts.count - 1] = segment

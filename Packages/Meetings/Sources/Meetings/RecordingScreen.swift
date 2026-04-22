@@ -49,10 +49,24 @@ public struct RecordingScreen: View {
         switch session.state {
         case .idle, .preparing:
             preparingView
+        case .stopping:
+            stoppingView
         case .failed(let message):
             failureView(message)
         default:
             recordingView
+        }
+    }
+
+    private var stoppingView: some View {
+        VStack(spacing: 16) {
+            ProgressView().controlSize(.large).tint(.white)
+            Text("Finishing up…")
+                .font(.system(size: 14))
+                .foregroundStyle(CBColors.muted)
+            Text("Saving meeting and transcript")
+                .font(.system(size: 12))
+                .foregroundStyle(CBColors.mutedStrong)
         }
     }
 
@@ -187,8 +201,11 @@ public struct RecordingScreen: View {
     }
 
     private var visualization: some View {
-        WaveformVisualizer(isActive: session.state == .recording)
-            .padding(.horizontal, 24)
+        WaveformVisualizer(
+            isActive: session.state == .recording,
+            level: session.audioLevel
+        )
+        .padding(.horizontal, 24)
     }
 
     private var liveTranscriptStrip: some View {
@@ -230,7 +247,12 @@ public struct RecordingScreen: View {
             }
 
             Button {
-                Task { await session.stop(save: true); dismiss() }
+                // Fire-and-forget: switches the session into .stopping
+                // immediately so the UI swaps to the stoppingView on the next
+                // frame, rather than waiting for the endMeeting API call to
+                // return before anything visual changes. The onChange below
+                // pops the screen once .finished lands.
+                Task { await session.stop(save: true) }
             } label: {
                 ZStack {
                     Circle()
@@ -241,8 +263,10 @@ public struct RecordingScreen: View {
                         .fill(.white)
                         .frame(width: 26, height: 26)
                 }
+                .opacity(session.state == .stopping ? 0.5 : 1.0)
             }
             .buttonStyle(.plain)
+            .disabled(session.state == .stopping)
 
             glassCircleButton(
                 icon: session.state == .paused ? "play.fill" : "pause.fill",
@@ -250,6 +274,7 @@ public struct RecordingScreen: View {
             ) {
                 Task { await session.togglePause() }
             }
+            .disabled(session.state == .stopping)
         }
     }
 

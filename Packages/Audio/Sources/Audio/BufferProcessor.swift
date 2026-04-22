@@ -34,6 +34,7 @@ final class BufferProcessor: @unchecked Sendable {
     private var meetingId: String = ""
     private var sequenceNumber: Int = 0
     private var continuation: AsyncStream<AudioChunkPayload>.Continuation?
+    private var levelContinuation: AsyncStream<Double>.Continuation?
 
     init(sampleRate: Double, channels: AVAudioChannelCount, samplesPerChunk: Int) {
         self.sampleRateOut = sampleRate
@@ -52,6 +53,17 @@ final class BufferProcessor: @unchecked Sendable {
             cont.onTermination = { [weak self] _ in
                 self?.finish()
             }
+        }
+    }
+
+    /// Normalized 0…1 level per input buffer. High-frequency (60Hz-ish) so
+    /// consumers can drive a live waveform without polling.
+    func makeLevelStream() -> AsyncStream<Double> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(32)) { cont in
+            lock.lock()
+            levelContinuation?.finish()
+            levelContinuation = cont
+            lock.unlock()
         }
     }
 
@@ -75,6 +87,8 @@ final class BufferProcessor: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         continuation?.finish()
         continuation = nil
+        levelContinuation?.finish()
+        levelContinuation = nil
         accumulator.removeAll(keepingCapacity: false)
     }
 
@@ -102,6 +116,18 @@ final class BufferProcessor: @unchecked Sendable {
         let samplesPointer = channelData[0]
         let newSamples = UnsafeBufferPointer(start: samplesPointer, count: frameCount)
 
+        // Compute RMS on the fresh samples and normalize so 0 = silence,
+        // 1 ≈ loud speech. -30 dBFS as the noise floor gives a usable range
+        // for a visual meter without going hot on background hum.
+        var sumOfSquares: Float = 0
+        for i in 0..<frameCount {
+            let s = newSamples[i]
+            sumOfSquares += s * s
+        }
+        let rms = sqrtf(sumOfSquares / Float(frameCount))
+        let dbfs = rms > 0 ? 20 * log10f(rms) : -120
+        let normalized = max(0, min(1, Double((dbfs + 50) / 50)))  // -50..0 dB → 0..1
+
         lock.lock()
         accumulator.append(contentsOf: newSamples)
         var toEmit: [AudioChunkPayload] = []
@@ -114,9 +140,11 @@ final class BufferProcessor: @unchecked Sendable {
             sequenceNumber += 1
         }
         let streamCont = continuation
+        let levelCont = levelContinuation
         lock.unlock()
 
         for p in toEmit { streamCont?.yield(p) }
+        levelCont?.yield(normalized)
     }
 
     // MARK: - Private helpers
