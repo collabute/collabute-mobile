@@ -1,0 +1,22 @@
+# Xcode
+*.xcodeproj/
+!project.yml
+DerivedData/
+build/
+*.xcuserstate
+*.xcuserdatad
+xcuserdata/
+
+# SPM
+.build/
+.swiftpm/
+Packages/*/.build/
+Packages/*/.swiftpm/
+Package.resolved
+
+# macOS
+.DS_Store
+
+# Secrets (never commit)
+*.env
+.env.local
