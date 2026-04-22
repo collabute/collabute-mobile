@@ -5,9 +5,6 @@
 COLLABUTE_API_URL = https:/$()/collabute-gateway-dev.up.railway.app
 COLLABUTE_WS_URL = https:/$()/collabute-meeting-service-dev.up.railway.app
 
-INFOPLIST_KEY_CBApiURL = $(COLLABUTE_API_URL)
-INFOPLIST_KEY_CBWsURL = $(COLLABUTE_WS_URL)
-
 // APNs production environment for TestFlight + App Store builds
 APS_ENVIRONMENT = production
 
