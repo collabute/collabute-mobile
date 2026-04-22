@@ -1,0 +1,133 @@
+name: CollabuteMobile
+options:
+  bundleIdPrefix: com.collabute
+  deploymentTarget:
+    iOS: "26.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+  defaultConfig: Debug
+  xcodeVersion: "26.0"
+  groupSortPosition: top
+
+configs:
+  Debug: debug
+  Release: release
+
+configFiles:
+  Debug: Config/Debug.xcconfig
+  Release: Config/Release.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    DEVELOPMENT_TEAM: T5BZXCGCW8
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_STRICT_CONCURRENCY: complete
+    CLANG_ANALYZER_NONNULL: YES
+    CLANG_ENABLE_MODULES: YES
+    CLANG_ENABLE_OBJC_ARC: YES
+    ENABLE_BITCODE: NO
+
+packages:
+  DesignSystem:
+    path: Packages/DesignSystem
+  Networking:
+    path: Packages/Networking
+  Audio:
+    path: Packages/Audio
+  Auth:
+    path: Packages/Auth
+  Meetings:
+    path: Packages/Meetings
+  Tasks:
+    path: Packages/Tasks
+  Chat:
+    path: Packages/Chat
+  Profile:
+    path: Packages/Profile
+  Realtime:
+    path: Packages/Realtime
+
+targets:
+  CollabuteMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - "Resources/**/*.xcassets"
+      - path: App/Resources/Assets.xcassets
+    info:
+      path: App/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: Collabute
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIBackgroundModes:
+          - audio
+          - remote-notification
+        NSMicrophoneUsageDescription: Collabute captures your meeting audio so it can transcribe, summarize, and extract tasks.
+        NSCameraUsageDescription: Collabute uses the camera only if you attach a photo to a chat.
+        NSCalendarsUsageDescription: Collabute matches recordings to calendar events.
+        NSContactsUsageDescription: Collabute suggests attendees and assignees from your contacts.
+        NSSpeechRecognitionUsageDescription: Collabute can transcribe audio on-device when enabled in Settings.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.collabute.mobile.oauth
+            CFBundleURLSchemes:
+              - collabute-mobile
+        ITSAppUsesNonExemptEncryption: false
+    entitlements:
+      path: App/Resources/CollabuteMobile.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.collabute.mobile
+        aps-environment: $(APS_ENVIRONMENT)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.collabute.mobile
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+        SUPPORTS_MACCATALYST: NO
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGNING_ALLOWED: YES
+        CODE_SIGN_IDENTITY: "Apple Development"
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+        "CODE_SIGNING_REQUIRED[sdk=iphonesimulator*]": NO
+        "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES
+    dependencies:
+      - package: DesignSystem
+      - package: Networking
+      - package: Audio
+      - package: Auth
+      - package: Meetings
+      - package: Tasks
+      - package: Chat
+      - package: Profile
+      - package: Realtime
+    preBuildScripts:
+      - name: Guard Release URLs are HTTPS
+        runOnlyWhenInstalling: false
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$CONFIGURATION" = "Release" ]; then
+            if [[ "$COLLABUTE_API_URL" != https://* ]]; then
+              echo "error: Release requires https:// for COLLABUTE_API_URL, got: $COLLABUTE_API_URL"
+              exit 1
+            fi
+            if [[ "$COLLABUTE_WS_URL" != https://* && "$COLLABUTE_WS_URL" != wss://* ]]; then
+              echo "error: Release requires https:// or wss:// for COLLABUTE_WS_URL, got: $COLLABUTE_WS_URL"
+              exit 1
+            fi
+          fi
+    scheme:
+      testTargets: []
+      gatherCoverageData: false

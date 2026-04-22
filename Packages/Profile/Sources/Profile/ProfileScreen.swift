@@ -1,0 +1,343 @@
+import SwiftUI
+import DesignSystem
+import Auth
+
+public struct ProfileScreen: View {
+    let auth: AuthService
+    let teamAPI: TeamAPI
+    @State private var prefs: SettingsPrefs
+    @State private var permissions = PermissionsService()
+    @State private var members: [TeamMember] = []
+    @State private var isLoadingMembers = false
+
+    public init(auth: AuthService, teamAPI: TeamAPI, prefs: SettingsPrefs = SettingsPrefs()) {
+        self.auth = auth
+        self.teamAPI = teamAPI
+        _prefs = State(initialValue: prefs)
+    }
+
+    @State private var path: [ProfileRoute] = []
+
+    public var body: some View {
+        NavigationStack(path: $path) {
+            ScrollView {
+                VStack(spacing: 0) {
+                    header
+                    hero
+                    groups
+                    footerVersion
+                    Color.clear.frame(height: 120)
+                }
+            }
+            .background(CBColors.bg.ignoresSafeArea())
+            .navigationBarHidden(true)
+            .navigationDestination(for: ProfileRoute.self) { route in
+                route.view(prefs: prefs, permissions: permissions, auth: auth, teamAPI: teamAPI, members: members)
+            }
+        }
+        .onAppear {
+            permissions.refresh()
+            Task { await loadMembers() }
+        }
+        .task {
+            #if DEBUG
+            if let raw = ProcessInfo.processInfo.environment["CB_DEV_PROFILE_ROUTE"],
+               let route = ProfileRoute(debugName: raw) {
+                // Settings is a natural parent; push it first so Back works.
+                switch route {
+                case .appearance, .recording, .notifications, .ai, .integrations:
+                    path = [.settings, route]
+                default:
+                    path = [route]
+                }
+            }
+            #endif
+        }
+    }
+
+    // MARK: - Sections
+
+    @State private var showEditProfile = false
+
+    private var currentUser: AuthUser? {
+        switch auth.state {
+        case .signedIn(let u), .sessionExpired(let u): return u
+        default: return nil
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            Spacer().frame(width: 38, height: 38)
+            Spacer()
+            Text("Profile")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(CBColors.fg)
+            Spacer()
+            GlassPillButton(systemImage: "pencil") { showEditProfile = true }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .confirmationDialog("Edit profile", isPresented: $showEditProfile, titleVisibility: .visible) {
+            Button("Name") {}
+            Button("Photo") {}
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Profile editing is coming soon.")
+        }
+    }
+
+    private var displayName: String {
+        currentUser?.name ?? currentUser?.email ?? "—"
+    }
+    private var displayEmail: String {
+        currentUser?.email ?? "—"
+    }
+    private var displayRole: String? {
+        currentUser?.role?.capitalized
+    }
+    private var displayPlan: String? {
+        currentUser?.plan?.capitalized
+    }
+
+    private var hero: some View {
+        HStack(spacing: 16) {
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [CBColors.accent, CBColors.purple],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 74, height: 74)
+                    .shadow(color: CBColors.accent.opacity(0.4), radius: 14, y: 8)
+                Text(String(displayName.prefix(1)))
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(displayName)
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(CBColors.fg)
+                Text(displayEmail)
+                    .font(.system(size: 13))
+                    .foregroundStyle(CBColors.muted)
+                HStack(spacing: 6) {
+                    if let displayRole {
+                        Chip(displayRole, tint: .accent)
+                    }
+                    if let displayPlan {
+                        Chip(displayPlan, tint: .muted)
+                    }
+                }
+                .padding(.top, 6)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 16)
+        .padding(.bottom, 22)
+    }
+
+    private var groups: some View {
+        VStack(spacing: 0) {
+            SettingsGroup(label: "Workspace") {
+                if let orgName = currentUser?.organizationName {
+                    NavigationLink(value: ProfileRoute.members) {
+                        SettingsRow(
+                            systemImage: "folder",
+                            title: orgName,
+                            detail: "Workspace"
+                        ) { SettingsChevron() }
+                    }.buttonStyle(.plain)
+                }
+                NavigationLink(value: ProfileRoute.members) {
+                    SettingsRow(
+                        systemImage: "person.2",
+                        title: "Team members",
+                        detail: isLoadingMembers ? "Loading…" : "\(members.count) members"
+                    ) { SettingsChevron() }
+                }.buttonStyle(.plain)
+                NavigationLink(value: ProfileRoute.billing) {
+                    SettingsRow(
+                        systemImage: "sparkles",
+                        title: "Plan & billing",
+                        detail: displayPlan ?? "View plan"
+                    ) { SettingsChevron() }
+                }.buttonStyle(.plain)
+            }
+
+            SettingsGroup(label: "Preferences") {
+                NavigationLink(value: ProfileRoute.settings) {
+                    SettingsRow(
+                        systemImage: "gearshape",
+                        title: "Settings",
+                        detail: "Theme, notifications, recording"
+                    ) { SettingsChevron() }
+                }.buttonStyle(.plain)
+                NavigationLink(value: ProfileRoute.permissions) {
+                    SettingsRow(
+                        systemImage: "mic",
+                        title: "Permissions",
+                        detail: "Mic, notifications, calendar"
+                    ) { SettingsChevron() }
+                }.buttonStyle(.plain)
+                SettingsRow(
+                    systemImage: "clock",
+                    title: TimeZone.current.identifier.replacingOccurrences(of: "_", with: " "),
+                    detail: "Detected from device"
+                ) { EmptyView() }
+            }
+
+            SettingsGroup(label: "Support") {
+                SettingsRow(systemImage: "bubble.left",    title: "Help center",      action: {}) { SettingsChevron() }
+                SettingsRow(systemImage: "envelope",       title: "Send feedback",    action: {}) { SettingsChevron() }
+                SettingsRow(
+                    systemImage: "square.and.arrow.up",
+                    title: "Invite teammate",
+                    detail: "Share Collabute",
+                    action: {}
+                ) { SettingsChevron() }
+            }
+
+            SettingsGroup {
+                SettingsRow(
+                    systemImage: "xmark.circle",
+                    title: "Sign out",
+                    danger: true,
+                    action: { auth.signOut() }
+                ) { EmptyView() }
+            }
+        }
+    }
+
+    private var footerVersion: some View {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        return Text("Collabute for iOS · \(version) (\(build))")
+            .font(.system(size: 11))
+            .foregroundStyle(CBColors.muted)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 4)
+            .padding(.bottom, 20)
+    }
+
+    private func loadMembers() async {
+        isLoadingMembers = true
+        defer { isLoadingMembers = false }
+        do {
+            members = try await teamAPI.listMembers()
+        } catch {
+            // Silently fail — the UI shows a fallback state.
+        }
+    }
+}
+
+// MARK: - Routes
+
+public enum ProfileRoute: Hashable {
+    case settings
+    case appearance
+    case recording
+    case notifications
+    case ai
+    case integrations
+    case permissions
+    case members
+    case billing
+
+    init?(debugName: String) {
+        switch debugName {
+        case "settings":      self = .settings
+        case "appearance":    self = .appearance
+        case "recording":     self = .recording
+        case "notifications": self = .notifications
+        case "ai":            self = .ai
+        case "integrations":  self = .integrations
+        case "permissions":   self = .permissions
+        default:              return nil
+        }
+    }
+
+    @MainActor
+    @ViewBuilder
+    func view(prefs: SettingsPrefs, permissions: PermissionsService, auth: AuthService, teamAPI: TeamAPI, members: [TeamMember]) -> some View {
+        switch self {
+        case .settings:      SettingsHomeView(prefs: prefs, auth: auth, teamAPI: teamAPI)
+        case .appearance:    AppearanceScreen(prefs: prefs)
+        case .recording:     RecordingSettingsScreen(prefs: prefs)
+        case .notifications: NotificationsSettingsScreen(prefs: prefs)
+        case .ai:            AISettingsScreen(prefs: prefs)
+        case .integrations:  IntegrationsSettingsScreen(teamAPI: teamAPI)
+        case .permissions:   PermissionsScreen(prefs: prefs, permissions: permissions)
+        case .members:       TeamMembersScreen(members: members)
+        case .billing:       ComingSoonScreen(title: "Billing")
+        }
+    }
+}
+
+private struct ComingSoonScreen: View {
+    let title: String
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(spacing: 0) {
+            SettingsTopBar(title: title) { dismiss() }
+            VStack(spacing: 10) {
+                Image(systemName: "hourglass")
+                    .font(.system(size: 32))
+                    .foregroundStyle(CBColors.muted)
+                Text("Coming soon")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(CBColors.fg)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(CBColors.bg.ignoresSafeArea())
+        .navigationBarHidden(true)
+    }
+}
+
+private struct TeamMembersScreen: View {
+    let members: [TeamMember]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SettingsTopBar(title: "Team members") { dismiss() }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    pageHeader("Team members", subtitle: "People in your workspace.")
+
+                    if members.isEmpty {
+                        Text("No members found.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(CBColors.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                    } else {
+                        SettingsGroup {
+                            ForEach(members) { member in
+                                SettingsRow(
+                                    title: member.name ?? member.email,
+                                    detail: member.role.capitalized,
+                                    leading: {
+                                        Avatar(
+                                            name: member.name ?? member.email,
+                                            size: 32,
+                                            seed: member.email.hashValue
+                                        )
+                                    }
+                                ) { EmptyView() }
+                            }
+                        }
+                    }
+
+                    Color.clear.frame(height: 120)
+                }
+            }
+        }
+        .background(CBColors.bg.ignoresSafeArea())
+        .navigationBarHidden(true)
+    }
+}

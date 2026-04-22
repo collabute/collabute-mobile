@@ -1,0 +1,183 @@
+import SwiftUI
+import DesignSystem
+import Auth
+import Networking
+import Chat
+import Meetings
+import Tasks
+import Profile
+import Realtime
+
+@main
+struct CollabuteApp: App {
+    @UIApplicationDelegateAdaptor(CollabuteAppDelegate.self) private var appDelegate
+
+    @State private var auth: AuthService
+    @State private var meetingsStore: MeetingsStore
+    @State private var tasksStore: TasksStore
+    @State private var chatHomeSession: ChatSession
+    @State private var notificationCenter: CBNotificationCenter
+    @State private var realtime: RealtimeEventsClient
+    @State private var pushService: PushService
+    @State private var teamAPI: TeamAPI
+    @State private var pendingDeepLink: TapTarget?
+    private let chatClient: ChatClient
+    private let makeRecordingSession: () -> RecordingSession
+
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        UIView.appearance().overrideUserInterfaceStyle = .dark
+
+        let auth = AuthService()
+        // Capture a weak ref to avoid a retain cycle: the APIClient lives for the
+        // app's lifetime, and its tokenProvider closure would otherwise strongly
+        // hold onto AuthService forever.
+        let apiClient = APIClient { [weak auth] in
+            await MainActor.run { auth?.currentAccessToken() }
+        }
+        let meetingsAPI = MeetingsAPI(client: apiClient)
+        let tasksAPI = TasksAPI(client: apiClient)
+        let chatClient = ChatClient { [weak auth] in
+            await MainActor.run { auth?.currentAccessToken() }
+        }
+        let meetingsStore = MeetingsStore(api: meetingsAPI)
+        let tasksStore = TasksStore(api: tasksAPI)
+        let notificationCenter = CBNotificationCenter()
+        let realtime = RealtimeEventsClient(tokenProvider: { [weak auth] in
+            await MainActor.run { auth?.currentAccessToken() }
+        })
+        let pushService = PushService(apiClient: apiClient, center: notificationCenter)
+        let teamAPI = TeamAPI(client: apiClient)
+
+        _auth = State(initialValue: auth)
+        _meetingsStore = State(initialValue: meetingsStore)
+        _tasksStore = State(initialValue: tasksStore)
+        _chatHomeSession = State(initialValue: ChatSession(
+            client: chatClient,
+            endpoint: .general,
+            suggestions: ChatSession.homeSuggestions,
+            emptyStateHeadline: "Ask across every meeting, transcript and task."
+        ))
+        _notificationCenter = State(initialValue: notificationCenter)
+        _realtime = State(initialValue: realtime)
+        _pushService = State(initialValue: pushService)
+        _teamAPI = State(initialValue: teamAPI)
+        self.chatClient = chatClient
+        self.makeRecordingSession = { [weak auth] in
+            RecordingSession(
+                api: meetingsAPI,
+                tokenProvider: { [weak auth] in
+                    await MainActor.run { auth?.currentAccessToken() }
+                }
+            )
+        }
+
+        // Fan-out hooks: realtime events update feature stores in place.
+        notificationCenter.onMeetingStatusChange = { [weak meetingsStore] _ in
+            Task { await meetingsStore?.refresh() }
+        }
+        notificationCenter.onTaskUpdated = { [weak tasksStore] _ in
+            Task { await tasksStore?.refresh() }
+        }
+        notificationCenter.onTaskExtracted = { [weak tasksStore] _ in
+            Task { await tasksStore?.refresh() }
+        }
+
+        // Bridge delegate → service so APNs callbacks flow through.
+        CollabuteAppDelegate.pushService = pushService
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootView(
+                auth: auth,
+                meetingsStore: meetingsStore,
+                tasksStore: tasksStore,
+                chatHomeSession: chatHomeSession,
+                chatClient: chatClient,
+                teamAPI: teamAPI,
+                notificationCenter: notificationCenter,
+                makeRecordingSession: makeRecordingSession
+            )
+                .preferredColorScheme(.dark)
+                .tint(CBColors.accent)
+                .overlay(alignment: .top) {
+                    ToastHost(center: notificationCenter)
+                        .allowsHitTesting(!notificationCenter.toasts.isEmpty)
+                }
+                .onOpenURL { url in
+                    #if DEBUG
+                    if url.host == "dev", url.pathComponents.dropFirst().first == "meeting",
+                       let id = url.pathComponents.last,
+                       !id.isEmpty,
+                       id.rangeOfCharacter(from: .alphanumerics.inverted) == nil {
+                        meetingsStore.openMeetingFromDeepLink(id: id)
+                        return
+                    }
+                    #endif
+                    Task { @MainActor in
+                        do {
+                            try await auth.handleCallback(url: url)
+                        } catch {
+                            // Surface so the login screen can render the error —
+                            // silently swallowing hides crafted/stale callbacks.
+                            auth.markCallbackError(error)
+                        }
+                    }
+                }
+                .onChange(of: auth.state) { _, newState in handleAuthChange(newState) }
+                .onChange(of: scenePhase) { _, newPhase in handleScenePhase(newPhase) }
+                .task {
+                    await auth.restore()
+                    if case .signedIn = auth.state {
+                        await realtime.connect()
+                        await pushService.requestAndRegister()
+                    }
+                    notificationCenter.onNavigate = { [weak meetingsStore, weak tasksStore] target in
+                        DispatchQueue.main.async {
+                            switch target {
+                            case .meeting(let id):
+                                meetingsStore?.openMeetingFromDeepLink(id: id)
+                            case .task(let id):
+                                tasksStore?.pendingDeepLinkTaskId = id
+                            case .inbox, .url:
+                                break
+                            }
+                        }
+                    }
+                    let stream = realtime.events()
+                    for await event in stream {
+                        notificationCenter.ingest(event)
+                    }
+                }
+        }
+    }
+
+    // MARK: - Lifecycle
+
+    private func handleAuthChange(_ newState: AuthState) {
+        switch newState {
+        case .signedIn:
+            Task {
+                await realtime.connect()
+                await pushService.requestAndRegister()
+            }
+        case .signedOut, .sessionExpired:
+            Task {
+                await pushService.unregister()
+                realtime.disconnect()
+                notificationCenter.clearAll()
+            }
+        case .signingIn:
+            break
+        }
+    }
+
+    private func handleScenePhase(_ phase: ScenePhase) {
+        guard case .signedIn = auth.state else { return }
+        if phase == .active {
+            Task { await realtime.connect() }
+        }
+    }
+}

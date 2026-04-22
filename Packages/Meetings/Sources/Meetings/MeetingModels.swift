@@ -1,0 +1,141 @@
+import Foundation
+
+public enum MeetingStatus: String, Codable, Sendable {
+    case scheduled   = "SCHEDULED"
+    case inProgress  = "IN_PROGRESS"
+    case processing  = "PROCESSING"
+    case completed   = "COMPLETED"
+    case failed      = "FAILED"
+}
+
+public enum MeetingSource: String, Codable, Sendable {
+    case manual     = "MANUAL"
+    case googleMeet = "GOOGLE_MEET"
+    case zoom       = "ZOOM"
+}
+
+public enum MeetingMode: String, Codable, Sendable {
+    case standard    = "STANDARD"
+    case meetingRoom = "MEETING_ROOM"
+}
+
+public enum MeetingParticipantAvatarSource: String, Codable, Sendable {
+    case google   = "google"
+    case fallback = "fallback"
+}
+
+public struct MeetingParticipantPreview: Codable, Sendable, Hashable {
+    public let email: String?
+    public let displayName: String?
+    public let avatarUrl: String?
+    public let avatarSource: MeetingParticipantAvatarSource?
+}
+
+public struct MeetingViewerAccess: Codable, Sendable, Hashable {
+    public let kind: String
+    public let canShare: Bool?
+    public let canRegenerateSummary: Bool?
+}
+
+public struct MeetingListItem: Codable, Sendable, Identifiable, Hashable {
+    public let id: String
+    public let title: String?
+    public let source: MeetingSource
+    public let status: MeetingStatus
+    public let scheduledStart: Date?
+    public let actualStart: Date?
+    public let actualEnd: Date?
+    public let createdAt: Date
+    public let participantCount: Int
+    public let taskCount: Int
+    public let hasTranscription: Bool
+    public let mode: MeetingMode
+    public let participantsPreview: [MeetingParticipantPreview]?
+    public let viewerAccess: MeetingViewerAccess?
+
+    public init(
+        id: String, title: String?, source: MeetingSource, status: MeetingStatus,
+        scheduledStart: Date?, actualStart: Date?, actualEnd: Date?, createdAt: Date,
+        participantCount: Int, taskCount: Int, hasTranscription: Bool,
+        mode: MeetingMode, participantsPreview: [MeetingParticipantPreview]?,
+        viewerAccess: MeetingViewerAccess?
+    ) {
+        self.id = id; self.title = title; self.source = source; self.status = status
+        self.scheduledStart = scheduledStart; self.actualStart = actualStart; self.actualEnd = actualEnd
+        self.createdAt = createdAt; self.participantCount = participantCount
+        self.taskCount = taskCount; self.hasTranscription = hasTranscription
+        self.mode = mode; self.participantsPreview = participantsPreview
+        self.viewerAccess = viewerAccess
+    }
+}
+
+public struct MeetingParticipant: Codable, Sendable, Identifiable, Hashable {
+    public let id: String
+    public let displayName: String
+    public let email: String?
+    public let matchedUserId: String?
+    public let avatarUrl: String?
+}
+
+public struct MeetingDetail: Codable, Sendable, Identifiable, Hashable {
+    // MeetingListItem fields
+    public let id: String
+    public let title: String?
+    public let source: MeetingSource
+    public let status: MeetingStatus
+    public let scheduledStart: Date?
+    public let actualStart: Date?
+    public let actualEnd: Date?
+    public let createdAt: Date
+    public let participantCount: Int
+    public let taskCount: Int
+    public let hasTranscription: Bool
+    public let mode: MeetingMode
+    public let participantsPreview: [MeetingParticipantPreview]?
+    // MeetingDetail-only
+    public let brief: String?
+    public let participants: [MeetingParticipant]
+}
+
+public struct TranscriptSegmentResponse: Codable, Sendable, Identifiable, Hashable {
+    public let id: String
+    public let text: String
+    public let startTime: Double
+    public let endTime: Double
+    public let speakerLabel: String?
+    public let speakerId: String?
+}
+
+public struct MeetingTranscriptResponse: Codable, Sendable, Hashable {
+    public let meetingId: String
+    public let fullText: String
+    public let segments: [TranscriptSegmentResponse]
+    public let durationSeconds: Double?
+    public let wordCount: Int?
+}
+
+struct MeetingListResponse: Codable, Sendable {
+    let meetings: [MeetingListItem]
+    let total: Int
+    let page: Int
+    let limit: Int
+    let totalPages: Int
+}
+
+// MARK: - Display helpers
+
+public extension MeetingListItem {
+    var displayTitle: String { title ?? "Untitled meeting" }
+
+    var displayStatus: String {
+        switch status {
+        case .completed:  return "Ready"
+        case .processing: return "Transcribing"
+        case .inProgress: return "Live"
+        case .scheduled:  return "Scheduled"
+        case .failed:     return "Failed"
+        }
+    }
+
+    var startDateForGrouping: Date { actualStart ?? scheduledStart ?? createdAt }
+}

@@ -1,0 +1,203 @@
+import Foundation
+import UIKit
+import UserNotifications
+import Networking
+import Observation
+
+/// Registers the device with APNs + posts the resulting token to the gateway
+/// `/api/users/me/push-tokens` endpoint. Also implements
+/// `UNUserNotificationCenterDelegate` so foreground notifications surface as
+/// in-app toasts and taps deep-link into the right screen.
+@Observable
+@MainActor
+public final class PushService: NSObject, UNUserNotificationCenterDelegate {
+
+    public private(set) var registered = false
+    public private(set) var lastError: String?
+    public private(set) var deviceToken: String?
+
+    private let apiClient: APIClient
+    private weak var center: CBNotificationCenter?
+
+    /// Persisted across launches so a sign-out that follows a relaunch can
+    /// still tell the server to drop push delivery for this device.
+    private static let deviceTokenDefaultsKey = "com.collabute.mobile.push.deviceToken"
+
+    public init(apiClient: APIClient, center: CBNotificationCenter) {
+        self.apiClient = apiClient
+        self.center = center
+        super.init()
+        UNUserNotificationCenter.current().delegate = self
+        self.deviceToken = UserDefaults.standard.string(forKey: Self.deviceTokenDefaultsKey)
+    }
+
+    // MARK: - Permission + registration
+
+    /// Requests notification permission and registers for APNs. Safe to call
+    /// repeatedly — iOS dedupes, and the backend upserts by token.
+    /// Skips APNs registration on Simulator (no push token available).
+    public func requestAndRegister() async {
+        #if targetEnvironment(simulator)
+        // Simulator cannot receive APNs tokens; skip registration.
+        return
+        #endif
+
+        let granted: Bool
+        do {
+            granted = try await UNUserNotificationCenter.current()
+                .requestAuthorization(options: [.alert, .badge, .sound])
+        } catch {
+            lastError = error.localizedDescription
+            return
+        }
+        guard granted else {
+            lastError = "Notification permission denied"
+            return
+        }
+        UIApplication.shared.registerForRemoteNotifications()
+    }
+
+    /// Called from the app's AppDelegate when APNs returns a token.
+    public func didRegister(deviceToken: Data) async {
+        let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        self.deviceToken = hex
+        UserDefaults.standard.set(hex, forKey: Self.deviceTokenDefaultsKey)
+        do {
+            try await sendToServer(token: hex)
+            registered = true
+            lastError = nil
+        } catch {
+            lastError = (error as? APIError)?.userMessage ?? error.localizedDescription
+        }
+    }
+
+    public func didFailToRegister(error: Error) {
+        lastError = error.localizedDescription
+    }
+
+    public func unregister() async {
+        // Fall back to the persisted token if in-memory is nil (first session
+        // after sign-in relaunch) — otherwise we'd leave push active for a
+        // signed-out device.
+        let hex = deviceToken ?? UserDefaults.standard.string(forKey: Self.deviceTokenDefaultsKey)
+        guard let hex else { return }
+        do {
+            try await apiClient.delete("/api/users/me/push-tokens/\(hex)", as: EmptyResponse.self)
+        } catch {
+            // Non-fatal.
+        }
+        registered = false
+        deviceToken = nil
+        UserDefaults.standard.removeObject(forKey: Self.deviceTokenDefaultsKey)
+    }
+
+    // MARK: - UNUserNotificationCenterDelegate
+
+    /// Called when a push arrives while the app is in the foreground. Instead
+    /// of iOS's default banner, we surface a native in-app toast.
+    public nonisolated func userNotificationCenter(
+        _ notificationCenter: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        let content = notification.request.content
+        // Extract Sendable primitives synchronously before hopping actors —
+        // `userInfo` (NSDictionary) is not `Sendable`.
+        let title = content.title
+        let subtitle = content.body.isEmpty ? nil : content.body
+        let payload = SendablePayload(userInfo: content.userInfo)
+        await MainActor.run { [weak self, payload] in
+            guard let self, let center = self.center else { return }
+            center.show(.init(
+                icon: iconForType(payload.type),
+                title: title,
+                subtitle: subtitle,
+                tint: tintForType(payload.type),
+                tapTarget: payload.tapTarget
+            ))
+        }
+        return []
+    }
+
+    /// Called when the user taps a push notification (from banner or Lock Screen).
+    public nonisolated func userNotificationCenter(
+        _ notificationCenter: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let payload = SendablePayload(userInfo: response.notification.request.content.userInfo)
+        await MainActor.run { [weak self, payload] in
+            guard let self, let center = self.center,
+                  let target = payload.tapTarget else { return }
+            center.onNavigate?(target)
+        }
+    }
+
+    // MARK: - Private helpers
+
+    private struct RegisterBody: Codable, Sendable {
+        let token: String
+        let platform: String
+        let bundleId: String
+        let appVersion: String
+    }
+
+    private struct EmptyResponse: Codable, Sendable {}
+
+    private func sendToServer(token: String) async throws {
+        let body = RegisterBody(
+            token: token,
+            platform: "ios",
+            bundleId: Bundle.main.bundleIdentifier ?? "com.collabute.mobile",
+            appVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.0.0"
+        )
+        _ = try await apiClient.post("/api/users/me/push-tokens", body: body, as: EmptyResponse.self)
+    }
+
+    /// Sendable view of the relevant primitive fields we need from
+    /// `UNNotificationContent.userInfo` (an `NSDictionary`, not `Sendable`).
+    private struct SendablePayload: Sendable {
+        let type: String?
+        let tapTarget: TapTarget?
+
+        init(userInfo: [AnyHashable: Any]) {
+            self.type = userInfo["type"] as? String
+            if let meetingId = userInfo["meetingId"] as? String {
+                self.tapTarget = .meeting(id: meetingId)
+            } else if let taskId = userInfo["taskId"] as? String {
+                self.tapTarget = .task(id: taskId)
+            } else if let urlStr = userInfo["url"] as? String,
+                      let url = URL(string: urlStr),
+                      Self.isSafePushURL(url) {
+                self.tapTarget = .url(url)
+            } else {
+                self.tapTarget = .inbox
+            }
+        }
+
+        /// Allow-list push-payload URLs to prevent a crafted push from opening
+        /// `javascript:`, `file:`, or other-app schemes via the tap handler.
+        private static func isSafePushURL(_ url: URL) -> Bool {
+            switch url.scheme?.lowercased() {
+            case "https", "collabute-mobile": return true
+            default: return false
+            }
+        }
+    }
+
+    private nonisolated func tintForType(_ type: String?) -> ToastMessage.Tint {
+        switch type {
+        case "meeting_ready":  return .success
+        case "task_extracted": return .accent
+        case "calendar_reminder": return .warning
+        default: return .accent
+        }
+    }
+
+    private nonisolated func iconForType(_ type: String?) -> String {
+        switch type {
+        case "meeting_ready": return "waveform"
+        case "task_extracted": return "checkmark.circle"
+        case "calendar_reminder": return "calendar"
+        default: return "bell.badge"
+        }
+    }
+}

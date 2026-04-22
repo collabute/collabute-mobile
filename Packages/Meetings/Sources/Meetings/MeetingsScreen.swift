@@ -1,0 +1,337 @@
+import SwiftUI
+import DesignSystem
+import Networking
+import Chat
+
+public struct MeetingsScreen: View {
+    @State private var store: MeetingsStore
+    @State private var path: [MeetingListItem] = []
+    @State private var recordingSession: RecordingSession?
+    @State private var showSearch = false
+    @State private var searchQuery = ""
+
+    let makeRecordingSession: () -> RecordingSession
+    let chatClient: ChatClient?
+    let onSettingsTap: () -> Void
+
+    public init(
+        store: MeetingsStore,
+        makeRecordingSession: @escaping () -> RecordingSession,
+        chatClient: ChatClient? = nil,
+        onSettingsTap: @escaping () -> Void = {}
+    ) {
+        _store = State(initialValue: store)
+        self.makeRecordingSession = makeRecordingSession
+        self.chatClient = chatClient
+        self.onSettingsTap = onSettingsTap
+    }
+
+    public var body: some View {
+        NavigationStack(path: $path) {
+            ZStack {
+                CBColors.bg.ignoresSafeArea()
+                content
+            }
+            .navigationBarHidden(true)
+            .navigationDestination(for: MeetingListItem.self) { meeting in
+                MeetingDetailScreen(meeting: meeting, store: store, chatClient: chatClient)
+            }
+        }
+        .fullScreenCover(item: $recordingSession) { session in
+            RecordingScreen(session: session)
+                .onDisappear {
+                    recordingSession = nil
+                    Task { await store.refresh() }
+                }
+        }
+        .task {
+            if store.state == .idle { await store.load() }
+            #if DEBUG
+            if let openId = ProcessInfo.processInfo.environment["CB_DEV_OPEN_MEETING"],
+               let m = store.meetingById(openId) {
+                path.append(m)
+            }
+            if ProcessInfo.processInfo.environment["CB_DEV_OPEN_RECORDING"] == "1" {
+                recordingSession = makeRecordingSession()
+            }
+            #endif
+        }
+        .onChange(of: store.pendingDeepLinkMeetingId) { _, id in
+            guard let id, let m = store.meetingById(id) else { return }
+            path.append(m)
+            store.pendingDeepLinkMeetingId = nil
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if store.groups.isEmpty {
+            switch store.state {
+            case .idle, .loading:
+                loadingPlaceholder
+            case .failed(let msg):
+                VStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 32))
+                        .foregroundStyle(CBColors.warning)
+                    Text(msg)
+                        .font(.system(size: 14))
+                        .foregroundStyle(CBColors.muted)
+                        .multilineTextAlignment(.center)
+                    Text("API: \(CBEnvironment.apiURL.absoluteString)")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(CBColors.mutedStrong)
+                        .padding(.horizontal, 20)
+                    Button("Try again") { Task { await store.refresh() } }
+                        .buttonStyle(.borderedProminent)
+                        .tint(CBColors.accent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .loaded:
+                // No meetings yet — still render the list shell so the
+                // recordCTA and header search/settings remain reachable.
+                list
+            }
+        } else {
+            list
+        }
+    }
+
+    private var list: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                BigHeader("Meetings", subtitle: subtitle) {
+                    GlassPillButton(systemImage: "magnifyingglass") { showSearch = true }
+                    GlassPillButton(systemImage: "gearshape") { onSettingsTap() }
+                }
+                recordCTA
+                ForEach(filteredGroups) { g in
+                    groupSection(g)
+                }
+                Color.clear.frame(height: 120)
+            }
+            .padding(.top, 4)
+        }
+        .refreshable { await store.refresh() }
+        .sheet(isPresented: $showSearch) {
+            searchSheet
+        }
+    }
+
+    private var filteredGroups: [MeetingGroup] {
+        guard !searchQuery.isEmpty else { return store.groups }
+        let query = searchQuery.lowercased()
+        return store.groups.compactMap { group in
+            let filtered = group.items.filter { $0.displayTitle.lowercased().contains(query) }
+            return filtered.isEmpty ? nil : MeetingGroup(label: group.label, items: filtered)
+        }
+    }
+
+    private var searchSheet: some View {
+        NavigationStack {
+            ZStack {
+                CBColors.bg.ignoresSafeArea()
+                VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 17))
+                            .foregroundStyle(CBColors.muted)
+                        TextField("Search meetings…", text: $searchQuery)
+                            .font(.system(size: 17))
+                            .foregroundStyle(.white)
+                        if !searchQuery.isEmpty {
+                            Button { searchQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 20))
+                                    .foregroundStyle(CBColors.muted)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(CBColors.card)
+                    .cornerRadius(12)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            ForEach(filteredGroups) { g in
+                                groupSection(g)
+                            }
+                            if filteredGroups.isEmpty {
+                                Text("No meetings found")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(CBColors.muted)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .padding(.top, 60)
+                            }
+                            Color.clear.frame(height: 120)
+                        }
+                        .padding(.top, 8)
+                    }
+                }
+            }
+            .navigationBarHidden(true)
+        }
+    }
+
+    private var subtitle: String {
+        let today = store.groups.first(where: { $0.label == "Today" })?.items.count ?? 0
+        return "\(store.totalThisWeek) this week · \(today) today"
+    }
+
+    private var recordCTA: some View {
+        Button(action: { recordingSession = makeRecordingSession() }) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle().fill(Color.white.opacity(0.04))
+                        .frame(width: 44, height: 44)
+                        .overlay(Circle().strokeBorder(CBColors.hair, lineWidth: 0.5))
+                    Circle()
+                        .fill(CBColors.record)
+                        .frame(width: 14, height: 14)
+                        .shadow(color: CBColors.record.opacity(0.4), radius: 3)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Capture a meeting")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text("Tap to start recording")
+                        .font(.system(size: 12))
+                        .foregroundStyle(CBColors.muted)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(CBColors.muted)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .background(
+                RoundedRectangle(cornerRadius: CBRadius.l)
+                    .fill(CBColors.card)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: CBRadius.l)
+                            .strokeBorder(CBColors.hair, lineWidth: 0.5)
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private func groupSection(_ group: MeetingGroup) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(group.label.uppercased())
+                    .font(.system(size: 13, weight: .bold))
+                    .tracking(0.4)
+                    .foregroundStyle(CBColors.mutedStrong)
+                Text("\(group.items.count)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(CBColors.muted)
+            }
+            .padding(.horizontal, 20)
+
+            GlassSurface(radius: CBRadius.l) {
+                VStack(spacing: 0) {
+                    ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, m in
+                        Button {
+                            path.append(m)
+                        } label: {
+                            MeetingRowView(meeting: m)
+                        }
+                        .buttonStyle(.plain)
+                        if idx < group.items.count - 1 {
+                            Rectangle().fill(CBColors.hair).frame(height: 0.5)
+                                .padding(.leading, 68)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    // MARK: - State views
+
+    private var loadingPlaceholder: some View {
+        VStack(spacing: 14) {
+            ProgressView().controlSize(.regular).tint(CBColors.accent)
+            Text("Loading meetings…")
+                .font(.system(size: 13))
+                .foregroundStyle(CBColors.muted)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func errorState(_ message: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 32))
+                .foregroundStyle(CBColors.warning)
+            Text(message)
+                .font(.system(size: 14))
+                .foregroundStyle(CBColors.fgSoft)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Button("Try again") { Task { await store.refresh() } }
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 20).padding(.vertical, 10)
+                .background(CBColors.accent, in: RoundedRectangle(cornerRadius: 14))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - Row
+
+struct MeetingRowView: View {
+    let meeting: MeetingListItem
+    var body: some View {
+        HStack(spacing: 12) {
+            DateBadge(date: meeting.startDateForGrouping)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(meeting.displayTitle)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(CBColors.fg)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                HStack(spacing: 8) {
+                    StatusDot(status: statusDotFor(meeting.status))
+                    Text("·").foregroundStyle(CBColors.muted)
+                    Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened))
+                        .font(.system(size: 11))
+                        .foregroundStyle(CBColors.muted)
+                    if meeting.taskCount > 0 {
+                        Text("·").foregroundStyle(CBColors.muted)
+                        Text("\(meeting.taskCount) task\(meeting.taskCount == 1 ? "" : "s")")
+                            .font(.system(size: 11))
+                            .foregroundStyle(CBColors.mutedStrong)
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+            VStack(alignment: .trailing, spacing: 8) {
+                AvatarStack(names: (meeting.participantsPreview ?? []).compactMap(\.displayName))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(CBColors.muted)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .contentShape(Rectangle())
+    }
+
+    private func statusDotFor(_ status: MeetingStatus) -> CBMeetingStatus {
+        switch status {
+        case .completed:  return .completed
+        case .processing, .inProgress, .scheduled: return .processing
+        case .failed:     return .failed
+        }
+    }
+}
