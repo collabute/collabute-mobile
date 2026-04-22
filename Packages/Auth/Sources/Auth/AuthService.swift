@@ -136,7 +136,7 @@ public final class AuthService: NSObject {
             // between login and callback, or the link was forged.
             throw AuthError.invalidState
         }
-        guard let state = params["state"], state == pkce.state else {
+        guard let callbackState = params["state"], callbackState == pkce.state else {
             pendingPKCE = nil
             throw AuthError.invalidState
         }
@@ -163,7 +163,7 @@ public final class AuthService: NSObject {
 
         if let user = exchange.user {
             try store.saveUser(user)
-            state = .signedIn(user)
+            self.state = .signedIn(user)
             scheduleSilentRefresh(for: tokens)
             return
         }
@@ -172,9 +172,9 @@ public final class AuthService: NSObject {
         do {
             let user = try await fetchSessionUser(token: tokens.accessToken)
             try store.saveUser(user)
-            state = .signedIn(user)
+            self.state = .signedIn(user)
         } catch {
-            state = .signedOut
+            self.state = .signedOut
         }
         scheduleSilentRefresh(for: tokens)
     }
