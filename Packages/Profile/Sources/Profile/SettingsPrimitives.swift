@@ -104,7 +104,12 @@ struct SettingsGroup<Content: View>: View {
                     .padding(.horizontal, 22)
             }
             GlassSurface(radius: 18) {
-                _VariadicRows { content }
+                // Plain VStack instead of _VariadicView.Tree (SPI). The SPI
+                // ate tap-target registration on iOS 26 — NavigationLink and
+                // Button children inside it became visually present but
+                // non-interactive. Trade-off: lose the auto-injected hairlines
+                // between rows. Add per-row dividers in SettingsRow if needed.
+                VStack(spacing: 0) { content }
             }
             .padding(.horizontal, 16)
             if let footer {
@@ -117,30 +122,6 @@ struct SettingsGroup<Content: View>: View {
             }
         }
         .padding(.bottom, 22)
-    }
-}
-
-/// Renders a vertical stack with hairline dividers between rows.
-struct _VariadicRows<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        _VariadicView.Tree(Layout()) { content() }
-    }
-
-    struct Layout: _VariadicView_MultiViewRoot {
-        func body(children: _VariadicView.Children) -> some View {
-            VStack(spacing: 0) {
-                ForEach(Array(children.enumerated()), id: \.offset) { idx, child in
-                    child
-                    if idx < children.count - 1 {
-                        Rectangle().fill(CBColors.hair)
-                            .frame(height: 0.5)
-                            .padding(.leading, 58)
-                    }
-                }
-            }
-        }
     }
 }
 

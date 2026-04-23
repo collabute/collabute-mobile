@@ -4,9 +4,14 @@ import DesignSystem
 /// Live waveform driven by the mic RMS level published by the capture service.
 ///
 /// - 32 bars, 4 pt wide, 4 pt gap, centered in a 180 pt canvas
-/// - Bar heights smoothly interpolate toward the current mic level, with a
-///   gentle per-bar phase offset so the display looks alive without being fake
+/// - Bar heights are recomputed every time `level` changes; SwiftUI animates
+///   between the old and new heights via the per-bar `.animation` modifier
 /// - When `isActive` is false the display decays to a flat idle line
+///
+/// Critically: heights are NOT driven by an internal `Timer` (an earlier
+/// version was, and the closure captured `level` at start-time — once SwiftUI
+/// re-rendered with a new `level` the timer kept reading the original captured
+/// value, making the bars stay flat forever even while audio levels updated).
 public struct WaveformVisualizer: View {
     public let isActive: Bool
     public let level: Double  // 0…1
@@ -17,12 +22,12 @@ public struct WaveformVisualizer: View {
     private let minBarHeight: CGFloat = 4
     private let maxBarHeight: CGFloat = 100
 
-    @State private var heights: [CGFloat] = []
-    @State private var timer: Timer?
+    @State private var heights: [CGFloat]
 
     public init(isActive: Bool, level: Double) {
         self.isActive = isActive
         self.level = level
+        _heights = State(initialValue: Array(repeating: 4, count: 32))
     }
 
     public var body: some View {
@@ -36,13 +41,10 @@ public struct WaveformVisualizer: View {
             }
         }
         .frame(height: 180)
-        .onAppear {
-            heights = Array(repeating: minBarHeight, count: barCount)
-            if isActive { startAnimating() }
-        }
-        .onDisappear { stopAnimating() }
+        .onAppear { recompute() }
+        .onChange(of: level) { _, _ in recompute() }
         .onChange(of: isActive) { _, active in
-            active ? startAnimating() : stopAnimating()
+            if active { recompute() } else { decay() }
         }
     }
 
@@ -54,26 +56,20 @@ public struct WaveformVisualizer: View {
         return CBColors.fg.opacity(alpha)
     }
 
-    private func startAnimating() {
-        guard timer == nil else { return }
-        // 16 FPS is plenty for a meter; avoids fighting the 30 Hz level stream.
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 16, repeats: true) { _ in
-            let currentLevel = CGFloat(max(0, min(1, level)))
-            let time = Date().timeIntervalSince1970
-            heights = (0..<barCount).map { i in
-                // Phase offset per bar so bars shimmer in sync with voice
-                // energy without being a pure static bar chart.
-                let phase = sin(time * 6 + Double(i) * 0.35)
-                let jitter = CGFloat(0.85 + 0.15 * phase)
-                let target = minBarHeight + currentLevel * (maxBarHeight - minBarHeight) * jitter
-                return target
-            }
+    private func recompute() {
+        guard isActive else { decay(); return }
+        let l = max(0, min(1, level))
+        let t = Date().timeIntervalSince1970
+        heights = (0..<barCount).map { i in
+            // Per-bar phase offset so bars shimmer with voice energy rather
+            // than rendering as a static bar chart at the same level.
+            let phase = sin(t * 6 + Double(i) * 0.35)
+            let jitter = CGFloat(0.85 + 0.15 * phase)
+            return minBarHeight + CGFloat(l) * (maxBarHeight - minBarHeight) * jitter
         }
     }
 
-    private func stopAnimating() {
-        timer?.invalidate()
-        timer = nil
+    private func decay() {
         heights = Array(repeating: minBarHeight, count: barCount)
     }
 }

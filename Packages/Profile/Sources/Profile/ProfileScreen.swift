@@ -1,6 +1,9 @@
 import SwiftUI
 import DesignSystem
+import OSLog
 import Auth
+
+private let profileLog = Logger(subsystem: "com.collabute.mobile", category: "Profile")
 
 public struct ProfileScreen: View {
     let auth: AuthService
@@ -32,7 +35,7 @@ public struct ProfileScreen: View {
             .background(CBColors.bg.ignoresSafeArea())
             .navigationBarHidden(true)
             .navigationDestination(for: ProfileRoute.self) { route in
-                route.view(prefs: prefs, permissions: permissions, auth: auth, teamAPI: teamAPI, members: members)
+                route.view(prefs: prefs, permissions: permissions, auth: auth, teamAPI: teamAPI, members: members, path: $path)
             }
         }
         .onAppear {
@@ -144,45 +147,40 @@ public struct ProfileScreen: View {
         VStack(spacing: 0) {
             SettingsGroup(label: "Workspace") {
                 if let orgName = currentUser?.organizationName {
-                    NavigationLink(value: ProfileRoute.members) {
-                        SettingsRow(
-                            systemImage: "folder",
-                            title: orgName,
-                            detail: "Workspace"
-                        ) { SettingsChevron() }
-                    }.buttonStyle(.plain)
+                    pushRow(
+                        systemImage: "folder",
+                        title: orgName,
+                        detail: "Workspace",
+                        route: .members
+                    )
                 }
-                NavigationLink(value: ProfileRoute.members) {
-                    SettingsRow(
-                        systemImage: "person.2",
-                        title: "Team members",
-                        detail: isLoadingMembers ? "Loading…" : "\(members.count) members"
-                    ) { SettingsChevron() }
-                }.buttonStyle(.plain)
-                NavigationLink(value: ProfileRoute.billing) {
-                    SettingsRow(
-                        systemImage: "sparkles",
-                        title: "Plan & billing",
-                        detail: displayPlan ?? "View plan"
-                    ) { SettingsChevron() }
-                }.buttonStyle(.plain)
+                pushRow(
+                    systemImage: "person.2",
+                    title: "Team members",
+                    detail: isLoadingMembers ? "Loading…" : "\(members.count) members",
+                    route: .members
+                )
+                pushRow(
+                    systemImage: "sparkles",
+                    title: "Plan & billing",
+                    detail: displayPlan ?? "View plan",
+                    route: .billing
+                )
             }
 
             SettingsGroup(label: "Preferences") {
-                NavigationLink(value: ProfileRoute.settings) {
-                    SettingsRow(
-                        systemImage: "gearshape",
-                        title: "Settings",
-                        detail: "Theme, notifications, recording"
-                    ) { SettingsChevron() }
-                }.buttonStyle(.plain)
-                NavigationLink(value: ProfileRoute.permissions) {
-                    SettingsRow(
-                        systemImage: "mic",
-                        title: "Permissions",
-                        detail: "Mic, notifications, calendar"
-                    ) { SettingsChevron() }
-                }.buttonStyle(.plain)
+                pushRow(
+                    systemImage: "gearshape",
+                    title: "Settings",
+                    detail: "Theme, notifications, recording",
+                    route: .settings
+                )
+                pushRow(
+                    systemImage: "mic",
+                    title: "Permissions",
+                    detail: "Mic, notifications, calendar",
+                    route: .permissions
+                )
                 SettingsRow(
                     systemImage: "clock",
                     title: TimeZone.current.identifier.replacingOccurrences(of: "_", with: " "),
@@ -206,10 +204,35 @@ public struct ProfileScreen: View {
                     systemImage: "xmark.circle",
                     title: "Sign out",
                     danger: true,
-                    action: { auth.signOut() }
+                    action: {
+                        profileLog.info("tap → signOut")
+                        auth.signOut()
+                    }
                 ) { EmptyView() }
             }
         }
+    }
+
+    /// Tappable row that mutates the navigation path directly. Avoids the
+    /// `NavigationLink(value:) { ... }.buttonStyle(.plain)` pattern that was
+    /// silently non-interactive on iOS 26 inside `_VariadicView` containers.
+    private func pushRow(
+        systemImage: String,
+        title: String,
+        detail: String?,
+        route: ProfileRoute
+    ) -> some View {
+        Button {
+            profileLog.info("tap → \(String(describing: route), privacy: .public)")
+            path.append(route)
+        } label: {
+            SettingsRow(
+                systemImage: systemImage,
+                title: title,
+                detail: detail
+            ) { SettingsChevron() }
+        }
+        .buttonStyle(.plain)
     }
 
     private var footerVersion: some View {
@@ -262,9 +285,16 @@ public enum ProfileRoute: Hashable {
 
     @MainActor
     @ViewBuilder
-    func view(prefs: SettingsPrefs, permissions: PermissionsService, auth: AuthService, teamAPI: TeamAPI, members: [TeamMember]) -> some View {
+    func view(
+        prefs: SettingsPrefs,
+        permissions: PermissionsService,
+        auth: AuthService,
+        teamAPI: TeamAPI,
+        members: [TeamMember],
+        path: Binding<[ProfileRoute]>
+    ) -> some View {
         switch self {
-        case .settings:      SettingsHomeView(prefs: prefs, auth: auth, teamAPI: teamAPI)
+        case .settings:      SettingsHomeView(prefs: prefs, auth: auth, teamAPI: teamAPI, path: path)
         case .appearance:    AppearanceScreen(prefs: prefs)
         case .recording:     RecordingSettingsScreen(prefs: prefs)
         case .notifications: NotificationsSettingsScreen(prefs: prefs)

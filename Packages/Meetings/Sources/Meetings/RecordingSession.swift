@@ -234,9 +234,11 @@ public final class RecordingSession: Identifiable {
     }
 
     /// Returns when `op` finishes OR `seconds` elapse — whichever comes first.
-    /// On timeout, logs a warning; the underlying task keeps running so
-    /// captureService.stop / endMeeting can complete in the background while
-    /// the UI moves on.
+    /// On timeout we *cancel `op`* (URLSession data tasks honor cancellation),
+    /// which lets `await op.value` return cleanly so the wrapping task group
+    /// can conclude. Without the explicit cancel, the group would block on
+    /// `op.value` (which is itself non-cancellable) and the UI would hang on
+    /// "Finishing up…" forever.
     private func raceWithTimeout<R>(
         _ op: Task<R, Never>,
         seconds: TimeInterval,
@@ -249,7 +251,8 @@ public final class RecordingSession: Identifiable {
             group.addTask { await timer.value; return false }
             if let finishedFirst = await group.next() {
                 if !finishedFirst {
-                    recLog.warning("\(label, privacy: .public) timed out after \(seconds)s — proceeding")
+                    recLog.warning("\(label, privacy: .public) timed out after \(seconds)s — cancelling op")
+                    op.cancel()
                 }
             }
             group.cancelAll()
@@ -266,7 +269,13 @@ public final class RecordingSession: Identifiable {
     private func handleTranscript(_ segment: LiveTranscriptSegment) {
         recLog.info("transcript arrived isFinal=\(segment.isFinal) len=\(segment.text.count)")
         // Keep only the last two lines (mockup shows 2 max).
-        if let last = latestTranscripts.last, last.id == segment.id {
+        // xAI emits two events per utterance — chunk-final (is_final=true,
+        // speech_final=false) then utterance-final (is_final=true,
+        // speech_final=true) with different IDs but same text. Dedup by
+        // (text, speaker) so they collapse into a single visible row.
+        if let last = latestTranscripts.last,
+           last.id == segment.id ||
+           (last.text == segment.text && last.speaker == segment.speaker) {
             latestTranscripts[latestTranscripts.count - 1] = segment
         } else {
             latestTranscripts.append(segment)

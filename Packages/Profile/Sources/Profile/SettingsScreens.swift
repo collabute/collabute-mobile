@@ -8,6 +8,7 @@ struct SettingsHomeView: View {
     @Bindable var prefs: SettingsPrefs
     let auth: AuthService
     let teamAPI: TeamAPI
+    @Binding var path: [ProfileRoute]
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -24,40 +25,17 @@ struct SettingsHomeView: View {
                         .padding(.bottom, 18)
 
                     SettingsGroup(label: "Account") {
-                        NavigationLink(value: ProfileRoute.members) {
+                        Button { push(.members) } label: {
                             accountRow
-                        }.buttonStyle(.plain)
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     SettingsGroup(label: "App") {
-                        NavigationLink(value: ProfileRoute.appearance) {
-                            SettingsRow(
-                                systemImage: "sparkles",
-                                title: "Appearance",
-                                detail: prefs.theme.label
-                            ) { SettingsChevron() }
-                        }.buttonStyle(.plain)
-                        NavigationLink(value: ProfileRoute.recording) {
-                            SettingsRow(
-                                systemImage: "mic",
-                                title: "Recording",
-                                detail: recordingSummary
-                            ) { SettingsChevron() }
-                        }.buttonStyle(.plain)
-                        NavigationLink(value: ProfileRoute.notifications) {
-                            SettingsRow(
-                                systemImage: "bell",
-                                title: "Notifications",
-                                detail: "Meetings, mentions, tasks"
-                            ) { SettingsChevron() }
-                        }.buttonStyle(.plain)
-                        NavigationLink(value: ProfileRoute.ai) {
-                            SettingsRow(
-                                systemImage: "wand.and.stars",
-                                title: "AI assistant",
-                                detail: "\(prefs.aiModel.rawValue) · \(prefs.aiTone.rawValue)"
-                            ) { SettingsChevron() }
-                        }.buttonStyle(.plain)
+                        pushRow(systemImage: "sparkles",      title: "Appearance",   detail: prefs.theme.label,                                            route: .appearance)
+                        pushRow(systemImage: "mic",           title: "Recording",    detail: recordingSummary,                                              route: .recording)
+                        pushRow(systemImage: "bell",          title: "Notifications", detail: "Meetings, mentions, tasks",                                  route: .notifications)
+                        pushRow(systemImage: "wand.and.stars", title: "AI assistant", detail: "\(prefs.aiModel.rawValue) · \(prefs.aiTone.rawValue)",        route: .ai)
                     }
 
                     SettingsGroup(label: "Workspace") {
@@ -69,27 +47,9 @@ struct SettingsHomeView: View {
                                 action: {}
                             ) { SettingsChevron() }
                         }
-                        NavigationLink(value: ProfileRoute.members) {
-                            SettingsRow(
-                                systemImage: "person.2",
-                                title: "Team",
-                                detail: "View members"
-                            ) { SettingsChevron() }
-                        }.buttonStyle(.plain)
-                        NavigationLink(value: ProfileRoute.integrations) {
-                            SettingsRow(
-                                systemImage: "link",
-                                title: "Integrations",
-                                detail: "Manage connections"
-                            ) { SettingsChevron() }
-                        }.buttonStyle(.plain)
-                        NavigationLink(value: ProfileRoute.billing) {
-                            SettingsRow(
-                                systemImage: "creditcard",
-                                title: "Billing",
-                                detail: currentUser?.plan?.capitalized ?? "View plan"
-                            ) { SettingsChevron() }
-                        }.buttonStyle(.plain)
+                        pushRow(systemImage: "person.2",   title: "Team",         detail: "View members",                                  route: .members)
+                        pushRow(systemImage: "link",       title: "Integrations", detail: "Manage connections",                            route: .integrations)
+                        pushRow(systemImage: "creditcard", title: "Billing",      detail: currentUser?.plan?.capitalized ?? "View plan",   route: .billing)
                     }
 
                     SettingsGroup(
@@ -109,6 +69,17 @@ struct SettingsHomeView: View {
         }
         .background(CBColors.bg.ignoresSafeArea())
         .navigationBarHidden(true)
+    }
+
+    private func push(_ route: ProfileRoute) {
+        path.append(route)
+    }
+
+    private func pushRow(systemImage: String, title: String, detail: String?, route: ProfileRoute) -> some View {
+        Button { push(route) } label: {
+            SettingsRow(systemImage: systemImage, title: title, detail: detail) { SettingsChevron() }
+        }
+        .buttonStyle(.plain)
     }
 
     private var recordingSummary: String {
