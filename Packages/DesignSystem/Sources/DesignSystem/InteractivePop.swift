@@ -22,30 +22,37 @@ public extension View {
     }
 }
 
-private struct InteractivePopEnabler: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> EnablerController { EnablerController() }
-    func updateUIViewController(_ uiViewController: EnablerController, context: Context) {}
+private struct InteractivePopEnabler: UIViewRepresentable {
+    func makeUIView(context: Context) -> EnablerView { EnablerView() }
+    func updateUIView(_ uiView: EnablerView, context: Context) {}
 
-    final class EnablerController: UIViewController {
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            // Walk up to the closest UINavigationController (the SwiftUI host
-            // wraps NavigationStack in one) and disable the gesture's delegate.
-            // Without a delegate the gesture fires unconditionally — which is
-            // exactly what we want when the nav bar is hidden.
-            var nav: UINavigationController? = parent?.navigationController
-            while nav == nil, let next = nav?.parent {
-                nav = next.navigationController
-            }
-            (nav ?? findNavigationController(from: self))?
-                .interactivePopGestureRecognizer?.delegate = nil
+    /// A zero-sized, non-interactive UIView. Its only job is to find its
+    /// host UINavigationController on first move-to-window and clear the
+    /// gesture's delegate. We deliberately disable `isUserInteractionEnabled`
+    /// so this background view cannot eat any touches that would otherwise
+    /// reach SwiftUI Buttons in the foreground.
+    final class EnablerView: UIView {
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let nav = findNavigationController(from: self) else { return }
+            nav.interactivePopGestureRecognizer?.delegate = nil
         }
 
-        private func findNavigationController(from vc: UIViewController) -> UINavigationController? {
-            if let nav = vc as? UINavigationController { return nav }
-            if let nav = vc.navigationController { return nav }
-            for child in vc.children {
-                if let nav = findNavigationController(from: child) { return nav }
+        private func findNavigationController(from view: UIView) -> UINavigationController? {
+            var responder: UIResponder? = view.next
+            while let r = responder {
+                if let vc = r as? UIViewController {
+                    if let nav = vc as? UINavigationController { return nav }
+                    if let nav = vc.navigationController { return nav }
+                }
+                responder = r.next
             }
             return nil
         }

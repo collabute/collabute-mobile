@@ -115,8 +115,13 @@ struct SettingsGroup<Content: View>: View {
                         .fill(CBColors.card.opacity(0.55))
                 )
                 .overlay(
+                    // .allowsHitTesting(false) is critical — without it, the
+                    // overlay shape's bounding rect covers the whole rounded
+                    // card and absorbs every tap inside, making Buttons
+                    // visually present but completely non-interactive.
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5)
+                        .allowsHitTesting(false)
                 )
                 .padding(.horizontal, 16)
             if let footer {
