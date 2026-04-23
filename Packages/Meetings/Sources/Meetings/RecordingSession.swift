@@ -204,17 +204,25 @@ public final class RecordingSession: Identifiable {
         audioLevel = 0
 
         if let client = streamClient {
-            await client.finishAndDisconnect()
+            // Bound the WS finish so a hung socket can't keep the user on the
+            // "Finishing up…" screen forever.
+            let opTask = Task { await client.finishAndDisconnect() }
+            await raceWithTimeout(opTask, seconds: 3, label: "finishAndDisconnect")
             streamClient = nil
         }
 
         if save, let id = meetingId {
-            do {
-                _ = try await api.endMeeting(id: id)
-                recLog.info("endMeeting ok id=\(id, privacy: .public)")
-            } catch {
-                recLog.warning("endMeeting failed: \(error.localizedDescription, privacy: .public)")
+            // Bound the REST call too. Backend has hung in TestFlight before;
+            // user-facing UI must not depend on it returning.
+            let opTask = Task {
+                do {
+                    _ = try await api.endMeeting(id: id)
+                    recLog.info("endMeeting ok id=\(id, privacy: .public)")
+                } catch {
+                    recLog.warning("endMeeting failed: \(error.localizedDescription, privacy: .public)")
+                }
             }
+            await raceWithTimeout(opTask, seconds: 5, label: "endMeeting")
             state = .finished(meetingId: id)
         } else {
             state = .idle
@@ -223,6 +231,30 @@ public final class RecordingSession: Identifiable {
             elapsed = 0
         }
         recLog.info("stop complete — final state=\(String(describing: self.state), privacy: .public) chunksSent=\(self.chunksSent)")
+    }
+
+    /// Returns when `op` finishes OR `seconds` elapse — whichever comes first.
+    /// On timeout, logs a warning; the underlying task keeps running so
+    /// captureService.stop / endMeeting can complete in the background while
+    /// the UI moves on.
+    private func raceWithTimeout<R>(
+        _ op: Task<R, Never>,
+        seconds: TimeInterval,
+        label: String
+    ) async {
+        let timeoutNs = UInt64(seconds * 1_000_000_000)
+        let timer = Task { try? await Task.sleep(nanoseconds: timeoutNs) }
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask { _ = await op.value; return true }
+            group.addTask { await timer.value; return false }
+            if let finishedFirst = await group.next() {
+                if !finishedFirst {
+                    recLog.warning("\(label, privacy: .public) timed out after \(seconds)s — proceeding")
+                }
+            }
+            group.cancelAll()
+        }
+        timer.cancel()
     }
 
     public func cancelAndDiscard() async {

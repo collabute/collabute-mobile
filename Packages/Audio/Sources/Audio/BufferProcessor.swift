@@ -1,5 +1,8 @@
 import Foundation
 @preconcurrency import AVFoundation
+import OSLog
+
+private let bufferLog = Logger(subsystem: "com.collabute.mobile", category: "Buffer")
 
 /// Lock-protected, `@unchecked Sendable` processor invoked from the
 /// AVAudioEngine real-time tap thread.
@@ -35,6 +38,8 @@ final class BufferProcessor: @unchecked Sendable {
     private var sequenceNumber: Int = 0
     private var continuation: AsyncStream<AudioChunkPayload>.Continuation?
     private var levelContinuation: AsyncStream<Double>.Continuation?
+    private var firstBufferPending: Bool = false
+    private var bufferCallCount: Int = 0
 
     init(sampleRate: Double, channels: AVAudioChannelCount, samplesPerChunk: Int) {
         self.sampleRateOut = sampleRate
@@ -73,7 +78,15 @@ final class BufferProcessor: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         self.meetingId = meetingId
         self.sequenceNumber = 0
+        self.bufferCallCount = 0
         self.accumulator.removeAll(keepingCapacity: true)
+    }
+
+    /// Tells the processor to log the next-arriving audio buffer. Useful for
+    /// confirming the AVAudioEngine tap is actually delivering frames.
+    func armFirstBufferLog() {
+        lock.lock(); defer { lock.unlock() }
+        firstBufferPending = true
     }
 
     func updateFormats(input: AVAudioFormat, output: AVAudioFormat, converter: AVAudioConverter) {
@@ -98,9 +111,22 @@ final class BufferProcessor: @unchecked Sendable {
         // Snapshot everything under the lock, do the CPU work outside.
         lock.lock()
         guard let converter = self.converter, let outputFormat = self.outputFormat else {
-            lock.unlock(); return
+            lock.unlock()
+            bufferLog.warning("process: converter not ready, dropping buffer frames=\(inputBuffer.frameLength)")
+            return
         }
+        bufferCallCount += 1
+        let logFirst = firstBufferPending
+        if firstBufferPending { firstBufferPending = false }
+        let count = bufferCallCount
         lock.unlock()
+        if logFirst {
+            bufferLog.info("first buffer received frames=\(inputBuffer.frameLength) format=\(inputBuffer.format.debugDescription, privacy: .public)")
+        }
+        // Heartbeat every ~1s (12 buffers @ 4096 frames @ ~48kHz)
+        if count % 12 == 0 {
+            bufferLog.debug("buffer #\(count) frames=\(inputBuffer.frameLength)")
+        }
 
         guard let outputBuffer = convertToOutput(
             inputBuffer: inputBuffer,

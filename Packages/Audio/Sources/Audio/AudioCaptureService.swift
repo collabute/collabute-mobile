@@ -1,5 +1,8 @@
 import Foundation
 @preconcurrency import AVFoundation
+import OSLog
+
+private let captureLog = Logger(subsystem: "com.collabute.mobile", category: "Capture")
 
 /// Captures microphone audio, converts to 16 kHz mono Float32, chunks it every
 /// 500 ms, and publishes chunks via an `AsyncStream`.
@@ -80,16 +83,43 @@ public actor AudioCaptureService {
     }
 
     public func start(meetingId: String) async throws {
-        guard state != .running else { return }
+        guard state != .running else {
+            captureLog.info("start ignored — already running")
+            return
+        }
+        let permName: String = {
+            switch Self.currentPermission() {
+            case .denied: return "denied"
+            case .granted: return "granted"
+            case .undetermined: return "undetermined"
+            @unknown default: return "unknown"
+            }
+        }()
+        captureLog.info("start meeting=\(meetingId, privacy: .public) permission=\(permName, privacy: .public)")
+
         if Self.currentPermission() != .granted {
+            captureLog.info("requesting mic permission (current=\(permName, privacy: .public))")
             let granted = await Self.requestMicrophonePermission()
+            captureLog.info("mic permission result granted=\(granted)")
             if !granted { throw CaptureError.permissionDenied }
         }
 
         processor.reset(meetingId: meetingId)
-        try configureAudioSession()
+        do {
+            try configureAudioSession()
+            captureLog.info("audio session active sampleRate=\(AVAudioSession.sharedInstance().sampleRate) input=\(AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName ?? "none", privacy: .public)")
+        } catch {
+            captureLog.error("configureAudioSession failed: \(error.localizedDescription, privacy: .public)")
+            throw error
+        }
         installObservers()
-        try rebuildTapAndStart()
+        do {
+            try rebuildTapAndStart()
+            captureLog.info("engine started running=\(self.engine.isRunning) inputFormat=\(self.engine.inputNode.outputFormat(forBus: 0).debugDescription, privacy: .public)")
+        } catch {
+            captureLog.error("rebuildTapAndStart failed: \(error.localizedDescription, privacy: .public)")
+            throw error
+        }
         state = .running
     }
 
@@ -108,6 +138,7 @@ public actor AudioCaptureService {
 
     public func stop() {
         guard state != .idle else { return }
+        captureLog.info("stop")
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
         processor.finish()
@@ -152,6 +183,9 @@ public actor AudioCaptureService {
         processor.updateFormats(input: inputFormat, output: outputFormat, converter: converter)
 
         inputNode.removeTap(onBus: 0)
+        // Latch logged via the processor's first-buffer hook (set in process()),
+        // so we don't have to mutate captured state from the audio-thread closure.
+        processor.armFirstBufferLog()
         inputNode.installTap(onBus: 0, bufferSize: 4_096, format: inputFormat) {
             [processor] buffer, _ in
             processor.process(buffer)
@@ -159,7 +193,10 @@ public actor AudioCaptureService {
 
         engine.prepare()
         do { try engine.start() }
-        catch { throw CaptureError.engineStartFailed(error.localizedDescription) }
+        catch {
+            captureLog.error("engine.start() failed: \(error.localizedDescription, privacy: .public)")
+            throw CaptureError.engineStartFailed(error.localizedDescription)
+        }
     }
 
     // MARK: - Observers
