@@ -25,6 +25,9 @@ public struct ProfileScreen: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: 0) {
+                    #if DEBUG
+                    debugBanner
+                    #endif
                     header
                     hero
                     groups
@@ -74,6 +77,45 @@ public struct ProfileScreen: View {
         default: return nil
         }
     }
+
+    #if DEBUG
+    /// A bright bypass test button outside SettingsGroup, GlassSurface, and
+    /// every other custom container. If THIS pushes a screen but the rows
+    /// below don't, the issue is the row containers. If THIS doesn't push
+    /// either, the issue is the NavigationStack/path/destination wiring.
+    private var debugBanner: some View {
+        VStack(spacing: 8) {
+            Button {
+                profileLog.info("DEBUG bypass tap — push .settings via top button")
+                path.append(.settings)
+            } label: {
+                Text("DEBUG: tap to push Settings")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Color.red, in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+
+            Text("path depth: \(path.count) · auth: \(authStateLabel)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(CBColors.muted)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
+    }
+
+    private var authStateLabel: String {
+        switch auth.state {
+        case .signedOut: return "signedOut"
+        case .signingIn: return "signingIn"
+        case .signedIn: return "signedIn"
+        case .sessionExpired: return "sessionExpired"
+        }
+    }
+    #endif
 
     private var header: some View {
         HStack {
@@ -219,26 +261,27 @@ public struct ProfileScreen: View {
         }
     }
 
-    /// Tappable row that mutates the navigation path directly. Avoids the
-    /// `NavigationLink(value:) { ... }.buttonStyle(.plain)` pattern that was
-    /// silently non-interactive on iOS 26 inside `_VariadicView` containers.
+    /// Tappable row that mutates the navigation path directly.
+    /// Uses .onTapGesture rather than Button — across builds 5–8 the Button
+    /// wrapper was silently non-interactive on iOS 26 inside SettingsGroup.
+    /// .onTapGesture binds the gesture directly to the row's contentShape so
+    /// there's no Button label/style indirection that can be eaten.
     private func pushRow(
         systemImage: String,
         title: String,
         detail: String?,
         route: ProfileRoute
     ) -> some View {
-        Button {
+        SettingsRow(
+            systemImage: systemImage,
+            title: title,
+            detail: detail
+        ) { SettingsChevron() }
+        .contentShape(Rectangle())
+        .onTapGesture {
             profileLog.info("tap → \(String(describing: route), privacy: .public)")
             path.append(route)
-        } label: {
-            SettingsRow(
-                systemImage: systemImage,
-                title: title,
-                detail: detail
-            ) { SettingsChevron() }
         }
-        .buttonStyle(.plain)
     }
 
     private var footerVersion: some View {
