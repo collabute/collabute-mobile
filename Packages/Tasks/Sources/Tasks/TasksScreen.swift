@@ -29,6 +29,7 @@ public struct TasksScreen: View {
                 TaskDetailScreen(task: task, store: store, chatClient: chatClient)
             }
         }
+        .enableInteractiveSwipeBack()
         .task {
             if store.state == .idle { await store.load() }
             #if DEBUG

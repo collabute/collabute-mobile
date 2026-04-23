@@ -9,7 +9,7 @@ public struct MeetingDetailScreen: View {
     let chatClient: ChatClient?
 
     @Environment(\.dismiss) private var dismiss
-    @State private var tab: Tab = .summary
+    @State private var tab: Tab
     @State private var detail: MeetingDetail?
     @State private var transcript: MeetingTranscriptResponse?
     @State private var errorMessage: String?
@@ -20,6 +20,7 @@ public struct MeetingDetailScreen: View {
     @State private var showDeleteConfirm = false
     @State private var toast: String?
     @State private var isLoadingAction = false
+    @State private var pollTask: Task<Void, Never>?
 
     enum Tab: String, CaseIterable, Identifiable {
         case summary, transcript, tasks
@@ -37,6 +38,16 @@ public struct MeetingDetailScreen: View {
         self.initialMeeting = meeting
         self.store = store
         self.chatClient = chatClient
+        // When jumping straight in from a recording that just ended, the
+        // transcript is the most useful tab — summary/title don't exist yet.
+        // For completed meetings, default to summary as before.
+        _tab = State(initialValue: meeting.status == .processing ? .transcript : .summary)
+    }
+
+    private var isProcessing: Bool {
+        // Either the placeholder we navigated in with, or a slower backend
+        // still finalizing — both render skeletons while we wait.
+        meeting.status == .processing || meeting.status == .inProgress
     }
 
     /// Live read from the store so list-level updates reflect immediately.
@@ -59,6 +70,9 @@ public struct MeetingDetailScreen: View {
         .navigationBarHidden(true)
         .task {
             await loadDetail()
+            // While the backend is still processing, also poll in case the WS
+            // push doesn't reach us (background, dropped socket, etc).
+            startPollingWhileProcessing()
             #if DEBUG
             if ProcessInfo.processInfo.environment["CB_DEV_OPEN_MEETING_CHAT"] == "1" {
                 showingChat = true
@@ -67,6 +81,22 @@ public struct MeetingDetailScreen: View {
         }
         .task(id: tab) {
             if tab == .transcript, transcript == nil { await loadTranscript() }
+        }
+        // The store reflects WS-driven status changes. When THIS meeting
+        // flips from processing → completed (or anything else), refetch
+        // detail + transcript so the skeletons can swap to real content.
+        .onChange(of: meeting.status) { oldStatus, newStatus in
+            guard oldStatus != newStatus else { return }
+            Task {
+                await loadDetail()
+                await loadTranscript()
+            }
+            if newStatus == .completed {
+                pollTask?.cancel(); pollTask = nil
+            }
+        }
+        .onDisappear {
+            pollTask?.cancel(); pollTask = nil
         }
         .sheet(isPresented: $showingChat) {
             if let chatClient {
@@ -142,11 +172,24 @@ public struct MeetingDetailScreen: View {
                     .tracking(0.3)
                     .foregroundStyle(CBColors.muted)
             }
-            Text(meeting.displayTitle)
-                .font(.system(size: 24, weight: .bold))
-                .tracking(-0.5)
-                .foregroundStyle(.white)
-                .lineLimit(3)
+            // Skeleton placeholder for the title until the backend generates one.
+            // Once `meeting.title` is non-nil, swap to real text with a fade.
+            Group {
+                if let title = meeting.title, !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: 24, weight: .bold))
+                        .tracking(-0.5)
+                        .foregroundStyle(.white)
+                        .lineLimit(3)
+                        .transition(.opacity)
+                } else {
+                    SkeletonBlock(height: 28, cornerRadius: 6)
+                        .frame(maxWidth: 240)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.35), value: meeting.title)
+
             HStack(alignment: .center, spacing: 12) {
                 AvatarStack(
                     names: (meeting.participantsPreview ?? []).compactMap(\.displayName),
@@ -243,11 +286,30 @@ public struct MeetingDetailScreen: View {
                             .font(.system(size: 11, weight: .bold))
                             .tracking(0.5)
                             .foregroundStyle(CBColors.muted)
+                        Spacer()
+                        if isProcessing && detail?.brief == nil {
+                            Text("Generating…")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(CBColors.warning)
+                        }
                     }
-                    Text(detail?.brief ?? "Summary will appear once transcription finishes.")
-                        .font(.system(size: 14.5))
-                        .foregroundStyle(CBColors.fg)
-                        .lineSpacing(4)
+                    Group {
+                        if let brief = detail?.brief, !brief.isEmpty {
+                            Text(brief)
+                                .font(.system(size: 14.5))
+                                .foregroundStyle(CBColors.fg)
+                                .lineSpacing(4)
+                                .transition(.opacity)
+                        } else {
+                            VStack(alignment: .leading, spacing: 8) {
+                                SkeletonBlock(height: 14, cornerRadius: 4)
+                                SkeletonBlock(height: 14, cornerRadius: 4).frame(maxWidth: .infinity)
+                                SkeletonBlock(height: 14, cornerRadius: 4).frame(maxWidth: 220)
+                            }
+                            .transition(.opacity)
+                        }
+                    }
+                    .animation(.easeInOut(duration: 0.35), value: detail?.brief)
                 }
                 .padding(16)
             }
@@ -263,17 +325,45 @@ public struct MeetingDetailScreen: View {
 
     @ViewBuilder
     private var transcriptView: some View {
-        if let transcript {
+        if let transcript, !transcript.segments.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 ForEach(transcript.segments) { segment in
                     transcriptRow(segment)
                 }
             }
             .padding(.horizontal, 16)
+            .transition(.opacity)
         } else {
-            ProgressView().tint(CBColors.accent)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 40)
+            // Skeleton transcript rows while we wait for the backend to flush
+            // segments. Three rows is enough to feel populated without being
+            // misleading about the eventual content.
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(0..<3, id: \.self) { _ in transcriptSkeletonRow }
+                if isProcessing {
+                    HStack(spacing: 6) {
+                        ProgressView().tint(CBColors.muted).controlSize(.small)
+                        Text("Listening for the latest segments…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(CBColors.muted)
+                    }
+                    .padding(.top, 4)
+                }
+            }
+            .padding(.horizontal, 16)
+            .transition(.opacity)
+        }
+    }
+
+    private var transcriptSkeletonRow: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Circle()
+                .fill(Color.white.opacity(0.06))
+                .frame(width: 32, height: 32)
+            VStack(alignment: .leading, spacing: 6) {
+                SkeletonBlock(height: 12, cornerRadius: 3).frame(maxWidth: 90)
+                SkeletonBlock(height: 13, cornerRadius: 4)
+                SkeletonBlock(height: 13, cornerRadius: 4).frame(maxWidth: 200)
+            }
         }
     }
 
@@ -389,20 +479,44 @@ public struct MeetingDetailScreen: View {
 
     private func loadDetail() async {
         do {
-            detail = try await store.api.detail(id: meeting.id)
+            let fetched = try await store.api.detail(id: meeting.id)
+            withAnimation(.easeInOut(duration: 0.35)) { detail = fetched }
             errorMessage = nil
         } catch {
             let apiErr = (error as? APIError) ?? .transport(String(describing: error))
+            // While processing, a 404 is expected (meeting not yet finalized);
+            // don't surface it as an error toast.
+            if isProcessing && apiErr.isNotFound { return }
             errorMessage = apiErr.userMessage
         }
     }
 
     private func loadTranscript() async {
         do {
-            transcript = try await store.api.transcript(id: meeting.id)
+            let fetched = try await store.api.transcript(id: meeting.id)
+            withAnimation(.easeInOut(duration: 0.3)) { transcript = fetched }
         } catch {
-            // Transcript load failures are quietly absorbed; the placeholder ProgressView
-            // stays. Fine while backend is still wiring up this endpoint.
+            // While processing, transcript may genuinely not exist yet —
+            // skeleton stays.
+        }
+    }
+
+    /// While the meeting is still in `.processing`, polls the detail endpoint
+    /// every 5s as a safety net behind the realtime push. Cancels itself once
+    /// status becomes `.completed` (or `.failed`), or when the screen leaves.
+    private func startPollingWhileProcessing() {
+        pollTask?.cancel()
+        guard isProcessing else { return }
+        pollTask = Task { [weak store] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled else { return }
+                guard let store, let current = store.meetingById(meeting.id),
+                      current.status == .processing || current.status == .inProgress else { return }
+                await loadDetail()
+                if transcript == nil { await loadTranscript() }
+                await store.refresh()
+            }
         }
     }
 

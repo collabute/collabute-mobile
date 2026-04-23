@@ -142,4 +142,28 @@ public extension MeetingListItem {
     }
 
     var startDateForGrouping: Date { actualStart ?? scheduledStart ?? createdAt }
+
+    /// Synthesizes a placeholder meeting the user can navigate into the
+    /// instant they tap stop — before the backend has acknowledged endMeeting
+    /// or generated the title/summary. The detail screen renders skeletons
+    /// against this and swaps to real content when status flips to
+    /// `.completed` (via the `meeting:status-changed` WS push).
+    static func processingPlaceholder(id: String, startedAt: Date) -> MeetingListItem {
+        MeetingListItem(
+            id: id,
+            title: nil,                   // skeleton in header
+            source: .manual,
+            status: .processing,          // header chip = "PROCESSING"
+            scheduledStart: nil,
+            actualStart: startedAt,
+            actualEnd: Date(),            // duration is "now − startedAt"
+            createdAt: startedAt,
+            participantCount: 0,
+            taskCount: 0,
+            hasTranscription: true,
+            mode: .standard,
+            participantsPreview: nil,
+            viewerAccess: nil
+        )
+    }
 }

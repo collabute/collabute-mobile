@@ -196,6 +196,7 @@ public final class RecordingSession: Identifiable {
         recLog.info("stop requested save=\(save)")
         state = .stopping
 
+        // Synchronous-ish local cleanup. None of these block on the network.
         await captureService.stop()
         chunkPumpTask?.cancel(); chunkPumpTask = nil
         transcriptPumpTask?.cancel(); transcriptPumpTask = nil
@@ -204,25 +205,27 @@ public final class RecordingSession: Identifiable {
         audioLevel = 0
 
         if let client = streamClient {
-            // Bound the WS finish so a hung socket can't keep the user on the
-            // "Finishing up…" screen forever.
-            let opTask = Task { await client.finishAndDisconnect() }
-            await raceWithTimeout(opTask, seconds: 3, label: "finishAndDisconnect")
+            // finishAndDisconnect is mostly synchronous (socket emits + disconnect).
+            // It does NOT round-trip the backend, so it returns in milliseconds.
+            await client.finishAndDisconnect()
             streamClient = nil
         }
 
+        // The /api/meetings/:id/end REST call is fire-and-forget.
+        // We have nothing useful to do with its response, and the UI must not
+        // hang waiting for backend processing — the user navigates straight
+        // into MeetingDetailScreen with skeleton placeholders, and the detail
+        // page reacts to the `meeting:status-changed` WS push when the
+        // backend finishes processing.
         if save, let id = meetingId {
-            // Bound the REST call too. Backend has hung in TestFlight before;
-            // user-facing UI must not depend on it returning.
-            let opTask = Task {
+            Task.detached(priority: .background) { [api] in
                 do {
                     _ = try await api.endMeeting(id: id)
-                    recLog.info("endMeeting ok id=\(id, privacy: .public)")
+                    recLog.info("endMeeting ok id=\(id, privacy: .public) (background)")
                 } catch {
-                    recLog.warning("endMeeting failed: \(error.localizedDescription, privacy: .public)")
+                    recLog.warning("endMeeting failed (background, non-fatal): \(error.localizedDescription, privacy: .public)")
                 }
             }
-            await raceWithTimeout(opTask, seconds: 5, label: "endMeeting")
             state = .finished(meetingId: id)
         } else {
             state = .idle
@@ -231,33 +234,6 @@ public final class RecordingSession: Identifiable {
             elapsed = 0
         }
         recLog.info("stop complete — final state=\(String(describing: self.state), privacy: .public) chunksSent=\(self.chunksSent)")
-    }
-
-    /// Returns when `op` finishes OR `seconds` elapse — whichever comes first.
-    /// On timeout we *cancel `op`* (URLSession data tasks honor cancellation),
-    /// which lets `await op.value` return cleanly so the wrapping task group
-    /// can conclude. Without the explicit cancel, the group would block on
-    /// `op.value` (which is itself non-cancellable) and the UI would hang on
-    /// "Finishing up…" forever.
-    private func raceWithTimeout<R>(
-        _ op: Task<R, Never>,
-        seconds: TimeInterval,
-        label: String
-    ) async {
-        let timeoutNs = UInt64(seconds * 1_000_000_000)
-        let timer = Task { try? await Task.sleep(nanoseconds: timeoutNs) }
-        await withTaskGroup(of: Bool.self) { group in
-            group.addTask { _ = await op.value; return true }
-            group.addTask { await timer.value; return false }
-            if let finishedFirst = await group.next() {
-                if !finishedFirst {
-                    recLog.warning("\(label, privacy: .public) timed out after \(seconds)s — cancelling op")
-                    op.cancel()
-                }
-            }
-            group.cancelAll()
-        }
-        timer.cancel()
     }
 
     public func cancelAndDiscard() async {

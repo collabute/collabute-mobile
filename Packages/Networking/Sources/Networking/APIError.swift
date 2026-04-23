@@ -20,6 +20,7 @@ public enum APIError: Error, Sendable, Equatable {
     case invalidParameter(String)
 
     public var isUnauthorized: Bool { if case .unauthorized = self { return true } else { return false } }
+    public var isNotFound: Bool { if case .notFound = self { return true } else { return false } }
 
     public var userMessage: String {
         switch self {

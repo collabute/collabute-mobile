@@ -103,15 +103,22 @@ struct SettingsGroup<Content: View>: View {
                     .foregroundStyle(CBColors.mutedStrong)
                     .padding(.horizontal, 22)
             }
-            GlassSurface(radius: 18) {
-                // Plain VStack instead of _VariadicView.Tree (SPI). The SPI
-                // ate tap-target registration on iOS 26 — NavigationLink and
-                // Button children inside it became visually present but
-                // non-interactive. Trade-off: lose the auto-injected hairlines
-                // between rows. Add per-row dividers in SettingsRow if needed.
-                VStack(spacing: 0) { content }
-            }
-            .padding(.horizontal, 16)
+            // Plain rounded container. We previously wrapped this in
+            // GlassSurface — `.glassEffect` on iOS 26 silently ate the
+            // tap-target registration on Buttons inside. Reverting to a
+            // straight RoundedRectangle keeps rows interactive. The visual
+            // delta is minor (no liquid-glass shimmer on settings cards),
+            // and the meeting list still uses GlassSurface where it works.
+            VStack(spacing: 0) { content }
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(CBColors.card.opacity(0.55))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5)
+                )
+                .padding(.horizontal, 16)
             if let footer {
                 Text(footer)
                     .font(.system(size: 11))

@@ -37,10 +37,19 @@ public struct MeetingsScreen: View {
                 MeetingDetailScreen(meeting: meeting, store: store, chatClient: chatClient)
             }
         }
+        .enableInteractiveSwipeBack()
         .fullScreenCover(item: $recordingSession) { session in
             RecordingScreen(session: session)
                 .onDisappear {
+                    // Capture identifiers off the (now-finished) session before
+                    // we clear it, so we can navigate straight into a detail
+                    // screen rendered with skeleton placeholders.
+                    let finishedId = session.meetingId
+                    let startedAt = session.startedAt ?? Date()
                     recordingSession = nil
+                    if let id = finishedId {
+                        path.append(MeetingListItem.processingPlaceholder(id: id, startedAt: startedAt))
+                    }
                     Task { await store.refresh() }
                 }
         }

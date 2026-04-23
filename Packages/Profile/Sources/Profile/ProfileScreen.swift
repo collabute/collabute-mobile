@@ -36,9 +36,15 @@ public struct ProfileScreen: View {
             .navigationBarHidden(true)
             .navigationDestination(for: ProfileRoute.self) { route in
                 route.view(prefs: prefs, permissions: permissions, auth: auth, teamAPI: teamAPI, members: members, path: $path)
+                    .onAppear { profileLog.info("destination appeared route=\(String(describing: route), privacy: .public)") }
             }
         }
+        .enableInteractiveSwipeBack()
+        .onChange(of: path) { _, newValue in
+            profileLog.info("path changed → depth=\(newValue.count) top=\(String(describing: newValue.last), privacy: .public)")
+        }
         .onAppear {
+            profileLog.info("ProfileScreen appeared (initial path depth=\(path.count))")
             permissions.refresh()
             Task { await loadMembers() }
         }
