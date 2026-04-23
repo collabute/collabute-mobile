@@ -43,9 +43,24 @@ public struct MeetingsAPI: Sendable {
         public let endedAt: String?
     }
 
-    public func endMeeting(id: String) async throws -> EndMeetingResponse {
+    /// Body of POST /api/meetings/:id/end carrying the user's AI follow-up
+    /// preferences so the backend knows whether to generate a summary,
+    /// extract action items, and push tasks to external trackers. Backend
+    /// ignores fields it doesn't understand, so this is forward-compatible.
+    public struct EndMeetingBody: Codable, Sendable {
+        public let autoSummary: Bool
+        public let extractActions: Bool
+        public let pushTasks: Bool
+        public init(autoSummary: Bool = true, extractActions: Bool = true, pushTasks: Bool = true) {
+            self.autoSummary = autoSummary
+            self.extractActions = extractActions
+            self.pushTasks = pushTasks
+        }
+    }
+
+    public func endMeeting(id: String, body: EndMeetingBody = EndMeetingBody()) async throws -> EndMeetingResponse {
         try validatePathId(id, name: "meetingId")
-        return try await client.post("/api/meetings/\(id)/end", body: EmptyPayload())
+        return try await client.post("/api/meetings/\(id)/end", body: body)
     }
 
     public func regenerateSummary(id: String) async throws {

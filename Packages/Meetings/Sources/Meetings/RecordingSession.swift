@@ -7,6 +7,35 @@ import Networking
 
 private let recLog = Logger(subsystem: "com.collabute.mobile", category: "Recording")
 
+/// Per-recording configuration derived from the user's SettingsPrefs. The app
+/// snapshots these at recording start; RecordingSession doesn't observe prefs
+/// across a running session — changing toggles mid-recording is intentionally
+/// a no-op so mid-meeting reroutes can't silently corrupt a transcript.
+public struct RecordingOptions: Sendable, Hashable {
+    public var autoTranscribe: Bool
+    public var diarize: Bool
+    public var hiFi: Bool
+    public var autoSummary: Bool
+    public var extractActions: Bool
+    public var pushTasks: Bool
+
+    public init(
+        autoTranscribe: Bool = true,
+        diarize: Bool = true,
+        hiFi: Bool = false,
+        autoSummary: Bool = true,
+        extractActions: Bool = true,
+        pushTasks: Bool = true
+    ) {
+        self.autoTranscribe = autoTranscribe
+        self.diarize = diarize
+        self.hiFi = hiFi
+        self.autoSummary = autoSummary
+        self.extractActions = extractActions
+        self.pushTasks = pushTasks
+    }
+}
+
 /// Orchestrates the full capture lifecycle for one meeting.
 ///
 /// Flow:
@@ -44,9 +73,11 @@ public final class RecordingSession: Identifiable {
     private let api: MeetingsAPI
     private let tokenProvider: @Sendable () async -> String?
     private let wsBaseURL: URL
+    private let optionsProvider: @Sendable () -> RecordingOptions
 
-    private let captureService = AudioCaptureService()
+    private var captureService: AudioCaptureService
     private var streamClient: AudioStreamClient?
+    private var activeOptions: RecordingOptions = .init()
 
     private var tickTask: Task<Void, Never>?
     private var chunkPumpTask: Task<Void, Never>?
@@ -57,11 +88,15 @@ public final class RecordingSession: Identifiable {
     public init(
         api: MeetingsAPI,
         tokenProvider: @escaping @Sendable () async -> String?,
-        wsBaseURL: URL = CBEnvironment.wsURL
+        wsBaseURL: URL = CBEnvironment.wsURL,
+        optionsProvider: @escaping @Sendable () -> RecordingOptions = { .init() }
     ) {
         self.api = api
         self.tokenProvider = tokenProvider
         self.wsBaseURL = wsBaseURL
+        self.optionsProvider = optionsProvider
+        // Initial capture service; rebuilt in start() at the chosen sample rate.
+        self.captureService = AudioCaptureService(sampleRate: 16_000)
     }
 
     // MARK: - Public API
@@ -71,6 +106,18 @@ public final class RecordingSession: Identifiable {
         permissionDenied = false
         state = .preparing
         latestTranscripts = []
+
+        // Snapshot the user's recording prefs. These are applied at start
+        // and do not change across a running session.
+        let options = optionsProvider()
+        self.activeOptions = options
+        recLog.info("start options autoTranscribe=\(options.autoTranscribe) diarize=\(options.diarize) hiFi=\(options.hiFi)")
+
+        // Rebuild the capture service at the right sample rate.
+        let targetSampleRate: Double = options.hiFi ? 48_000 : 16_000
+        if self.captureService.sampleRate != targetSampleRate {
+            self.captureService = AudioCaptureService(sampleRate: targetSampleRate)
+        }
 
         // 1. Permission
         let permission = AudioCaptureService.currentPermission()
@@ -111,10 +158,18 @@ public final class RecordingSession: Identifiable {
         }
         meetingId = meeting.id
 
-        // 3. Connect WS (skipped if no token available — dev bypass path)
-        if let token = await tokenProvider() {
-            recLog.info("creating AudioStreamClient meeting=\(meeting.id, privacy: .public)")
-            let client = AudioStreamClient(wsBaseURL: wsBaseURL, token: token, meetingId: meeting.id)
+        // 3. Connect WS (skipped if no token available OR autoTranscribe is off).
+        // When auto-transcribe is disabled we capture locally (so the waveform
+        // still animates from mic input) but don't stream to the backend, and
+        // no transcripts will arrive.
+        if options.autoTranscribe, let token = await tokenProvider() {
+            recLog.info("creating AudioStreamClient meeting=\(meeting.id, privacy: .public) diarize=\(options.diarize)")
+            let client = AudioStreamClient(
+                wsBaseURL: wsBaseURL,
+                token: token,
+                meetingId: meeting.id,
+                diarize: options.diarize
+            )
             streamClient = client
             await client.connect()
 
@@ -142,6 +197,8 @@ public final class RecordingSession: Identifiable {
                 }
                 recLog.info("transcript pump ended")
             }
+        } else if !options.autoTranscribe {
+            recLog.info("autoTranscribe off — capturing locally, no WS / no transcripts")
         } else {
             recLog.warning("no access token — skipping WS connect (dev bypass)")
         }
@@ -218,9 +275,14 @@ public final class RecordingSession: Identifiable {
         // page reacts to the `meeting:status-changed` WS push when the
         // backend finishes processing.
         if save, let id = meetingId {
+            let body = MeetingsAPI.EndMeetingBody(
+                autoSummary: activeOptions.autoSummary,
+                extractActions: activeOptions.extractActions,
+                pushTasks: activeOptions.pushTasks
+            )
             Task.detached(priority: .background) { [api] in
                 do {
-                    _ = try await api.endMeeting(id: id)
+                    _ = try await api.endMeeting(id: id, body: body)
                     recLog.info("endMeeting ok id=\(id, privacy: .public) (background)")
                 } catch {
                     recLog.warning("endMeeting failed (background, non-fatal): \(error.localizedDescription, privacy: .public)")

@@ -29,6 +29,7 @@ public final class AudioStreamClient {
     private let wsBaseURL: URL
     private let token: String
     private let meetingId: String
+    private let diarize: Bool
 
     private var manager: SocketManager?
     private var socket: SocketIOClient?
@@ -43,10 +44,11 @@ public final class AudioStreamClient {
     // Continuation for incoming transcripts
     private var transcriptContinuation: AsyncStream<LiveTranscriptSegment>.Continuation?
 
-    public init(wsBaseURL: URL, token: String, meetingId: String) {
+    public init(wsBaseURL: URL, token: String, meetingId: String, diarize: Bool = true) {
         self.wsBaseURL = wsBaseURL
         self.token = token
         self.meetingId = meetingId
+        self.diarize = diarize
     }
 
     // MARK: - Public API
@@ -172,8 +174,11 @@ public final class AudioStreamClient {
 
     private func onConnect() {
         connectionState = .connected
-        audioWsLog.info("emit meeting:join meetingId=\(self.meetingId, privacy: .public)")
-        socket?.emit(WSEvents.Client.meetingJoin, ["meetingId": meetingId])
+        audioWsLog.info("emit meeting:join meetingId=\(self.meetingId, privacy: .public) diarize=\(self.diarize)")
+        socket?.emit(WSEvents.Client.meetingJoin, [
+            "meetingId": meetingId,
+            "diarize": diarize,
+        ])
         if !chunkQueue.isEmpty {
             audioWsLog.info("draining queued chunks=\(self.chunkQueue.count)")
             scheduleFlush()

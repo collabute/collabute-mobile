@@ -193,8 +193,8 @@ struct NotificationsSettingsScreen: View {
                         footer: "No sound or vibration during these times. Urgent mentions still come through."
                     ) {
                         toggleRow(title: "Enabled", binding: $prefs.quietEnabled)
-                        SettingsRow(title: "From", detail: "10:00 PM", action: {}) { SettingsChevron() }
-                        SettingsRow(title: "To",   detail: "7:00 AM",  action: {}) { SettingsChevron() }
+                        QuietHoursTimeRow(title: "From", minutes: $prefs.quietStartMinutes)
+                        QuietHoursTimeRow(title: "To",   minutes: $prefs.quietEndMinutes)
                     }
 
                     Color.clear.frame(height: 120)
@@ -203,6 +203,60 @@ struct NotificationsSettingsScreen: View {
         }
         .background(CBColors.bg.ignoresSafeArea())
         .navigationBarHidden(true)
+    }
+}
+
+/// A settings row that shows a label + current time, and expands a compact
+/// DatePicker beneath on tap. Minutes-since-midnight lets us persist to
+/// UserDefaults as an Int without Date-encoding rules around time zones.
+private struct QuietHoursTimeRow: View {
+    let title: String
+    @Binding var minutes: Int
+    @State private var expanded = false
+
+    private var displayString: String {
+        let h = minutes / 60, m = minutes % 60
+        let hour12 = h == 0 ? 12 : (h > 12 ? h - 12 : h)
+        let ampm = h < 12 ? "AM" : "PM"
+        return String(format: "%d:%02d %@", hour12, m, ampm)
+    }
+
+    private var dateBinding: Binding<Date> {
+        Binding(
+            get: {
+                var comps = DateComponents()
+                comps.hour = minutes / 60
+                comps.minute = minutes % 60
+                return Calendar.current.date(from: comps) ?? Date()
+            },
+            set: { newDate in
+                let c = Calendar.current.dateComponents([.hour, .minute], from: newDate)
+                minutes = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+            }
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SettingsRow(
+                title: title,
+                detail: displayString,
+                action: { withAnimation(.easeInOut(duration: 0.22)) { expanded.toggle() } }
+            ) {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(CBColors.muted)
+            }
+            if expanded {
+                DatePicker("", selection: dateBinding, displayedComponents: .hourAndMinute)
+                    .datePickerStyle(.wheel)
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 12)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
     }
 }
 

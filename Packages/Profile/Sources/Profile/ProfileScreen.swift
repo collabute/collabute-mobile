@@ -8,15 +8,18 @@ private let profileLog = Logger(subsystem: "com.collabute.mobile", category: "Pr
 public struct ProfileScreen: View {
     let auth: AuthService
     let teamAPI: TeamAPI
-    @State private var prefs: SettingsPrefs
+    /// Shared with the app root. Changes here also drive the app-level
+    /// `.preferredColorScheme`, `.tint`, and dynamic-type modifiers, so a
+    /// theme tap in this tab instantly repaints the rest of the app.
+    @Bindable var prefs: SettingsPrefs
     @State private var permissions = PermissionsService()
     @State private var members: [TeamMember] = []
     @State private var isLoadingMembers = false
 
-    public init(auth: AuthService, teamAPI: TeamAPI, prefs: SettingsPrefs = SettingsPrefs()) {
+    public init(auth: AuthService, teamAPI: TeamAPI, prefs: SettingsPrefs) {
         self.auth = auth
         self.teamAPI = teamAPI
-        _prefs = State(initialValue: prefs)
+        self.prefs = prefs
     }
 
     @State private var path: [ProfileRoute] = []

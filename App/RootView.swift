@@ -16,6 +16,7 @@ struct RootView: View {
     var chatClient: ChatClient
     var teamAPI: TeamAPI
     @Bindable var notificationCenter: CBNotificationCenter
+    @Bindable var prefs: SettingsPrefs
     var makeRecordingSession: () -> RecordingSession
     @State private var selection: Int = Self.initialSelection()
 
@@ -85,7 +86,7 @@ struct RootView: View {
             .badge(notificationCenter.unseenTaskEvents)
 
             Tab("Profile", systemImage: "person.circle", value: 3) {
-                ProfileScreen(auth: auth, teamAPI: teamAPI)
+                ProfileScreen(auth: auth, teamAPI: teamAPI, prefs: prefs)
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
@@ -123,6 +124,7 @@ struct RootView: View {
         chatClient: chatClient,
         teamAPI: TeamAPI(client: client),
         notificationCenter: CBNotificationCenter(),
+        prefs: SettingsPrefs(),
         makeRecordingSession: { RecordingSession(api: meetingsAPI, tokenProvider: { nil }) }
     )
     .preferredColorScheme(.dark)

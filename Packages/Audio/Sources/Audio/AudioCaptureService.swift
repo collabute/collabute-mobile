@@ -34,7 +34,10 @@ public actor AudioCaptureService {
 
     // MARK: - Configuration
 
-    public let sampleRate: Double = 16_000
+    // `sampleRate` is set in init and never mutated, so it's safe to read
+    // from any actor — used by RecordingSession to decide whether to rebuild
+    // the capture service when the user toggles hi-fi mode.
+    public nonisolated let sampleRate: Double
     public let channels: AVAudioChannelCount = 1
     public let chunkDurationSeconds: Double = 0.5
     private var samplesPerChunk: Int { Int(sampleRate * chunkDurationSeconds) }
@@ -49,11 +52,13 @@ public actor AudioCaptureService {
     private var routeObserver: NSObjectProtocol?
     private var configObserver: NSObjectProtocol?
 
-    public init() {
+    public init(sampleRate: Double = 16_000) {
+        self.sampleRate = sampleRate
+        // samplesPerChunk = sampleRate * 0.5s chunk window.
         self.processor = BufferProcessor(
-            sampleRate: 16_000,
+            sampleRate: sampleRate,
             channels: 1,
-            samplesPerChunk: 8_000
+            samplesPerChunk: Int(sampleRate * 0.5)
         )
     }
 

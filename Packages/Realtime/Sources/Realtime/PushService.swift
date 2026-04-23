@@ -4,6 +4,72 @@ import UserNotifications
 import Networking
 import Observation
 
+/// A snapshot of the user's notification preferences. `PushService` queries a
+/// provider closure every time a push arrives, so toggling a switch in
+/// Settings takes effect on the very next notification without restarting
+/// the push pipeline.
+public struct NotificationPrefs: Sendable {
+    public var upcoming: Bool
+    public var autojoin: Bool
+    public var summary: Bool
+    public var mention: Bool
+    public var assigned: Bool
+    public var due: Bool
+    public var quietEnabled: Bool
+    public var quietStartMinutes: Int
+    public var quietEndMinutes: Int
+
+    public init(
+        upcoming: Bool = true, autojoin: Bool = true, summary: Bool = true,
+        mention: Bool = true, assigned: Bool = true, due: Bool = false,
+        quietEnabled: Bool = true,
+        quietStartMinutes: Int = 22 * 60,
+        quietEndMinutes: Int = 7 * 60
+    ) {
+        self.upcoming = upcoming; self.autojoin = autojoin; self.summary = summary
+        self.mention = mention; self.assigned = assigned; self.due = due
+        self.quietEnabled = quietEnabled
+        self.quietStartMinutes = quietStartMinutes
+        self.quietEndMinutes = quietEndMinutes
+    }
+
+    /// True if a push with this `type` should be suppressed based on the
+    /// user's toggles. Unknown types pass through (better false-positive than
+    /// silently dropping backend-added categories).
+    public func isMuted(type: String?) -> Bool {
+        guard let type else { return false }
+        switch type {
+        case "meeting_upcoming":                return !upcoming
+        case "meeting_autojoin":                return !autojoin
+        case "meeting_ready", "meeting_summary": return !summary
+        case "mention":                         return !mention
+        case "task_assigned":                   return !assigned
+        case "task_due":                        return !due
+        default:                                return false
+        }
+    }
+
+    /// True if `now` falls in the user's quiet-hours window. Handles windows
+    /// that wrap past midnight (e.g. 22:00 → 07:00).
+    public func isQuietHour(_ now: Date = Date()) -> Bool {
+        guard quietEnabled else { return false }
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: now)
+        let nowMin = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        if quietStartMinutes <= quietEndMinutes {
+            return nowMin >= quietStartMinutes && nowMin < quietEndMinutes
+        } else {
+            return nowMin >= quietStartMinutes || nowMin < quietEndMinutes
+        }
+    }
+
+    /// Quiet hours silence most types, but `mention` is kept loud because
+    /// it's the highest-urgency direct-to-user signal.
+    public func isQuietHourSuppressed(type: String?) -> Bool {
+        guard isQuietHour() else { return false }
+        return type != "mention"
+    }
+}
+
 /// Registers the device with APNs + posts the resulting token to the gateway
 /// `/api/users/me/push-tokens` endpoint. Also implements
 /// `UNUserNotificationCenterDelegate` so foreground notifications surface as
@@ -18,14 +84,20 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
 
     private let apiClient: APIClient
     private weak var center: CBNotificationCenter?
+    private let prefsProvider: @Sendable () -> NotificationPrefs
 
     /// Persisted across launches so a sign-out that follows a relaunch can
     /// still tell the server to drop push delivery for this device.
     private static let deviceTokenDefaultsKey = "com.collabute.mobile.push.deviceToken"
 
-    public init(apiClient: APIClient, center: CBNotificationCenter) {
+    public init(
+        apiClient: APIClient,
+        center: CBNotificationCenter,
+        prefsProvider: @escaping @Sendable () -> NotificationPrefs = { NotificationPrefs() }
+    ) {
         self.apiClient = apiClient
         self.center = center
+        self.prefsProvider = prefsProvider
         super.init()
         UNUserNotificationCenter.current().delegate = self
         self.deviceToken = UserDefaults.standard.string(forKey: Self.deviceTokenDefaultsKey)
@@ -94,19 +166,22 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
     // MARK: - UNUserNotificationCenterDelegate
 
     /// Called when a push arrives while the app is in the foreground. Instead
-    /// of iOS's default banner, we surface a native in-app toast.
+    /// of iOS's default banner, we surface a native in-app toast. If the
+    /// user has muted this type (or we're in quiet hours), suppress entirely.
     public nonisolated func userNotificationCenter(
         _ notificationCenter: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let content = notification.request.content
-        // Extract Sendable primitives synchronously before hopping actors —
-        // `userInfo` (NSDictionary) is not `Sendable`.
         let title = content.title
         let subtitle = content.body.isEmpty ? nil : content.body
         let payload = SendablePayload(userInfo: content.userInfo)
         await MainActor.run { [weak self, payload] in
             guard let self, let center = self.center else { return }
+            let prefs = self.prefsProvider()
+            if prefs.isMuted(type: payload.type) || prefs.isQuietHourSuppressed(type: payload.type) {
+                return  // iOS still delivers to history, but no in-app toast
+            }
             center.show(.init(
                 icon: iconForType(payload.type),
                 title: title,
@@ -119,6 +194,9 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Called when the user taps a push notification (from banner or Lock Screen).
+    /// We honor the prefs here too — if a user taps a notification that
+    /// happens to be muted (unlikely since iOS wouldn't show the banner for
+    /// it, but possible via notification center replay), still navigate.
     public nonisolated func userNotificationCenter(
         _ notificationCenter: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse

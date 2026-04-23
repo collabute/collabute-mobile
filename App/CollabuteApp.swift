@@ -20,6 +20,7 @@ struct CollabuteApp: App {
     @State private var realtime: RealtimeEventsClient
     @State private var pushService: PushService
     @State private var teamAPI: TeamAPI
+    @State private var prefs: SettingsPrefs
     @State private var pendingDeepLink: TapTarget?
     private let chatClient: ChatClient
     private let makeRecordingSession: () -> RecordingSession
@@ -27,7 +28,18 @@ struct CollabuteApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        UIView.appearance().overrideUserInterfaceStyle = .dark
+        let prefs = SettingsPrefs()
+        // Honor the persisted theme at UIKit level so any UIKit-backed views
+        // (ASWebAuthenticationSession, UNNotificationCenter sheets, etc.)
+        // pick up the right interface style on launch. SwiftUI-side theming
+        // happens via .preferredColorScheme in `body` below.
+        UIView.appearance().overrideUserInterfaceStyle = {
+            switch prefs.theme {
+            case .system: return .unspecified
+            case .light:  return .light
+            case .dark:   return .dark
+            }
+        }()
 
         let auth = AuthService()
         // Capture a weak ref to avoid a retain cycle: the APIClient lives for the
@@ -47,28 +59,71 @@ struct CollabuteApp: App {
         let realtime = RealtimeEventsClient(tokenProvider: { [weak auth] in
             await MainActor.run { auth?.currentAccessToken() }
         })
-        let pushService = PushService(apiClient: apiClient, center: notificationCenter)
+        // PushService queries the prefs provider on every push, so toggling
+        // a notification switch in Settings affects the next delivery without
+        // any restart. `[prefs]` captures the class instance by reference.
+        let pushService = PushService(
+            apiClient: apiClient,
+            center: notificationCenter,
+            prefsProvider: { [prefs] in
+                NotificationPrefs(
+                    upcoming: prefs.notifUpcoming,
+                    autojoin: prefs.notifAutojoin,
+                    summary: prefs.notifSummary,
+                    mention: prefs.notifMention,
+                    assigned: prefs.notifAssigned,
+                    due: prefs.notifDue,
+                    quietEnabled: prefs.quietEnabled,
+                    quietStartMinutes: prefs.quietStartMinutes,
+                    quietEndMinutes: prefs.quietEndMinutes
+                )
+            }
+        )
         let teamAPI = TeamAPI(client: apiClient)
 
         _auth = State(initialValue: auth)
         _meetingsStore = State(initialValue: meetingsStore)
         _tasksStore = State(initialValue: tasksStore)
+        // AI options closure used by both the home session and scoped
+        // meeting/task sessions. Reads the latest SettingsPrefs on every send.
+        let aiOptionsProvider: @Sendable () -> ChatAIOptions = { [prefs] in
+            ChatAIOptions(
+                model: prefs.aiModel.apiId,
+                tone: prefs.aiTone.apiId,
+                memoryEnabled: prefs.memEnabled,
+                shareWithTeam: prefs.aiShare
+            )
+        }
         _chatHomeSession = State(initialValue: ChatSession(
             client: chatClient,
             endpoint: .general,
             suggestions: ChatSession.homeSuggestions,
-            emptyStateHeadline: "Ask across every meeting, transcript and task."
+            emptyStateHeadline: "Ask across every meeting, transcript and task.",
+            aiOptionsProvider: aiOptionsProvider
         ))
         _notificationCenter = State(initialValue: notificationCenter)
         _realtime = State(initialValue: realtime)
         _pushService = State(initialValue: pushService)
         _teamAPI = State(initialValue: teamAPI)
+        _prefs = State(initialValue: prefs)
         self.chatClient = chatClient
-        self.makeRecordingSession = { [weak auth] in
+        // RecordingSession snapshots prefs at start-time; the closure here
+        // reads the latest values at each new recording.
+        self.makeRecordingSession = { [weak auth, prefs] in
             RecordingSession(
                 api: meetingsAPI,
                 tokenProvider: { [weak auth] in
                     await MainActor.run { auth?.currentAccessToken() }
+                },
+                optionsProvider: { [prefs] in
+                    RecordingOptions(
+                        autoTranscribe: prefs.autoTranscribe,
+                        diarize: prefs.diarize,
+                        hiFi: prefs.hiFi,
+                        autoSummary: prefs.autoSummary,
+                        extractActions: prefs.extractActions,
+                        pushTasks: prefs.pushTasks
+                    )
                 }
             )
         }
@@ -98,10 +153,17 @@ struct CollabuteApp: App {
                 chatClient: chatClient,
                 teamAPI: teamAPI,
                 notificationCenter: notificationCenter,
+                prefs: prefs,
                 makeRecordingSession: makeRecordingSession
             )
-                .preferredColorScheme(.dark)
-                .tint(CBColors.accent)
+                .preferredColorScheme(prefs.preferredColorScheme)
+                .tint(prefs.accentColor)
+                // NOTE: `colorSchemeContrast` is read-only in SwiftUI — it
+                // reflects the iOS Accessibility setting. The `prefs.increaseContrast`
+                // toggle persists the user's preference, but applying
+                // contrast-sensitive rendering is a follow-up in DesignSystem
+                // (heavier borders, higher-opacity muted text).
+                .dynamicTypeSize(prefs.dynamicType ? .xSmall ... .accessibility3 : .large ... .large)
                 .overlay(alignment: .top) {
                     ToastHost(center: notificationCenter)
                         .allowsHitTesting(!notificationCenter.toasts.isEmpty)
