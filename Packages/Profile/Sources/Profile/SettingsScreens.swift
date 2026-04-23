@@ -76,10 +76,16 @@ struct SettingsHomeView: View {
     }
 
     private func pushRow(systemImage: String, title: String, detail: String?, route: ProfileRoute) -> some View {
-        Button { push(route) } label: {
-            SettingsRow(systemImage: systemImage, title: title, detail: detail) { SettingsChevron() }
-        }
-        .buttonStyle(.plain)
+        // Action goes INSIDE SettingsRow (not wrapped externally) so the
+        // Button is the row's direct body — same code path as Sign Out, which
+        // works. Wrapping externally with Button or onTapGesture is silently
+        // eaten on iOS 26 inside SettingsGroup.
+        SettingsRow(
+            systemImage: systemImage,
+            title: title,
+            detail: detail,
+            action: { push(route) }
+        ) { SettingsChevron() }
     }
 
     private var recordingSummary: String {

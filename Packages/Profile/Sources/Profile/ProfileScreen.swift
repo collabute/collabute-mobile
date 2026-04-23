@@ -261,11 +261,10 @@ public struct ProfileScreen: View {
         }
     }
 
-    /// Tappable row that mutates the navigation path directly.
-    /// Uses .onTapGesture rather than Button — across builds 5–8 the Button
-    /// wrapper was silently non-interactive on iOS 26 inside SettingsGroup.
-    /// .onTapGesture binds the gesture directly to the row's contentShape so
-    /// there's no Button label/style indirection that can be eaten.
+    /// Tappable row. Passes the action DOWN into SettingsRow so the Button
+    /// is the row's own body (same path as the working Sign Out row), rather
+    /// than wrapping SettingsRow in an outer Button or onTapGesture which
+    /// iOS 26 silently swallows in this layout.
     private func pushRow(
         systemImage: String,
         title: String,
@@ -275,13 +274,12 @@ public struct ProfileScreen: View {
         SettingsRow(
             systemImage: systemImage,
             title: title,
-            detail: detail
+            detail: detail,
+            action: {
+                profileLog.info("tap → \(String(describing: route), privacy: .public)")
+                path.append(route)
+            }
         ) { SettingsChevron() }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            profileLog.info("tap → \(String(describing: route), privacy: .public)")
-            path.append(route)
-        }
     }
 
     private var footerVersion: some View {
