@@ -25,9 +25,6 @@ public struct ProfileScreen: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: 0) {
-                    #if DEBUG
-                    debugBanner
-                    #endif
                     header
                     hero
                     groups
@@ -38,7 +35,7 @@ public struct ProfileScreen: View {
             .background(CBColors.bg.ignoresSafeArea())
             .navigationBarHidden(true)
             .navigationDestination(for: ProfileRoute.self) { route in
-                route.view(prefs: prefs, permissions: permissions, auth: auth, teamAPI: teamAPI, members: members, path: $path)
+                route.view(prefs: prefs, permissions: permissions, auth: auth, teamAPI: teamAPI, members: members)
                     .onAppear { profileLog.info("destination appeared route=\(String(describing: route), privacy: .public)") }
             }
         }
@@ -77,45 +74,6 @@ public struct ProfileScreen: View {
         default: return nil
         }
     }
-
-    #if DEBUG
-    /// A bright bypass test button outside SettingsGroup, GlassSurface, and
-    /// every other custom container. If THIS pushes a screen but the rows
-    /// below don't, the issue is the row containers. If THIS doesn't push
-    /// either, the issue is the NavigationStack/path/destination wiring.
-    private var debugBanner: some View {
-        VStack(spacing: 8) {
-            Button {
-                profileLog.info("DEBUG bypass tap — push .settings via top button")
-                path.append(.settings)
-            } label: {
-                Text("DEBUG: tap to push Settings")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Color.red, in: RoundedRectangle(cornerRadius: 8))
-            }
-            .buttonStyle(.plain)
-
-            Text("path depth: \(path.count) · auth: \(authStateLabel)")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(CBColors.muted)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
-    }
-
-    private var authStateLabel: String {
-        switch auth.state {
-        case .signedOut: return "signedOut"
-        case .signingIn: return "signingIn"
-        case .signedIn: return "signedIn"
-        case .sessionExpired: return "sessionExpired"
-        }
-    }
-    #endif
 
     private var header: some View {
         HStack {
@@ -209,36 +167,60 @@ public struct ProfileScreen: View {
                     route: .members
                 )
                 pushRow(
-                    systemImage: "sparkles",
+                    systemImage: "link",
+                    title: "Integrations",
+                    detail: "Manage connections",
+                    route: .integrations
+                )
+                pushRow(
+                    systemImage: "creditcard",
                     title: "Plan & billing",
                     detail: displayPlan ?? "View plan",
                     route: .billing
                 )
             }
 
-            SettingsGroup(label: "Preferences") {
+            SettingsGroup(label: "App") {
                 pushRow(
-                    systemImage: "gearshape",
-                    title: "Settings",
-                    detail: "Theme, notifications, recording",
-                    route: .settings
+                    systemImage: "sparkles",
+                    title: "Appearance",
+                    detail: prefs.theme.label,
+                    route: .appearance
                 )
                 pushRow(
                     systemImage: "mic",
+                    title: "Recording",
+                    detail: recordingSummary,
+                    route: .recording
+                )
+                pushRow(
+                    systemImage: "bell",
+                    title: "Notifications",
+                    detail: "Meetings, mentions, tasks",
+                    route: .notifications
+                )
+                pushRow(
+                    systemImage: "wand.and.stars",
+                    title: "AI assistant",
+                    detail: "\(prefs.aiModel.rawValue) · \(prefs.aiTone.rawValue)",
+                    route: .ai
+                )
+                pushRow(
+                    systemImage: "lock.shield",
                     title: "Permissions",
                     detail: "Mic, notifications, calendar",
                     route: .permissions
                 )
+            }
+
+            SettingsGroup(label: "About") {
                 SettingsRow(
                     systemImage: "clock",
                     title: TimeZone.current.identifier.replacingOccurrences(of: "_", with: " "),
                     detail: "Detected from device"
                 ) { EmptyView() }
-            }
-
-            SettingsGroup(label: "Support") {
-                SettingsRow(systemImage: "bubble.left",    title: "Help center",      action: {}) { SettingsChevron() }
-                SettingsRow(systemImage: "envelope",       title: "Send feedback",    action: {}) { SettingsChevron() }
+                SettingsRow(systemImage: "bubble.left", title: "Help center", action: {}) { SettingsChevron() }
+                SettingsRow(systemImage: "envelope",    title: "Send feedback", action: {}) { SettingsChevron() }
                 SettingsRow(
                     systemImage: "square.and.arrow.up",
                     title: "Invite teammate",
@@ -259,6 +241,12 @@ public struct ProfileScreen: View {
                 ) { EmptyView() }
             }
         }
+    }
+
+    private var recordingSummary: String {
+        let transcribe = prefs.autoTranscribe ? "Auto-transcribe on" : "Manual only"
+        let pill = prefs.pillEnabled ? "Pill on" : "Pill off"
+        return "\(transcribe) · \(pill)"
     }
 
     /// Tappable row. Passes the action DOWN into SettingsRow so the Button
@@ -307,7 +295,6 @@ public struct ProfileScreen: View {
 // MARK: - Routes
 
 public enum ProfileRoute: Hashable {
-    case settings
     case appearance
     case recording
     case notifications
@@ -319,7 +306,6 @@ public enum ProfileRoute: Hashable {
 
     init?(debugName: String) {
         switch debugName {
-        case "settings":      self = .settings
         case "appearance":    self = .appearance
         case "recording":     self = .recording
         case "notifications": self = .notifications
@@ -337,11 +323,9 @@ public enum ProfileRoute: Hashable {
         permissions: PermissionsService,
         auth: AuthService,
         teamAPI: TeamAPI,
-        members: [TeamMember],
-        path: Binding<[ProfileRoute]>
+        members: [TeamMember]
     ) -> some View {
         switch self {
-        case .settings:      SettingsHomeView(prefs: prefs, auth: auth, teamAPI: teamAPI, path: path)
         case .appearance:    AppearanceScreen(prefs: prefs)
         case .recording:     RecordingSettingsScreen(prefs: prefs)
         case .notifications: NotificationsSettingsScreen(prefs: prefs)
