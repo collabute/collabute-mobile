@@ -245,49 +245,42 @@ public final class RecordingSession: Identifiable {
         }
     }
 
-    public func stop(save: Bool) async {
+    /// Synchronous stop. State flips to `.finished` / `.idle` in one frame so
+    /// the RecordingScreen dismisses immediately; all cleanup work (audio
+    /// engine teardown, socket close, endMeeting REST call) runs in a detached
+    /// background task and can fail silently without the UI ever caring.
+    ///
+    /// The function is intentionally non-async — no awaits, no task groups,
+    /// no timeouts. Nothing in its body can block the UI regardless of what
+    /// the backend or audio hardware is doing. Earlier builds (5, 6, 10)
+    /// tried to bound async awaits with race-with-timeout helpers; all of
+    /// them had subtle hangs under different conditions. This version has
+    /// nothing to hang on.
+    public func stop(save: Bool) {
         guard state != .stopping, state != .idle, !state.isFailure else {
             recLog.info("stop ignored — already in state=\(String(describing: self.state), privacy: .public)")
             return
         }
         recLog.info("stop requested save=\(save)")
-        state = .stopping
 
-        // Synchronous-ish local cleanup. None of these block on the network.
-        await captureService.stop()
+        // Snapshot the things the background cleanup task will consume.
+        let id = meetingId
+        let options = activeOptions
+        let client = streamClient
+        let capture = captureService
+        let shouldSave = save
+
+        // Cancel pumps synchronously — these have no blocking teardown.
         chunkPumpTask?.cancel(); chunkPumpTask = nil
         transcriptPumpTask?.cancel(); transcriptPumpTask = nil
         levelPumpTask?.cancel(); levelPumpTask = nil
         stopTicking()
         audioLevel = 0
+        streamClient = nil
 
-        if let client = streamClient {
-            // finishAndDisconnect is mostly synchronous (socket emits + disconnect).
-            // It does NOT round-trip the backend, so it returns in milliseconds.
-            await client.finishAndDisconnect()
-            streamClient = nil
-        }
-
-        // The /api/meetings/:id/end REST call is fire-and-forget.
-        // We have nothing useful to do with its response, and the UI must not
-        // hang waiting for backend processing — the user navigates straight
-        // into MeetingDetailScreen with skeleton placeholders, and the detail
-        // page reacts to the `meeting:status-changed` WS push when the
-        // backend finishes processing.
-        if save, let id = meetingId {
-            let body = MeetingsAPI.EndMeetingBody(
-                autoSummary: activeOptions.autoSummary,
-                extractActions: activeOptions.extractActions,
-                pushTasks: activeOptions.pushTasks
-            )
-            Task.detached(priority: .background) { [api] in
-                do {
-                    _ = try await api.endMeeting(id: id, body: body)
-                    recLog.info("endMeeting ok id=\(id, privacy: .public) (background)")
-                } catch {
-                    recLog.warning("endMeeting failed (background, non-fatal): \(error.localizedDescription, privacy: .public)")
-                }
-            }
+        // Flip to the terminal state NOW so RecordingScreen.onChange(.finished)
+        // dismisses within one frame.
+        if shouldSave, let id {
             state = .finished(meetingId: id)
         } else {
             state = .idle
@@ -295,11 +288,34 @@ public final class RecordingSession: Identifiable {
             startedAt = nil
             elapsed = 0
         }
-        recLog.info("stop complete — final state=\(String(describing: self.state), privacy: .public) chunksSent=\(self.chunksSent)")
+        recLog.info("stop — state flipped to \(String(describing: self.state), privacy: .public); async cleanup running")
+
+        // Background cleanup. Everything that could hang goes here and never
+        // touches UI state.
+        Task.detached(priority: .utility) { [api] in
+            await capture.stop()
+            if let client {
+                await client.finishAndDisconnect()
+            }
+            if shouldSave, let id {
+                let body = MeetingsAPI.EndMeetingBody(
+                    autoSummary: options.autoSummary,
+                    extractActions: options.extractActions,
+                    pushTasks: options.pushTasks
+                )
+                do {
+                    _ = try await api.endMeeting(id: id, body: body)
+                    recLog.info("endMeeting ok id=\(id, privacy: .public) (background)")
+                } catch {
+                    recLog.warning("endMeeting failed (background, non-fatal): \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            recLog.info("stop cleanup complete")
+        }
     }
 
-    public func cancelAndDiscard() async {
-        await stop(save: false)
+    public func cancelAndDiscard() {
+        stop(save: false)
     }
 
     // MARK: - Transcript rolling

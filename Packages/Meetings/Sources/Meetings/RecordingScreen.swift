@@ -28,7 +28,7 @@ public struct RecordingScreen: View {
             titleVisibility: .visible
         ) {
             Button("Discard", role: .destructive) {
-                Task { await session.cancelAndDiscard(); dismiss() }
+                session.cancelAndDiscard(); dismiss()
             }
             Button("Keep recording", role: .cancel) {}
         } message: {
@@ -144,7 +144,7 @@ public struct RecordingScreen: View {
         HStack {
             GlassPillButton(systemImage: "chevron.down") {
                 if case .recording = session.state { showingDiscardConfirm = true }
-                else { Task { await session.cancelAndDiscard(); dismiss() } }
+                else { session.cancelAndDiscard(); dismiss() }
             }
             Spacer()
             recordingChip
@@ -159,10 +159,10 @@ public struct RecordingScreen: View {
             } else if case .recording = session.state {
                 Button("Pause") { Task { await session.togglePause() } }
             }
-            Button("Stop & save") { Task { await session.stop(save: true); dismiss() } }
+            Button("Stop & save") { session.stop(save: true); dismiss() }
             Button("Discard", role: .destructive) {
                 if case .recording = session.state { showingDiscardConfirm = true }
-                else { Task { await session.cancelAndDiscard(); dismiss() } }
+                else { session.cancelAndDiscard(); dismiss() }
             }
             Button("Cancel", role: .cancel) {}
         }
@@ -242,7 +242,7 @@ public struct RecordingScreen: View {
                 if case .recording = session.state {
                     showingDiscardConfirm = true
                 } else {
-                    Task { await session.cancelAndDiscard(); dismiss() }
+                    session.cancelAndDiscard(); dismiss()
                 }
             }
 
@@ -252,7 +252,7 @@ public struct RecordingScreen: View {
                 // frame, rather than waiting for the endMeeting API call to
                 // return before anything visual changes. The onChange below
                 // pops the screen once .finished lands.
-                Task { await session.stop(save: true) }
+                session.stop(save: true)
             } label: {
                 ZStack {
                     Circle()
