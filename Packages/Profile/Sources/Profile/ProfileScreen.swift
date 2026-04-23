@@ -50,15 +50,12 @@ public struct ProfileScreen: View {
         }
         .task {
             #if DEBUG
+            // Deep-link from the env var to any category. The old two-level
+            // (.settings → child) push was flattened out in build 11, so we
+            // just push the route directly.
             if let raw = ProcessInfo.processInfo.environment["CB_DEV_PROFILE_ROUTE"],
                let route = ProfileRoute(debugName: raw) {
-                // Settings is a natural parent; push it first so Back works.
-                switch route {
-                case .appearance, .recording, .notifications, .ai, .integrations:
-                    path = [.settings, route]
-                default:
-                    path = [route]
-                }
+                path = [route]
             }
             #endif
         }
