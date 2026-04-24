@@ -2,6 +2,7 @@ import SwiftUI
 import DesignSystem
 import OSLog
 import Auth
+import Networking
 
 private let profileLog = Logger(subsystem: "com.collabute.mobile", category: "Profile")
 
@@ -15,6 +16,7 @@ public struct ProfileScreen: View {
     @State private var permissions = PermissionsService()
     @State private var members: [TeamMember] = []
     @State private var isLoadingMembers = false
+    @State private var membersLoadError: String?
 
     public init(auth: AuthService, teamAPI: TeamAPI, prefs: SettingsPrefs) {
         self.auth = auth
@@ -38,8 +40,17 @@ public struct ProfileScreen: View {
             .background(CBColors.bg.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: ProfileRoute.self) { route in
-                route.view(prefs: prefs, permissions: permissions, auth: auth, teamAPI: teamAPI, members: members)
-                    .onAppear { profileLog.info("destination appeared route=\(String(describing: route), privacy: .public)") }
+                route.view(
+                    prefs: prefs,
+                    permissions: permissions,
+                    auth: auth,
+                    teamAPI: teamAPI,
+                    members: members,
+                    membersLoading: isLoadingMembers,
+                    membersError: membersLoadError,
+                    reloadMembers: { await loadMembers() }
+                )
+                .onAppear { profileLog.info("destination appeared route=\(String(describing: route), privacy: .public)") }
             }
         }
         .onChange(of: path) { _, newValue in
@@ -198,12 +209,9 @@ public struct ProfileScreen: View {
                     detail: "Meetings, mentions, tasks",
                     route: .notifications
                 )
-                pushRow(
-                    systemImage: "wand.and.stars",
-                    title: "AI assistant",
-                    detail: "\(prefs.aiModel.rawValue) · \(prefs.aiTone.rawValue)",
-                    route: .ai
-                )
+                // AI assistant row removed in build 18 — the model/tone
+                // picker was surfacing model names we don't route to yet.
+                // Re-add once the backend exposes a real model selector.
                 pushRow(
                     systemImage: "lock.shield",
                     title: "Permissions",
@@ -285,8 +293,11 @@ public struct ProfileScreen: View {
         defer { isLoadingMembers = false }
         do {
             members = try await teamAPI.listMembers()
+            membersLoadError = nil
         } catch {
-            // Silently fail — the UI shows a fallback state.
+            // Capture so TeamMembersScreen can surface the reason instead of
+            // silently rendering "No members found." on a network failure.
+            membersLoadError = (error as? Networking.APIError)?.userMessage ?? error.localizedDescription
         }
     }
 }
@@ -297,7 +308,6 @@ public enum ProfileRoute: Hashable {
     case appearance
     case recording
     case notifications
-    case ai
     case integrations
     case permissions
     case members
@@ -308,7 +318,6 @@ public enum ProfileRoute: Hashable {
         case "appearance":    self = .appearance
         case "recording":     self = .recording
         case "notifications": self = .notifications
-        case "ai":            self = .ai
         case "integrations":  self = .integrations
         case "permissions":   self = .permissions
         default:              return nil
@@ -322,17 +331,25 @@ public enum ProfileRoute: Hashable {
         permissions: PermissionsService,
         auth: AuthService,
         teamAPI: TeamAPI,
-        members: [TeamMember]
+        members: [TeamMember],
+        membersLoading: Bool,
+        membersError: String?,
+        reloadMembers: @escaping () async -> Void
     ) -> some View {
         switch self {
         case .appearance:    AppearanceScreen(prefs: prefs)
         case .recording:     RecordingSettingsScreen(prefs: prefs)
         case .notifications: NotificationsSettingsScreen(prefs: prefs)
-        case .ai:            AISettingsScreen(prefs: prefs)
         case .integrations:  IntegrationsSettingsScreen(teamAPI: teamAPI)
         case .permissions:   PermissionsScreen(prefs: prefs, permissions: permissions)
-        case .members:       TeamMembersScreen(members: members)
-        case .billing:       ComingSoonScreen(title: "Billing")
+        case .members:
+            TeamMembersScreen(
+                members: members,
+                isLoading: membersLoading,
+                loadError: membersError,
+                reload: reloadMembers
+            )
+        case .billing:       BillingScreen(teamAPI: teamAPI)
         }
     }
 }
@@ -360,6 +377,9 @@ private struct ComingSoonScreen: View {
 
 private struct TeamMembersScreen: View {
     let members: [TeamMember]
+    let isLoading: Bool
+    let loadError: String?
+    let reload: () async -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -369,7 +389,14 @@ private struct TeamMembersScreen: View {
                 VStack(alignment: .leading, spacing: 0) {
                     pageHeader("Team members", subtitle: "People in your workspace.")
 
-                    if members.isEmpty {
+                    if isLoading && members.isEmpty {
+                        ProgressView()
+                            .tint(CBColors.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                    } else if let loadError, members.isEmpty {
+                        errorState(loadError)
+                    } else if members.isEmpty {
                         Text("No members found.")
                             .font(.system(size: 13))
                             .foregroundStyle(CBColors.muted)
@@ -396,8 +423,41 @@ private struct TeamMembersScreen: View {
                     Color.clear.frame(height: 120)
                 }
             }
+            .refreshable { await reload() }
         }
         .background(CBColors.bg.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        .task { if members.isEmpty { await reload() } }
+    }
+
+    private func errorState(_ message: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 22))
+                .foregroundStyle(CBColors.warning)
+            Text("Couldn't load team")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(CBColors.fg)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(CBColors.muted)
+                .multilineTextAlignment(.center)
+                .lineSpacing(2)
+            Button { Task { await reload() } } label: {
+                Text("Retry")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(CBColors.fg)
+                    .padding(.horizontal, 18).padding(.vertical, 8)
+                    .background(
+                        Capsule().fill(CBColors.accent.opacity(0.2))
+                            .overlay(Capsule().strokeBorder(CBColors.accent.opacity(0.4), lineWidth: 0.5))
+                    )
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 22)
+        .padding(.top, 40)
     }
 }

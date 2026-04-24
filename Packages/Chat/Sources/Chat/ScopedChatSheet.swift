@@ -211,8 +211,7 @@ public extension ChatSession {
     static func meetingSession(
         client: ChatClient,
         meetingId: String,
-        meetingTitle: String,
-        aiOptionsProvider: @escaping @MainActor () -> ChatAIOptions = { ChatAIOptions() }
+        meetingTitle: String
     ) -> ChatSession {
         ChatSession(
             client: client,
@@ -227,8 +226,7 @@ public extension ChatSession {
                 .init(icon: "checkmark",     label: "Action items"),
                 .init(icon: "person.circle", label: "Who owns what?"),
             ],
-            emptyStateHeadline: "Ask about this meeting",
-            aiOptionsProvider: aiOptionsProvider
+            emptyStateHeadline: "Ask about this meeting"
         )
     }
 
@@ -237,8 +235,7 @@ public extension ChatSession {
         client: ChatClient,
         taskId: String,
         taskTitle: String,
-        providerType: String,
-        aiOptionsProvider: @escaping @MainActor () -> ChatAIOptions = { ChatAIOptions() }
+        providerType: String
     ) -> ChatSession {
         ChatSession(
             client: client,
@@ -254,8 +251,7 @@ public extension ChatSession {
                 .init(icon: "person.circle", label: "Who should help?"),
                 .init(icon: "calendar",      label: "Can we ship on time?"),
             ],
-            emptyStateHeadline: "Ask about this task",
-            aiOptionsProvider: aiOptionsProvider
+            emptyStateHeadline: "Ask about this task"
         )
     }
 }

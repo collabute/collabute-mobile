@@ -1,6 +1,8 @@
 import SwiftUI
+import AuthenticationServices
 import DesignSystem
 import Auth
+import Networking
 
 // SettingsHomeView used to be a nested landing page between Profile and the
 // individual category screens (Appearance, Recording, Notifications, AI,
@@ -260,78 +262,9 @@ private struct QuietHoursTimeRow: View {
     }
 }
 
-// MARK: - AI
-
-struct AISettingsScreen: View {
-    @Bindable var prefs: SettingsPrefs
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: 0) {
-            SettingsTopBar(title: "AI assistant") { dismiss() }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    pageHeader("AI assistant", subtitle: "Tune how the assistant thinks, writes and remembers across your meetings.")
-
-                    SettingsGroup(label: "Model") {
-                        ForEach(AIModel.allCases, id: \.self) { m in
-                            SettingsRow(
-                                title: m.rawValue,
-                                detail: m.description,
-                                action: { prefs.aiModel = m }
-                            ) {
-                                SettingsCheckmark(selected: prefs.aiModel == m)
-                            }
-                        }
-                    }
-
-                    SettingsGroup(label: "Writing tone") {
-                        HStack(spacing: 8) {
-                            ForEach(AITone.allCases, id: \.self) { t in
-                                let active = prefs.aiTone == t
-                                Button { prefs.aiTone = t } label: {
-                                    Text(t.rawValue)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(active ? .white : CBColors.fg)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 9)
-                                        .background(
-                                            Capsule().fill(active ? CBColors.accent : Color.white.opacity(0.05))
-                                                .overlay(
-                                                    Capsule().strokeBorder(active ? CBColors.accent : CBColors.hair, lineWidth: 0.5)
-                                                )
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
-                    }
-
-                    SettingsGroup(
-                        label: "Memory",
-                        footer: "Memory gives the AI context about you, your team and past decisions. Wipe anytime."
-                    ) {
-                        toggleRow(icon: "sparkles", title: "Cross-meeting memory", binding: $prefs.memEnabled)
-                        SettingsRow(systemImage: "folder", title: "Connected knowledge", detail: "Linear, Slack, Notion", action: {}) { SettingsChevron() }
-                        SettingsRow(systemImage: "trash", title: "Clear memory", danger: true, action: {}) { EmptyView() }
-                    }
-
-                    SettingsGroup(label: "Safety") {
-                        toggleRow(title: "Require confirmation for actions", detail: "Tasks, calendar, messages", binding: $prefs.aiConfirm)
-                        toggleRow(title: "Share conversations with team", binding: $prefs.aiShare)
-                    }
-
-                    Color.clear.frame(height: 120)
-                }
-            }
-        }
-        .background(CBColors.bg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
-    }
-}
+// MARK: - AI (removed build 18 — model picker was surfacing Sonnet/Opus/Haiku
+// variants we don't actually route to. Reintroduce once the backend exposes
+// a real model selector. See earlier commit for the previous implementation.)
 
 // MARK: - Integrations
 
@@ -349,6 +282,21 @@ struct IntegrationsSettingsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var integrations: [IntegrationSetting] = []
     @State private var isLoading = false
+    @State private var loadError: String?
+    @State private var connectingProvider: String?
+    @State private var authSession: ASWebAuthenticationSession?
+    @State private var toast: String?
+
+    /// The five providers the backend's /api/auth/integration-code endpoint
+    /// accepts today. Google Calendar is handled via WorkOS Pipes (a different
+    /// flow) so it doesn't appear here.
+    private let availableProviders: [(id: String, label: String)] = [
+        ("linear", "Linear"),
+        ("slack", "Slack"),
+        ("notion", "Notion"),
+        ("zoom", "Zoom"),
+        ("outlook", "Outlook"),
+    ]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -357,15 +305,9 @@ struct IntegrationsSettingsScreen: View {
                 VStack(alignment: .leading, spacing: 0) {
                     pageHeader("Integrations", subtitle: "Where action items and context flow to, from your meetings.")
 
-                    if isLoading {
+                    if isLoading && integrations.isEmpty {
                         ProgressView()
                             .tint(CBColors.accent)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                    } else if integrations.isEmpty {
-                        Text("No integrations configured yet.")
-                            .font(.system(size: 13))
-                            .foregroundStyle(CBColors.muted)
                             .frame(maxWidth: .infinity)
                             .padding(.top, 40)
                     } else {
@@ -377,13 +319,13 @@ struct IntegrationsSettingsScreen: View {
                                 }
                             }
                         }
-                        let disabled = integrations.filter { !$0.enabled }
-                        if !disabled.isEmpty {
-                            SettingsGroup(label: "Available") {
-                                ForEach(disabled) { i in
-                                    integrationRow(i, trailing: { connectButton })
-                                }
-                            }
+                        availableSection
+                        if let loadError {
+                            Text(loadError)
+                                .font(.system(size: 12))
+                                .foregroundStyle(CBColors.warning)
+                                .padding(.horizontal, 22)
+                                .padding(.top, 8)
                         }
                     }
 
@@ -394,6 +336,92 @@ struct IntegrationsSettingsScreen: View {
         .background(CBColors.bg.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .task { await loadIntegrations() }
+        .overlay(alignment: .bottom) { toastBanner }
+    }
+
+    @ViewBuilder
+    private var availableSection: some View {
+        // Show any backend-known-disabled integrations first, then the
+        // canonical provider list for ones the user hasn't connected yet.
+        let connectedIds = Set(integrations.filter { $0.enabled }.map { $0.integrationType.lowercased() })
+        let disconnected = availableProviders.filter { !connectedIds.contains($0.id) }
+        if !disconnected.isEmpty {
+            SettingsGroup(label: "Available") {
+                ForEach(disconnected, id: \.id) { provider in
+                    availableProviderRow(id: provider.id, label: provider.label)
+                }
+            }
+        }
+    }
+
+    private func availableProviderRow(id: String, label: String) -> some View {
+        let color = integrationColor(id)
+        return SettingsRow(
+            title: label,
+            detail: id == connectingProvider ? "Opening…" : "Not connected",
+            action: { connect(provider: id) },
+            leading: {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(color.opacity(0.15))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9).strokeBorder(color.opacity(0.3), lineWidth: 0.5)
+                        )
+                    Image(systemName: integrationSymbol(id))
+                        .font(.system(size: 14))
+                        .foregroundStyle(color)
+                }
+                .frame(width: 32, height: 32)
+            },
+            trailing: { connectButton(busy: id == connectingProvider) }
+        )
+    }
+
+    private func connect(provider: String) {
+        guard connectingProvider == nil else { return }
+        connectingProvider = provider
+        Task {
+            defer { connectingProvider = nil }
+            do {
+                let response = try await teamAPI.integrationCode(provider: provider)
+                guard let url = URL(string: response.connectUrl) else {
+                    showToast("Couldn't open \(provider) — malformed URL")
+                    return
+                }
+                try await openOAuth(url: url)
+                // Refresh the list after the flow completes so the provider
+                // appears in Connected.
+                await loadIntegrations()
+                showToast("Connected to \(provider)")
+            } catch is CancellationError {
+                // User closed the auth sheet — silent cancel, no toast.
+            } catch {
+                showToast("Connect failed: \((error as? APIError)?.userMessage ?? error.localizedDescription)")
+            }
+        }
+    }
+
+    private func openOAuth(url: URL) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            let session = ASWebAuthenticationSession(
+                url: url,
+                callbackURLScheme: "collabute-mobile"
+            ) { _, error in
+                if let err = error as? ASWebAuthenticationSessionError, err.code == .canceledLogin {
+                    cont.resume(throwing: CancellationError())
+                } else if let error {
+                    cont.resume(throwing: error)
+                } else {
+                    cont.resume(returning: ())
+                }
+            }
+            session.prefersEphemeralWebBrowserSession = false
+            session.presentationContextProvider = IntegrationsPresentationAnchor.shared
+            self.authSession = session
+            if !session.start() {
+                cont.resume(throwing: NSError(domain: "collabute.integrations", code: -1))
+            }
+        }
     }
 
     private func loadIntegrations() async {
@@ -401,20 +429,48 @@ struct IntegrationsSettingsScreen: View {
         defer { isLoading = false }
         do {
             integrations = try await teamAPI.listIntegrations()
+            loadError = nil
         } catch {
-            // Silently fail — UI shows empty state.
+            loadError = (error as? APIError)?.userMessage ?? error.localizedDescription
         }
     }
 
-    private var connectButton: some View {
-        Text("Connect")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(CBColors.fg)
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(
-                Capsule().fill(Color.white.opacity(0.05))
-                    .overlay(Capsule().strokeBorder(CBColors.hair, lineWidth: 0.5))
-            )
+    private func connectButton(busy: Bool) -> some View {
+        HStack(spacing: 4) {
+            if busy {
+                ProgressView().controlSize(.small).tint(CBColors.fg)
+            }
+            Text(busy ? "…" : "Connect")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(CBColors.fg)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(
+            Capsule().fill(CBColors.accent.opacity(0.2))
+                .overlay(Capsule().strokeBorder(CBColors.accent.opacity(0.4), lineWidth: 0.5))
+        )
+    }
+
+    private func showToast(_ message: String) {
+        withAnimation(.easeOut) { toast = message }
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            withAnimation(.easeIn) { toast = nil }
+        }
+    }
+
+    @ViewBuilder
+    private var toastBanner: some View {
+        if let toast {
+            Text(toast)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(CBColors.card, in: Capsule())
+                .overlay(Capsule().strokeBorder(CBColors.hair, lineWidth: 0.5))
+                .padding(.bottom, 40)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
     }
 
     private func integrationSymbol(_ type: String) -> String {
@@ -604,4 +660,249 @@ func pageHeader(_ title: String, subtitle: String?) -> some View {
 @MainActor
 func toggleRow(icon: String? = nil, title: String, detail: String? = nil, binding: Binding<Bool>) -> some View {
     SettingsToggleRow(systemImage: icon, title: title, detail: detail, isOn: binding)
+}
+
+// MARK: - Billing
+
+struct BillingScreen: View {
+    let teamAPI: TeamAPI
+    @Environment(\.dismiss) private var dismiss
+    @State private var status: BillingStatusResponse?
+    @State private var isLoading = false
+    @State private var loadError: String?
+    @State private var openingPortal = false
+    @State private var portalSession: ASWebAuthenticationSession?
+    @State private var toast: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SettingsTopBar(title: "Plan & billing") { dismiss() }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    pageHeader("Plan & billing", subtitle: "Manage your subscription and invoices.")
+
+                    if isLoading && status == nil {
+                        ProgressView()
+                            .tint(CBColors.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                    } else if let status {
+                        planCard(status)
+                        manageGroup(status)
+                    } else if let loadError {
+                        errorCard(loadError)
+                    }
+
+                    Color.clear.frame(height: 120)
+                }
+            }
+        }
+        .background(CBColors.bg.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .task { await load() }
+        .overlay(alignment: .bottom) { toastBanner }
+    }
+
+    private func planCard(_ s: BillingStatusResponse) -> some View {
+        SettingsGroup(label: "Current plan") {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(CBColors.accent)
+                    .frame(width: 38, height: 38)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(CBColors.accent.opacity(0.12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .strokeBorder(CBColors.accent.opacity(0.3), lineWidth: 0.5)
+                            )
+                    )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(s.displayTier)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(CBColors.fg)
+                    Text(planSubtitle(s))
+                        .font(.system(size: 12))
+                        .foregroundStyle(CBColors.muted)
+                }
+                Spacer()
+                Chip(
+                    s.subscribed ? "Active" : "Free",
+                    tint: s.subscribed ? .success : .muted,
+                    systemImage: s.subscribed ? "checkmark" : nil
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        }
+    }
+
+    private func manageGroup(_ s: BillingStatusResponse) -> some View {
+        SettingsGroup(
+            footer: s.subscribed
+                ? "Opens the Stripe customer portal to change plan, update payment method, or view invoices."
+                : "Upgrade to unlock unlimited meetings, summaries and teammate seats."
+        ) {
+            SettingsRow(
+                systemImage: s.subscribed ? "creditcard" : "sparkles",
+                title: s.subscribed ? "Manage billing" : "Upgrade plan",
+                detail: openingPortal ? "Opening…" : nil,
+                action: { openPortal() }
+            ) {
+                if openingPortal {
+                    ProgressView().controlSize(.small).tint(CBColors.muted)
+                } else {
+                    SettingsChevron()
+                }
+            }
+        }
+    }
+
+    private func errorCard(_ message: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 22))
+                .foregroundStyle(CBColors.warning)
+            Text("Couldn't load billing")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(CBColors.fg)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(CBColors.muted)
+                .multilineTextAlignment(.center)
+                .lineSpacing(2)
+            Button {
+                Task { await load() }
+            } label: {
+                Text("Retry")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(CBColors.fg)
+                    .padding(.horizontal, 18).padding(.vertical, 8)
+                    .background(
+                        Capsule().fill(CBColors.accent.opacity(0.2))
+                            .overlay(Capsule().strokeBorder(CBColors.accent.opacity(0.4), lineWidth: 0.5))
+                    )
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 22)
+        .padding(.top, 40)
+    }
+
+    private func planSubtitle(_ s: BillingStatusResponse) -> String {
+        var parts: [String] = []
+        if let interval = s.displayInterval { parts.append(interval) }
+        if let status = s.status { parts.append(status.capitalized) }
+        if let renew = s.currentPeriodEnd, s.subscribed {
+            parts.append("Renews \(renew.prefix(10))")
+        }
+        return parts.isEmpty ? "No subscription" : parts.joined(separator: " · ")
+    }
+
+    private func load() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            status = try await teamAPI.billingStatus()
+            loadError = nil
+        } catch {
+            loadError = (error as? APIError)?.userMessage ?? error.localizedDescription
+        }
+    }
+
+    private func openPortal() {
+        guard !openingPortal else { return }
+        openingPortal = true
+        Task {
+            defer { openingPortal = false }
+            do {
+                let response = try await teamAPI.billingPortal()
+                guard let url = URL(string: response.url) else {
+                    showToast("Couldn't open billing — malformed URL")
+                    return
+                }
+                try await openPortalSession(url: url)
+                // Refresh to pick up any tier change on return.
+                await load()
+            } catch is CancellationError {
+                // User closed the portal sheet.
+            } catch {
+                showToast("Billing failed: \((error as? APIError)?.userMessage ?? error.localizedDescription)")
+            }
+        }
+    }
+
+    private func openPortalSession(url: URL) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            let session = ASWebAuthenticationSession(
+                url: url,
+                callbackURLScheme: "collabute-mobile"
+            ) { _, error in
+                if let err = error as? ASWebAuthenticationSessionError, err.code == .canceledLogin {
+                    cont.resume(throwing: CancellationError())
+                } else if let error {
+                    cont.resume(throwing: error)
+                } else {
+                    cont.resume(returning: ())
+                }
+            }
+            session.prefersEphemeralWebBrowserSession = false
+            session.presentationContextProvider = IntegrationsPresentationAnchor.shared
+            self.portalSession = session
+            if !session.start() {
+                cont.resume(throwing: NSError(domain: "collabute.billing", code: -1))
+            }
+        }
+    }
+
+    private func showToast(_ message: String) {
+        withAnimation(.easeOut) { toast = message }
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            withAnimation(.easeIn) { toast = nil }
+        }
+    }
+
+    @ViewBuilder
+    private var toastBanner: some View {
+        if let toast {
+            Text(toast)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(CBColors.card, in: Capsule())
+                .overlay(Capsule().strokeBorder(CBColors.hair, lineWidth: 0.5))
+                .padding(.bottom, 40)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+}
+
+// MARK: - ASWebAuthenticationSession presentation anchor
+
+/// Singleton that vends the key window as the presentation anchor for
+/// ASWebAuthenticationSession. Both IntegrationsSettingsScreen and
+/// BillingScreen need one, and they share this single instance because
+/// the delegate callback is main-actor-isolated and stateless.
+final class IntegrationsPresentationAnchor: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static let shared = IntegrationsPresentationAnchor()
+    private override init() { super.init() }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        // Preferred path: the active foreground window from the connected scene.
+        if let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }),
+           let window = scene.keyWindow ?? scene.windows.first {
+            return window
+        }
+        // Fallback: any connected window. ASWebAuthenticationSession will
+        // still present correctly as long as some window is attached.
+        return UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.windows.first }
+            .first ?? ASPresentationAnchor()
+    }
 }

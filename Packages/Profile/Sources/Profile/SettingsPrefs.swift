@@ -21,39 +21,11 @@ public enum AppTheme: String, CaseIterable, Sendable {
     }
 }
 
-public enum AIModel: String, CaseIterable, Sendable {
-    case sonnet = "Claude Sonnet 4.5"
-    case opus   = "Claude Opus 4"
-    case haiku  = "Claude Haiku 4.5"
-
-    public var description: String {
-        switch self {
-        case .sonnet: "Balanced · best for most tasks"
-        case .opus:   "Deepest reasoning · slower"
-        case .haiku:  "Fast · on-device when possible"
-        }
-    }
-
-    /// Stable identifier the backend uses to route to a specific provider.
-    /// Display strings above are user-facing only.
-    public var apiId: String {
-        switch self {
-        case .sonnet: "claude-sonnet-4-5"
-        case .opus:   "claude-opus-4"
-        case .haiku:  "claude-haiku-4-5"
-        }
-    }
-}
-
-public enum AITone: String, CaseIterable, Sendable {
-    case professional = "Professional"
-    case concise      = "Concise"
-    case friendly     = "Friendly"
-    case witty        = "Witty"
-
-    /// Lowercase stable key for the backend system-prompt selector.
-    public var apiId: String { rawValue.lowercased() }
-}
+// AIModel / AITone enums were removed in build 18 together with the AI
+// assistant settings page. The previous raw values (Sonnet 4.5, Opus 4,
+// Haiku 4.5) were surfaced in the UI but the backend doesn't yet expose a
+// model selector, so the picker was misleading. Chat routes via whatever
+// default the backend configures.
 
 /// Single observable store for all device-local user preferences.
 ///
@@ -96,13 +68,6 @@ public final class SettingsPrefs {
     public var notifAssigned: Bool   { didSet { set(notifAssigned,   for: .notifAssigned) } }
     public var notifDue: Bool        { didSet { set(notifDue,        for: .notifDue) } }
     public var quietEnabled: Bool    { didSet { set(quietEnabled,    for: .quietEnabled) } }
-
-    // MARK: - AI
-    public var aiModel: AIModel      { didSet { set(aiModel.rawValue, for: .aiModel) } }
-    public var aiTone: AITone        { didSet { set(aiTone.rawValue, for: .aiTone) } }
-    public var memEnabled: Bool      { didSet { set(memEnabled,      for: .memEnabled) } }
-    public var aiConfirm: Bool       { didSet { set(aiConfirm,       for: .aiConfirm) } }
-    public var aiShare: Bool         { didSet { set(aiShare,         for: .aiShare) } }
 
     // MARK: - Permissions (mirror only; source of truth = system)
     public var bgAudio: Bool         { didSet { set(bgAudio,         for: .bgAudio) } }
@@ -169,13 +134,6 @@ public final class SettingsPrefs {
         self.notifDue       = d.bool(forKey: Key.notifDue.rawValue)
         self.quietEnabled   = d.object(forKey: Key.quietEnabled.rawValue)   as? Bool ?? true
 
-        // AI
-        self.aiModel    = AIModel(rawValue: d.string(forKey: Key.aiModel.rawValue) ?? "") ?? .sonnet
-        self.aiTone     = AITone(rawValue: d.string(forKey: Key.aiTone.rawValue) ?? "") ?? .concise
-        self.memEnabled = d.object(forKey: Key.memEnabled.rawValue) as? Bool ?? true
-        self.aiConfirm  = d.object(forKey: Key.aiConfirm.rawValue)  as? Bool ?? true
-        self.aiShare    = d.bool(forKey: Key.aiShare.rawValue)
-
         // Permissions mirror
         self.bgAudio     = d.bool(forKey: Key.bgAudio.rawValue)
         self.siriHandoff = d.bool(forKey: Key.siriHandoff.rawValue)
@@ -193,7 +151,6 @@ public final class SettingsPrefs {
         case autoSummary, extractActions, pushTasks
         case notifUpcoming, notifAutojoin, notifSummary
         case notifMention, notifAssigned, notifDue, quietEnabled
-        case aiModel, aiTone, memEnabled, aiConfirm, aiShare
         case bgAudio, siriHandoff
         case quietStartMinutes, quietEndMinutes
     }

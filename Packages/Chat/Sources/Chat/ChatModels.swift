@@ -10,13 +10,6 @@ public struct ChatRequest: Codable, Sendable {
     public var providerType: String?  // "LINEAR" | "JIRA" | …
     public var parts: [ChatMessagePart]?
     public var retrieval: RetrievalConfig?
-    /// AI model preference — backend routes to the appropriate provider
-    /// (e.g. "claude-sonnet-4-5"). Unknown values are ignored server-side.
-    public var model: String?
-    /// Writing style preference — forwarded as a system-prompt hint.
-    public var tone: String?
-    /// When true, the assistant's reply is visible to other workspace members.
-    public var shareWithTeam: Bool?
 
     public init(
         message: String? = nil,
@@ -25,10 +18,7 @@ public struct ChatRequest: Codable, Sendable {
         taskId: String? = nil,
         providerType: String? = nil,
         parts: [ChatMessagePart]? = nil,
-        retrieval: RetrievalConfig? = nil,
-        model: String? = nil,
-        tone: String? = nil,
-        shareWithTeam: Bool? = nil
+        retrieval: RetrievalConfig? = nil
     ) {
         self.message = message
         self.conversationId = conversationId
@@ -37,9 +27,6 @@ public struct ChatRequest: Codable, Sendable {
         self.providerType = providerType
         self.parts = parts
         self.retrieval = retrieval
-        self.model = model
-        self.tone = tone
-        self.shareWithTeam = shareWithTeam
     }
 
     /// Omit null fields so backends that don't expect them don't choke.
@@ -52,9 +39,6 @@ public struct ChatRequest: Codable, Sendable {
         try c.encodeIfPresent(providerType, forKey: .providerType)
         try c.encodeIfPresent(parts, forKey: .parts)
         try c.encodeIfPresent(retrieval, forKey: .retrieval)
-        try c.encodeIfPresent(model, forKey: .model)
-        try c.encodeIfPresent(tone, forKey: .tone)
-        try c.encodeIfPresent(shareWithTeam, forKey: .shareWithTeam)
     }
 }
 
@@ -106,28 +90,6 @@ public struct RetrievalConfig: Codable, Sendable, Hashable {
         self.maxItems = maxItems
     }
     public static let `default` = RetrievalConfig(enabled: true, maxItems: nil)
-}
-
-/// Snapshot of the user's AI-assistant preferences, queried on every outbound
-/// chat send. ChatSession holds a provider closure so toggling a setting in
-/// Profile takes effect on the very next message without a restart.
-public struct ChatAIOptions: Sendable, Hashable {
-    public var model: String?
-    public var tone: String?
-    public var memoryEnabled: Bool
-    public var shareWithTeam: Bool
-
-    public init(
-        model: String? = nil,
-        tone: String? = nil,
-        memoryEnabled: Bool = true,
-        shareWithTeam: Bool = false
-    ) {
-        self.model = model
-        self.tone = tone
-        self.memoryEnabled = memoryEnabled
-        self.shareWithTeam = shareWithTeam
-    }
 }
 
 // MARK: - Streaming events

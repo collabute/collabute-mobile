@@ -32,7 +32,6 @@ public final class ChatSession {
 
     private let client: ChatClient
     private let providerType: String?
-    private let aiOptionsProvider: @MainActor () -> ChatAIOptions
     private var currentStreamTask: Task<Void, Never>?
 
     public init(
@@ -41,8 +40,7 @@ public final class ChatSession {
         providerType: String? = nil,
         seed: [ChatMessage] = [],
         suggestions: [Suggestion] = [],
-        emptyStateHeadline: String? = nil,
-        aiOptionsProvider: @escaping @MainActor () -> ChatAIOptions = { ChatAIOptions() }
+        emptyStateHeadline: String? = nil
     ) {
         self.client = client
         self.endpoint = endpoint
@@ -50,7 +48,6 @@ public final class ChatSession {
         self.messages = seed
         self.suggestions = suggestions
         self.emptyStateHeadline = emptyStateHeadline
-        self.aiOptionsProvider = aiOptionsProvider
     }
 
     // MARK: - Public API
@@ -105,16 +102,11 @@ public final class ChatSession {
     // MARK: - Private
 
     private func startStream(assistantMessageId: UUID, userText: String) {
-        let ai = aiOptionsProvider()
         let request = ChatRequest(
             message: userText,
             conversationId: conversationId,
             providerType: providerType,
-            parts: [.text(userText)],
-            retrieval: RetrievalConfig(enabled: ai.memoryEnabled),
-            model: ai.model,
-            tone: ai.tone,
-            shareWithTeam: ai.shareWithTeam
+            parts: [.text(userText)]
         )
 
         currentStreamTask = Task { [weak self] in

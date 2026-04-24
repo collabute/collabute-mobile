@@ -84,22 +84,11 @@ struct CollabuteApp: App {
         _auth = State(initialValue: auth)
         _meetingsStore = State(initialValue: meetingsStore)
         _tasksStore = State(initialValue: tasksStore)
-        // AI options closure used by both the home session and scoped
-        // meeting/task sessions. Reads the latest SettingsPrefs on every send.
-        let aiOptionsProvider: @MainActor () -> ChatAIOptions = { [prefs] in
-            ChatAIOptions(
-                model: prefs.aiModel.apiId,
-                tone: prefs.aiTone.apiId,
-                memoryEnabled: prefs.memEnabled,
-                shareWithTeam: prefs.aiShare
-            )
-        }
         _chatHomeSession = State(initialValue: ChatSession(
             client: chatClient,
             endpoint: .general,
             suggestions: ChatSession.homeSuggestions,
-            emptyStateHeadline: "Ask across every meeting, transcript and task.",
-            aiOptionsProvider: aiOptionsProvider
+            emptyStateHeadline: "Ask across every meeting, transcript and task."
         ))
         _notificationCenter = State(initialValue: notificationCenter)
         _realtime = State(initialValue: realtime)
