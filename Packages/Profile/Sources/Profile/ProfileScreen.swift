@@ -36,13 +36,12 @@ public struct ProfileScreen: View {
                 }
             }
             .background(CBColors.bg.ignoresSafeArea())
-            .navigationBarHidden(true)
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: ProfileRoute.self) { route in
                 route.view(prefs: prefs, permissions: permissions, auth: auth, teamAPI: teamAPI, members: members)
                     .onAppear { profileLog.info("destination appeared route=\(String(describing: route), privacy: .public)") }
             }
         }
-        .enableInteractiveSwipeBack()
         .onChange(of: path) { _, newValue in
             profileLog.info("path changed → depth=\(newValue.count) top=\(String(describing: newValue.last), privacy: .public)")
         }
@@ -355,7 +354,7 @@ private struct ComingSoonScreen: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(CBColors.bg.ignoresSafeArea())
-        .navigationBarHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
     }
 }
 
@@ -399,6 +398,6 @@ private struct TeamMembersScreen: View {
             }
         }
         .background(CBColors.bg.ignoresSafeArea())
-        .navigationBarHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
     }
 }

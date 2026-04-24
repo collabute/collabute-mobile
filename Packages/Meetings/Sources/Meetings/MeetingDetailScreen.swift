@@ -78,7 +78,7 @@ public struct MeetingDetailScreen: View {
             aiDockPill
             toastOverlay
         }
-        .navigationBarHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .task {
             await loadDetail()
             // While the backend is still processing, also poll in case the WS

@@ -67,7 +67,7 @@ public struct ChatHomeScreen: View {
                 .padding(.bottom, 8)
             }
             .background(CBColors.bg.ignoresSafeArea())
-            .navigationBarHidden(true)
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
 

@@ -24,12 +24,11 @@ public struct TasksScreen: View {
                 CBColors.bg.ignoresSafeArea()
                 content
             }
-            .navigationBarHidden(true)
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: ExternalTask.self) { task in
                 TaskDetailScreen(task: task, store: store, chatClient: chatClient)
             }
         }
-        .enableInteractiveSwipeBack()
         .task {
             if store.state == .idle { await store.load() }
             #if DEBUG
@@ -151,7 +150,7 @@ public struct TasksScreen: View {
                     }
                 }
             }
-            .navigationBarHidden(true)
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
 

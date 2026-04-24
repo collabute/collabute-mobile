@@ -36,12 +36,11 @@ public struct MeetingsScreen: View {
                 CBColors.bg.ignoresSafeArea()
                 content
             }
-            .navigationBarHidden(true)
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MeetingListItem.self) { meeting in
                 MeetingDetailScreen(meeting: meeting, store: store, chatClient: chatClient, notificationCenter: notificationCenter)
             }
         }
-        .enableInteractiveSwipeBack()
         .fullScreenCover(item: $recordingSession) { session in
             RecordingScreen(session: session)
                 .onDisappear {
@@ -185,7 +184,7 @@ public struct MeetingsScreen: View {
                     }
                 }
             }
-            .navigationBarHidden(true)
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
 

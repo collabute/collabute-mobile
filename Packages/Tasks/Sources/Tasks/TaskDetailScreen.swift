@@ -46,7 +46,7 @@ public struct TaskDetailScreen: View {
             aiDockPill
             toastOverlay
         }
-        .navigationBarHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .task {
             await loadInsight()
             #if DEBUG

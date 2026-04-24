@@ -33,7 +33,7 @@ struct AppearanceScreen: View {
             }
         }
         .background(CBColors.bg.ignoresSafeArea())
-        .navigationBarHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
     }
 
     private var themeSwatches: some View {
@@ -159,7 +159,7 @@ struct RecordingSettingsScreen: View {
             }
         }
         .background(CBColors.bg.ignoresSafeArea())
-        .navigationBarHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
     }
 }
 
@@ -202,7 +202,7 @@ struct NotificationsSettingsScreen: View {
             }
         }
         .background(CBColors.bg.ignoresSafeArea())
-        .navigationBarHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
     }
 }
 
@@ -329,7 +329,7 @@ struct AISettingsScreen: View {
             }
         }
         .background(CBColors.bg.ignoresSafeArea())
-        .navigationBarHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
     }
 }
 
@@ -392,7 +392,7 @@ struct IntegrationsSettingsScreen: View {
             }
         }
         .background(CBColors.bg.ignoresSafeArea())
-        .navigationBarHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .task { await loadIntegrations() }
     }
 
@@ -522,7 +522,7 @@ struct PermissionsScreen: View {
             }
         }
         .background(CBColors.bg.ignoresSafeArea())
-        .navigationBarHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .onAppear { permissions.refresh() }
     }
 
