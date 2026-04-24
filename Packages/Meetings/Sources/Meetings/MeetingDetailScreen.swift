@@ -2,11 +2,16 @@ import SwiftUI
 import DesignSystem
 import Networking
 import Chat
+import Realtime
+import OSLog
+
+private let detailLog = Logger(subsystem: "com.collabute.mobile", category: "MeetingDetail")
 
 public struct MeetingDetailScreen: View {
     let initialMeeting: MeetingListItem
     let store: MeetingsStore
     let chatClient: ChatClient?
+    let notificationCenter: CBNotificationCenter?
 
     @Environment(\.dismiss) private var dismiss
     @State private var tab: Tab
@@ -34,10 +39,16 @@ public struct MeetingDetailScreen: View {
         }
     }
 
-    public init(meeting: MeetingListItem, store: MeetingsStore, chatClient: ChatClient? = nil) {
+    public init(
+        meeting: MeetingListItem,
+        store: MeetingsStore,
+        chatClient: ChatClient? = nil,
+        notificationCenter: CBNotificationCenter? = nil
+    ) {
         self.initialMeeting = meeting
         self.store = store
         self.chatClient = chatClient
+        self.notificationCenter = notificationCenter
         // When jumping straight in from a recording that just ended, the
         // transcript is the most useful tab — summary/title don't exist yet.
         // For completed meetings, default to summary as before.
@@ -85,18 +96,32 @@ public struct MeetingDetailScreen: View {
         // The store reflects WS-driven status changes. When THIS meeting
         // flips from processing → completed (or anything else), refetch
         // detail + transcript so the skeletons can swap to real content.
+        // Don't stop polling unconditionally at .completed — transcript
+        // may still be flushing on the backend side even after status flips.
         .onChange(of: meeting.status) { oldStatus, newStatus in
             guard oldStatus != newStatus else { return }
+            detailLog.info("status change \(oldStatus.rawValue, privacy: .public) → \(newStatus.rawValue, privacy: .public)")
             Task {
                 await loadDetail()
                 await loadTranscript()
+                if shouldKeepPolling {
+                    startPollingWhileProcessing()
+                } else {
+                    pollTask?.cancel(); pollTask = nil
+                }
             }
-            if newStatus == .completed {
-                pollTask?.cancel(); pollTask = nil
-            }
+        }
+        .onAppear {
+            // Tell the notification center we're on this meeting so incoming
+            // meeting:ready / share:ready pushes for this ID don't toast over
+            // us — we're already showing the content they'd announce.
+            notificationCenter?.activeMeetingId = meeting.id
         }
         .onDisappear {
             pollTask?.cancel(); pollTask = nil
+            if notificationCenter?.activeMeetingId == meeting.id {
+                notificationCenter?.activeMeetingId = nil
+            }
         }
         .sheet(isPresented: $showingChat) {
             if let chatClient {
@@ -295,10 +320,15 @@ public struct MeetingDetailScreen: View {
                     }
                     Group {
                         if let brief = detail?.brief, !brief.isEmpty {
-                            Text(brief)
+                            // Backend emits markdown — parse it with
+                            // AttributedString so **bold**, *italic*,
+                            // bullet lists, and links render properly.
+                            // Fallback to plain text on malformed input.
+                            Text(briefAttributed(brief))
                                 .font(.system(size: 14.5))
                                 .foregroundStyle(CBColors.fg)
                                 .lineSpacing(4)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .transition(.opacity)
                         } else {
                             VStack(alignment: .leading, spacing: 8) {
@@ -333,21 +363,36 @@ public struct MeetingDetailScreen: View {
             }
             .padding(.horizontal, 16)
             .transition(.opacity)
+        } else if !isProcessing && transcript != nil {
+            // Completed meeting that genuinely has no speech segments
+            // (short/silent recording, mic muted, etc). Distinct from the
+            // still-processing state below.
+            VStack(spacing: 10) {
+                Image(systemName: "mic.slash")
+                    .font(.system(size: 26))
+                    .foregroundStyle(CBColors.muted)
+                Text("No speech detected")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(CBColors.fg)
+                Text("The meeting finished without any transcribed audio.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(CBColors.muted)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 40)
+            .transition(.opacity)
         } else {
-            // Skeleton transcript rows while we wait for the backend to flush
-            // segments. Three rows is enough to feel populated without being
-            // misleading about the eventual content.
+            // Skeleton rows while we wait for the backend to flush segments.
             VStack(alignment: .leading, spacing: 14) {
                 ForEach(0..<3, id: \.self) { _ in transcriptSkeletonRow }
-                if isProcessing {
-                    HStack(spacing: 6) {
-                        ProgressView().tint(CBColors.muted).controlSize(.small)
-                        Text("Listening for the latest segments…")
-                            .font(.system(size: 11))
-                            .foregroundStyle(CBColors.muted)
-                    }
-                    .padding(.top, 4)
+                HStack(spacing: 6) {
+                    ProgressView().tint(CBColors.muted).controlSize(.small)
+                    Text("Listening for the latest segments…")
+                        .font(.system(size: 11))
+                        .foregroundStyle(CBColors.muted)
                 }
+                .padding(.top, 4)
             }
             .padding(.horizontal, 16)
             .transition(.opacity)
@@ -389,6 +434,21 @@ public struct MeetingDetailScreen: View {
                     .lineSpacing(4)
             }
         }
+    }
+
+    /// Parse the backend's markdown summary. `.inlineOnlyPreservingWhitespace`
+    /// renders inline markers (**bold**, *italic*, `code`, [links](...))
+    /// while preserving paragraph breaks and list indentation exactly as the
+    /// model emitted them. Falls back to the raw string if the markdown is
+    /// malformed — avoids a hard crash on exotic characters.
+    private func briefAttributed(_ markdown: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
+        if let parsed = try? AttributedString(markdown: markdown, options: options) {
+            return parsed
+        }
+        return AttributedString(markdown)
     }
 
     private func timestamp(_ seconds: Double) -> String {
@@ -480,10 +540,12 @@ public struct MeetingDetailScreen: View {
     private func loadDetail() async {
         do {
             let fetched = try await store.api.detail(id: meeting.id)
+            detailLog.info("loadDetail ok id=\(meeting.id, privacy: .public) status=\(fetched.status.rawValue, privacy: .public) briefLen=\(fetched.brief?.count ?? 0)")
             withAnimation(.easeInOut(duration: 0.35)) { detail = fetched }
             errorMessage = nil
         } catch {
             let apiErr = (error as? APIError) ?? .transport(String(describing: error))
+            detailLog.warning("loadDetail failed id=\(meeting.id, privacy: .public) err=\(apiErr.userMessage, privacy: .public)")
             // While processing, a 404 is expected (meeting not yet finalized);
             // don't surface it as an error toast.
             if isProcessing && apiErr.isNotFound { return }
@@ -494,29 +556,58 @@ public struct MeetingDetailScreen: View {
     private func loadTranscript() async {
         do {
             let fetched = try await store.api.transcript(id: meeting.id)
+            detailLog.info("loadTranscript ok id=\(meeting.id, privacy: .public) segments=\(fetched.segments.count) chars=\(fetched.fullText.count)")
             withAnimation(.easeInOut(duration: 0.3)) { transcript = fetched }
         } catch {
+            let apiErr = (error as? APIError) ?? .transport(String(describing: error))
+            detailLog.warning("loadTranscript failed id=\(meeting.id, privacy: .public) err=\(apiErr.userMessage, privacy: .public)")
             // While processing, transcript may genuinely not exist yet —
-            // skeleton stays.
+            // skeleton stays. Not an error from the user's POV.
         }
     }
 
-    /// While the meeting is still in `.processing`, polls the detail endpoint
-    /// every 5s as a safety net behind the realtime push. Cancels itself once
-    /// status becomes `.completed` (or `.failed`), or when the screen leaves.
+    /// True while something content-wise is still being filled in — used to
+    /// decide whether to keep polling. Covers three cases:
+    /// 1. Backend status still PROCESSING or IN_PROGRESS
+    /// 2. No transcript fetched yet, or fetched but empty
+    /// 3. No summary yet
+    private var shouldKeepPolling: Bool {
+        if isProcessing { return true }
+        if (transcript?.segments.isEmpty ?? true) { return true }
+        if (detail?.brief ?? "").isEmpty { return true }
+        return false
+    }
+
+    /// Keeps polling the detail + transcript endpoints every 5 s until
+    /// content is fully loaded, capped at 5 minutes. The realtime WS push
+    /// is the fast path, but polling is the safety net for dropped sockets
+    /// or race conditions where status flips before transcript lands.
     private func startPollingWhileProcessing() {
         pollTask?.cancel()
-        guard isProcessing else { return }
+        guard shouldKeepPolling else { return }
         pollTask = Task { [weak store] in
-            while !Task.isCancelled {
+            var attempts = 0
+            while !Task.isCancelled, attempts < 60 {  // 5 min cap at 5 s cadence
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard !Task.isCancelled else { return }
-                guard let store, let current = store.meetingById(meeting.id),
-                      current.status == .processing || current.status == .inProgress else { return }
+                guard let store else { return }
+                attempts += 1
+                detailLog.debug("poll #\(attempts) id=\(meeting.id, privacy: .public)")
+
                 await loadDetail()
-                if transcript == nil { await loadTranscript() }
+                // Always retry transcript while it's empty — backend may
+                // report status=COMPLETED with segments still flushing.
+                if transcript?.segments.isEmpty ?? true {
+                    await loadTranscript()
+                }
                 await store.refresh()
+
+                if !shouldKeepPolling {
+                    detailLog.info("poll done — content loaded after \(attempts) attempts")
+                    return
+                }
             }
+            detailLog.warning("poll cap reached — giving up waiting for content")
         }
     }
 

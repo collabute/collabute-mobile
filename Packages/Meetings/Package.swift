@@ -12,6 +12,7 @@ let package = Package(
         .package(path: "../Networking"),
         .package(path: "../Audio"),
         .package(path: "../Chat"),
+        .package(path: "../Realtime"),
     ],
     targets: [
         .target(
@@ -21,6 +22,7 @@ let package = Package(
                 .product(name: "Networking", package: "Networking"),
                 .product(name: "Audio", package: "Audio"),
                 .product(name: "Chat", package: "Chat"),
+                .product(name: "Realtime", package: "Realtime"),
             ]
         ),
     ]

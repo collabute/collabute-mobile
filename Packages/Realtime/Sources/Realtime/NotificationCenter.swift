@@ -26,6 +26,12 @@ public final class CBNotificationCenter {
 
     public private(set) var toasts: [ToastMessage] = []
 
+    /// The meeting the user is currently viewing (MeetingDetailScreen sets
+    /// this on appear and clears on disappear). Used to suppress in-app
+    /// meeting-ready / share-ready toasts when the user is already looking
+    /// at that meeting — no point announcing something they're staring at.
+    public var activeMeetingId: String?
+
     // MARK: - Fan-out hooks (app wires these)
 
     /// Called when a meeting's status transitions on the backend. Used by the
@@ -64,24 +70,31 @@ public final class CBNotificationCenter {
         case .meetingStatusChanged(let change):
             if change.newStatus == "COMPLETED" {
                 unseenMeetingEvents += 1
-                show(.init(
-                    icon: "waveform",
-                    title: "\(change.title) is ready",
-                    subtitle: "Summary + action items are live.",
-                    tint: .success,
-                    tapTarget: .meeting(id: change.meetingId)
-                ))
+                // Suppress the in-app toast if the user is already on this
+                // meeting's detail page — the screen animates in the real
+                // title + summary as soon as the store refresh lands.
+                if activeMeetingId != change.meetingId {
+                    show(.init(
+                        icon: "waveform",
+                        title: "\(change.title) is ready",
+                        subtitle: "Summary + action items are live.",
+                        tint: .success,
+                        tapTarget: .meeting(id: change.meetingId)
+                    ))
+                }
             }
             onMeetingStatusChange?(change)
 
         case .meetingShareReady(let meetingId, let title, _):
-            show(.init(
-                icon: "square.and.arrow.up",
-                title: "Share ready",
-                subtitle: "Send a summary of \(title)",
-                tint: .accent,
-                tapTarget: .meeting(id: meetingId)
-            ))
+            if activeMeetingId != meetingId {
+                show(.init(
+                    icon: "square.and.arrow.up",
+                    title: "Share ready",
+                    subtitle: "Send a summary of \(title)",
+                    tint: .accent,
+                    tapTarget: .meeting(id: meetingId)
+                ))
+            }
 
         case .taskUpdated(let taskId, let status, _):
             unseenTaskEvents += 1

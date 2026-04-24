@@ -66,15 +66,19 @@ struct RootView: View {
                     store: meetingsStore,
                     makeRecordingSession: makeRecordingSession,
                     chatClient: chatClient,
+                    notificationCenter: notificationCenter,
                     onSettingsTap: { selection = 3 }
                 )
             }
             .badge(notificationCenter.unseenMeetingEvents)
 
+            // No badge on Chat — inbox notifications belong on a (future)
+            // Inbox tab, not on the AI assistant tab. A badge here would
+            // only make sense if Chat had an unread reply from the AI while
+            // the tab was in the background; that flow doesn't exist yet.
             Tab("Chat", systemImage: "sparkles", value: 1) {
                 ChatHomeScreen(session: chatHomeSession)
             }
-            .badge(notificationCenter.unreadInbox)
 
             Tab("Tasks", systemImage: "checkmark.circle", value: 2) {
                 TasksScreen(

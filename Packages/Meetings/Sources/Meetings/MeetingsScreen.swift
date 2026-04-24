@@ -2,6 +2,7 @@ import SwiftUI
 import DesignSystem
 import Networking
 import Chat
+import Realtime
 
 public struct MeetingsScreen: View {
     @State private var store: MeetingsStore
@@ -12,17 +13,20 @@ public struct MeetingsScreen: View {
 
     let makeRecordingSession: () -> RecordingSession
     let chatClient: ChatClient?
+    let notificationCenter: CBNotificationCenter?
     let onSettingsTap: () -> Void
 
     public init(
         store: MeetingsStore,
         makeRecordingSession: @escaping () -> RecordingSession,
         chatClient: ChatClient? = nil,
+        notificationCenter: CBNotificationCenter? = nil,
         onSettingsTap: @escaping () -> Void = {}
     ) {
         _store = State(initialValue: store)
         self.makeRecordingSession = makeRecordingSession
         self.chatClient = chatClient
+        self.notificationCenter = notificationCenter
         self.onSettingsTap = onSettingsTap
     }
 
@@ -34,7 +38,7 @@ public struct MeetingsScreen: View {
             }
             .navigationBarHidden(true)
             .navigationDestination(for: MeetingListItem.self) { meeting in
-                MeetingDetailScreen(meeting: meeting, store: store, chatClient: chatClient)
+                MeetingDetailScreen(meeting: meeting, store: store, chatClient: chatClient, notificationCenter: notificationCenter)
             }
         }
         .enableInteractiveSwipeBack()
