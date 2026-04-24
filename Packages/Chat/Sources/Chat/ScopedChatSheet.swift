@@ -212,7 +212,7 @@ public extension ChatSession {
         client: ChatClient,
         meetingId: String,
         meetingTitle: String,
-        aiOptionsProvider: @escaping @Sendable () -> ChatAIOptions = { ChatAIOptions() }
+        aiOptionsProvider: @escaping @MainActor () -> ChatAIOptions = { ChatAIOptions() }
     ) -> ChatSession {
         ChatSession(
             client: client,
@@ -238,7 +238,7 @@ public extension ChatSession {
         taskId: String,
         taskTitle: String,
         providerType: String,
-        aiOptionsProvider: @escaping @Sendable () -> ChatAIOptions = { ChatAIOptions() }
+        aiOptionsProvider: @escaping @MainActor () -> ChatAIOptions = { ChatAIOptions() }
     ) -> ChatSession {
         ChatSession(
             client: client,

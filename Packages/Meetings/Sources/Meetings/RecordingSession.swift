@@ -73,7 +73,7 @@ public final class RecordingSession: Identifiable {
     private let api: MeetingsAPI
     private let tokenProvider: @Sendable () async -> String?
     private let wsBaseURL: URL
-    private let optionsProvider: @Sendable () -> RecordingOptions
+    private let optionsProvider: @MainActor () -> RecordingOptions
 
     private var captureService: AudioCaptureService
     private var streamClient: AudioStreamClient?
@@ -89,7 +89,7 @@ public final class RecordingSession: Identifiable {
         api: MeetingsAPI,
         tokenProvider: @escaping @Sendable () async -> String?,
         wsBaseURL: URL = CBEnvironment.wsURL,
-        optionsProvider: @escaping @Sendable () -> RecordingOptions = { .init() }
+        optionsProvider: @escaping @MainActor () -> RecordingOptions = { .init() }
     ) {
         self.api = api
         self.tokenProvider = tokenProvider

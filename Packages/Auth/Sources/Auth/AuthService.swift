@@ -431,8 +431,18 @@ extension AuthService: ASWebAuthenticationPresentationContextProviding {
             if let keyWindow = scene?.windows.first(where: \.isKeyWindow) {
                 return keyWindow
             }
+            // Fallback: any window belonging to any scene.
+            if let anyWindow = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .flatMap(\.windows)
+                .first {
+                return anyWindow
+            }
+            // If we still have a scene but no windows, build an anchor on it.
+            // Reaching here without ANY scene means the app UI hasn't loaded
+            // — starting web-auth in that state is a logic error.
             if let scene { return ASPresentationAnchor(windowScene: scene) }
-            return ASPresentationAnchor()
+            fatalError("ASWebAuthenticationSession requires a UIWindowScene")
         }
     }
 }

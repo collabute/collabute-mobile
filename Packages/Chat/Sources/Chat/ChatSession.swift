@@ -32,7 +32,7 @@ public final class ChatSession {
 
     private let client: ChatClient
     private let providerType: String?
-    private let aiOptionsProvider: @Sendable () -> ChatAIOptions
+    private let aiOptionsProvider: @MainActor () -> ChatAIOptions
     private var currentStreamTask: Task<Void, Never>?
 
     public init(
@@ -42,7 +42,7 @@ public final class ChatSession {
         seed: [ChatMessage] = [],
         suggestions: [Suggestion] = [],
         emptyStateHeadline: String? = nil,
-        aiOptionsProvider: @escaping @Sendable () -> ChatAIOptions = { ChatAIOptions() }
+        aiOptionsProvider: @escaping @MainActor () -> ChatAIOptions = { ChatAIOptions() }
     ) {
         self.client = client
         self.endpoint = endpoint

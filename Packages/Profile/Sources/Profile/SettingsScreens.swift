@@ -526,18 +526,37 @@ struct PermissionsScreen: View {
         .onAppear { permissions.refresh() }
     }
 
-    @ViewBuilder
     private func permissionRow(
         title: String, detail: String, icon: String,
         status: PermissionsService.Status,
         action: @escaping () async -> Void
     ) -> some View {
-        SettingsRow(systemImage: icon, title: title, detail: detail) {
-            switch status {
-            case .granted:       Chip("Granted", tint: .success, systemImage: "checkmark")
-            case .denied:        Button { openSettings() } label: { Chip("Open Settings", tint: .record) }.buttonStyle(.plain)
-            case .restricted:    Chip("Restricted", tint: .muted)
-            case .notDetermined: Button { Task { await action() } } label: {
+        SettingsRow(systemImage: icon, title: title, detail: detail, trailing: {
+            permissionTrailing(status: status, action: action)
+        })
+    }
+
+    /// Returns an `AnyView` so the switch's heterogeneous case branches
+    /// (Chip, Button, Text) resolve to a single concrete type. This sidesteps
+    /// a subtle @ViewBuilder + switch + generic-Trailing inference issue
+    /// where the trailing expression was parsed as an unused statement.
+    private func permissionTrailing(
+        status: PermissionsService.Status,
+        action: @escaping () async -> Void
+    ) -> AnyView {
+        switch status {
+        case .granted:
+            return AnyView(Chip("Granted", tint: .success, systemImage: "checkmark"))
+        case .denied:
+            return AnyView(
+                Button { openSettings() } label: { Chip("Open Settings", tint: .record) }
+                    .buttonStyle(.plain)
+            )
+        case .restricted:
+            return AnyView(Chip("Restricted", tint: .muted))
+        case .notDetermined:
+            return AnyView(
+                Button { Task { await action() } } label: {
                     Text("Enable")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(CBColors.fg)
@@ -546,8 +565,9 @@ struct PermissionsScreen: View {
                             Capsule().fill(Color.white.opacity(0.05))
                                 .overlay(Capsule().strokeBorder(CBColors.hair, lineWidth: 0.5))
                         )
-                }.buttonStyle(.plain)
-            }
+                }
+                .buttonStyle(.plain)
+            )
         }
     }
 
@@ -581,6 +601,7 @@ func pageHeader(_ title: String, subtitle: String?) -> some View {
 }
 
 @ViewBuilder
+@MainActor
 func toggleRow(icon: String? = nil, title: String, detail: String? = nil, binding: Binding<Bool>) -> some View {
     SettingsToggleRow(systemImage: icon, title: title, detail: detail, isOn: binding)
 }

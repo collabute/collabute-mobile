@@ -86,7 +86,7 @@ struct CollabuteApp: App {
         _tasksStore = State(initialValue: tasksStore)
         // AI options closure used by both the home session and scoped
         // meeting/task sessions. Reads the latest SettingsPrefs on every send.
-        let aiOptionsProvider: @Sendable () -> ChatAIOptions = { [prefs] in
+        let aiOptionsProvider: @MainActor () -> ChatAIOptions = { [prefs] in
             ChatAIOptions(
                 model: prefs.aiModel.apiId,
                 tone: prefs.aiTone.apiId,

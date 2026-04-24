@@ -84,7 +84,7 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
 
     private let apiClient: APIClient
     private weak var center: CBNotificationCenter?
-    private let prefsProvider: @Sendable () -> NotificationPrefs
+    private let prefsProvider: @MainActor () -> NotificationPrefs
 
     /// Persisted across launches so a sign-out that follows a relaunch can
     /// still tell the server to drop push delivery for this device.
@@ -93,7 +93,7 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
     public init(
         apiClient: APIClient,
         center: CBNotificationCenter,
-        prefsProvider: @escaping @Sendable () -> NotificationPrefs = { NotificationPrefs() }
+        prefsProvider: @escaping @MainActor () -> NotificationPrefs = { @MainActor in NotificationPrefs() }
     ) {
         self.apiClient = apiClient
         self.center = center
@@ -110,10 +110,10 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
     /// Skips APNs registration on Simulator (no push token available).
     public func requestAndRegister() async {
         #if targetEnvironment(simulator)
-        // Simulator cannot receive APNs tokens; skip registration.
-        return
-        #endif
-
+        // Simulator cannot receive APNs tokens; skip the APNs registration
+        // dance entirely. We still want foreground notification permission
+        // so in-app toasts work, but registerForRemoteNotifications is a no-op.
+        #else
         let granted: Bool
         do {
             granted = try await UNUserNotificationCenter.current()
@@ -127,6 +127,7 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         UIApplication.shared.registerForRemoteNotifications()
+        #endif
     }
 
     /// Called from the app's AppDelegate when APNs returns a token.
@@ -154,7 +155,7 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
         let hex = deviceToken ?? UserDefaults.standard.string(forKey: Self.deviceTokenDefaultsKey)
         guard let hex else { return }
         do {
-            try await apiClient.delete("/api/users/me/push-tokens/\(hex)", as: EmptyResponse.self)
+            _ = try await apiClient.delete("/api/users/me/push-tokens/\(hex)", as: EmptyResponse.self)
         } catch {
             // Non-fatal.
         }

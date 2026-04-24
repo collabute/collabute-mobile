@@ -218,7 +218,7 @@ public struct ProfileScreen: View {
                     systemImage: "clock",
                     title: TimeZone.current.identifier.replacingOccurrences(of: "_", with: " "),
                     detail: "Detected from device"
-                ) { EmptyView() }
+                )
                 SettingsRow(systemImage: "bubble.left", title: "Help center", action: {}) { SettingsChevron() }
                 SettingsRow(systemImage: "envelope",    title: "Send feedback", action: {}) { SettingsChevron() }
                 SettingsRow(
