@@ -32,6 +32,16 @@ public final class AuthService: NSObject {
         super.init()
     }
 
+    public var isAwaitingCallback: Bool {
+        pendingPKCE != nil
+    }
+
+    public static func isAuthCallbackURL(_ url: URL) -> Bool {
+        url.scheme == "collabute-mobile" &&
+        url.host == "auth" &&
+        url.path == "/callback"
+    }
+
     // MARK: - Startup — rehydrate from Keychain
 
     /// Resilient to transient network failures: never drops an authenticated
@@ -141,9 +151,7 @@ public final class AuthService: NSObject {
     /// the gateway over TLS body — tokens only come back in the response body,
     /// never in a URL.
     public func handleCallback(url: URL) async throws {
-        guard url.scheme == "collabute-mobile",
-              url.host == "auth",
-              url.path == "/callback" else {
+        guard Self.isAuthCallbackURL(url) else {
             throw AuthError.invalidCallback
         }
 
@@ -151,12 +159,6 @@ public final class AuthService: NSObject {
         var params: [String: String] = [:]
         for item in comps?.queryItems ?? [] {
             params[item.name] = item.value ?? ""
-        }
-
-        if let error = params["error"] {
-            pendingPKCE = nil
-            let message = params["message"] ?? "Authentication failed"
-            throw AuthError.server(message: "\(error): \(message)")
         }
 
         guard let pkce = pendingPKCE else {
@@ -167,6 +169,11 @@ public final class AuthService: NSObject {
         guard let callbackState = params["state"], callbackState == pkce.state else {
             pendingPKCE = nil
             throw AuthError.invalidState
+        }
+        if let error = params["error"] {
+            pendingPKCE = nil
+            let message = params["message"] ?? "Authentication failed"
+            throw AuthError.server(message: "\(error): \(message)")
         }
         guard let exchangeCode = params["exchange_code"], !exchangeCode.isEmpty else {
             pendingPKCE = nil

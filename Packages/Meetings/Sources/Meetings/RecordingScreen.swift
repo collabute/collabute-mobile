@@ -116,6 +116,18 @@ public struct RecordingScreen: View {
                     .foregroundStyle(CBColors.fgSoft)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 32)
+                if session.meetingId != nil {
+                    Button {
+                        Task { await session.retryFinalize() }
+                    } label: {
+                        Text("Try Again")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 10)
+                            .background(CBColors.accent, in: RoundedRectangle(cornerRadius: 14))
+                    }
+                }
             }
             Button("Close") { dismiss() }
                 .font(.system(size: 14, weight: .semibold))
@@ -159,7 +171,7 @@ public struct RecordingScreen: View {
             } else if case .recording = session.state {
                 Button("Pause") { Task { await session.togglePause() } }
             }
-            Button("Stop & save") { session.stop(save: true); dismiss() }
+            Button("Stop & save") { session.stop(save: true) }
             Button("Discard", role: .destructive) {
                 if case .recording = session.state { showingDiscardConfirm = true }
                 else { session.cancelAndDiscard(); dismiss() }
@@ -265,7 +277,7 @@ public struct RecordingScreen: View {
                 }
                 .opacity(session.state == .stopping ? 0.5 : 1.0)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.cbPress(scale: 0.94, pressedOpacity: 0.86))
             .disabled(session.state == .stopping)
 
             glassCircleButton(
@@ -285,9 +297,7 @@ public struct RecordingScreen: View {
                 .foregroundStyle(.white)
                 .frame(width: size, height: size)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
         .glassEffect(.regular.interactive(), in: .circle)
     }
 }
-
-

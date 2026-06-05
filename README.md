@@ -31,13 +31,19 @@ If you change `project.yml`, re-run `xcodegen generate`.
 | `Packages/Tasks`           | Tasks list + detail (Phase 4)                             |
 | `Packages/Chat`            | AI chat home + meeting chat sheet (Phase 5)               |
 | `Packages/Profile`         | Profile + settings + integrations (Phase 6)               |
-| `Config/*.xcconfig`        | Debug (localhost) / Release (production) backend URLs      |
+| `Config/*.xcconfig`        | Debug (localhost) / Staging (dev Railway) / Release (production) backend URLs |
 | `Design/reference/`        | Reference renderings from the JSX mockups (fill per-phase) |
 
 ## Backend URLs
 
 Debug: `http://localhost:8080` (gateway) + `http://localhost:3001` (meeting service).
-Release: production URLs — see `Config/Release.xcconfig` (still placeholder until infra team locks them in).
+Staging: `https://collabute-gateway-dev.up.railway.app` (gateway) + `https://collabute-meeting-service-dev.up.railway.app` (meeting service).
+Release: production URLs — see `Config/Release.xcconfig`.
+
+Xcode archive workflows:
+
+- `CollabuteMobile` archives with the `Staging` configuration for development/TestFlight builds against the dev Railway backends.
+- `CollabuteMobile Production` archives with the `Release` configuration for App Store production builds against `api.collabute.ai`.
 
 ## Phases
 

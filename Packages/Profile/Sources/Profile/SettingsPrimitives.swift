@@ -1,5 +1,8 @@
 import SwiftUI
+import AuthenticationServices
+import UIKit
 import DesignSystem
+import Networking
 
 /// Matches `auth-profile.jsx:Row` — icon square + title + optional detail + trailing content.
 struct SettingsRow<Trailing: View, Leading: View>: View {
@@ -32,7 +35,7 @@ struct SettingsRow<Trailing: View, Leading: View>: View {
     var body: some View {
         if let action {
             Button(action: action) { content }
-                .buttonStyle(.plain)
+                .buttonStyle(.cbPress(scale: 0.985, pressedOpacity: 0.9))
         } else {
             content
         }
@@ -228,4 +231,200 @@ struct SettingsTopBar: View {
         .padding(.horizontal, 14)
         .padding(.top, 4)
     }
+}
+
+// MARK: - Pill action button
+
+/// The accent-tinted capsule button reused for "Connect", "Enable", "Retry"
+/// and similar primary actions across the Profile package. Consolidates four
+/// near-identical inline definitions so the visual treatment can't drift.
+struct PillActionButton: View {
+    let title: String
+    let busy: Bool
+    let action: () -> Void
+
+    init(_ title: String, busy: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.busy = busy
+        self.action = action
+    }
+
+    var body: some View {
+        CBAsyncActionButton(
+            title,
+            loadingTitle: "Working",
+            successTitle: "Done",
+            phase: busy ? .loading : .idle,
+            compact: true,
+            action: action
+        )
+    }
+}
+
+// MARK: - Error card
+
+/// Standard "couldn't load X" state with an icon, title, message, and a Retry
+/// pill. Used by Team Members, Billing, and any future async screen.
+struct SettingsErrorCard: View {
+    let title: String
+    let message: String
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 22))
+                .foregroundStyle(CBColors.warning)
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(CBColors.fg)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(CBColors.muted)
+                .multilineTextAlignment(.center)
+                .lineSpacing(2)
+            PillActionButton("Retry", action: retry)
+                .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 22)
+        .padding(.top, 40)
+    }
+}
+
+// MARK: - Screen notice
+
+struct SettingsNotice: Identifiable, Equatable {
+    enum Kind { case success, warning }
+
+    let id = UUID()
+    let title: String
+    let message: String
+    let kind: Kind
+}
+
+struct SettingsNoticeBanner: View {
+    let notice: SettingsNotice
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: notice.kind == .success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(notice.kind == .success ? CBColors.success : CBColors.warning)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(notice.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(CBColors.fg)
+                Text(notice.message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(CBColors.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(CBColors.card.opacity(0.7), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(CBColors.hair, lineWidth: 0.5)
+        )
+        .padding(.horizontal, 16)
+        .padding(.bottom, 14)
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+}
+
+@MainActor
+func presentNotice(
+    title: String,
+    message: String,
+    kind: SettingsNotice.Kind,
+    binding: Binding<SettingsNotice?>,
+    duration: TimeInterval = 2.5
+) {
+    withAnimation(CBMotion.notice) {
+        binding.wrappedValue = SettingsNotice(title: title, message: message, kind: kind)
+    }
+    Task {
+        try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+        withAnimation(CBMotion.fast) {
+            binding.wrappedValue = nil
+        }
+    }
+}
+
+func userFacingMessage(for error: Error) -> String {
+    UserFacingError.message(for: error)
+}
+
+// MARK: - OAuth web-auth presentation
+
+/// Shared presentation anchor for `ASWebAuthenticationSession`. Used by every
+/// OAuth-triggered web flow in this package (Integrations connect, Billing
+/// portal). Stateless — the delegate callback is main-actor-isolated.
+final class OAuthPresentationAnchor: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static let shared = OAuthPresentationAnchor()
+    private override init() { super.init() }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        // Preferred path: the active foreground window from the connected scene.
+        if let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }),
+           let window = scene.keyWindow ?? scene.windows.first {
+            return window
+        }
+        // Fallback: any connected window. ASWebAuthenticationSession will
+        // still present correctly as long as some window is attached.
+        return UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.windows.first }
+            .first ?? ASPresentationAnchor()
+    }
+}
+
+/// Opens `url` in `ASWebAuthenticationSession` and suspends until the user
+/// closes the sheet (cancel ⇒ `CancellationError`) or the OAuth callback fires
+/// against `callbackURLScheme`. Replaces the two near-identical inline copies
+/// in Integrations and Billing.
+@MainActor
+@discardableResult
+func presentWebAuth(
+    url: URL,
+    callbackURLScheme: String = "collabute-mobile"
+) async throws -> URL {
+    // Hold the session for the duration of the call so it isn't deallocated
+    // mid-flight. The continuation wrapper means we don't need a `@State`
+    // property to retain it.
+    var session: ASWebAuthenticationSession?
+    let callbackURL = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<URL, Error>) in
+        let s = ASWebAuthenticationSession(
+            url: url,
+            callbackURLScheme: callbackURLScheme
+        ) { callbackURL, error in
+            if let err = error as? ASWebAuthenticationSessionError, err.code == .canceledLogin {
+                cont.resume(throwing: CancellationError())
+            } else if let error {
+                cont.resume(throwing: error)
+            } else if let callbackURL {
+                cont.resume(returning: callbackURL)
+            } else {
+                cont.resume(throwing: NSError(
+                    domain: "collabute.oauth", code: -2,
+                    userInfo: [NSLocalizedDescriptionKey: "Authentication finished without a callback URL"]
+                ))
+            }
+        }
+        s.prefersEphemeralWebBrowserSession = false
+        s.presentationContextProvider = OAuthPresentationAnchor.shared
+        session = s
+        if !s.start() {
+            cont.resume(throwing: NSError(
+                domain: "collabute.oauth", code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Couldn't start authentication session"]
+            ))
+        }
+    }
+    _ = session   // keep alive until completion fires
+    return callbackURL
 }

@@ -100,16 +100,23 @@ public enum ChatStreamEvent: Sendable, Equatable {
     case toolResult(id: String)
     case step(label: String, status: String)
     case retrievalSummary(String)
+    /// Backend emits this once at the start of a stream so the client can
+    /// pin the conversation id before any other event arrives. Required so
+    /// follow-up turns can be sent with the same id (server-side history /
+    /// summarization keys off this).
+    case conversationId(String)
     case done
     case error(String)
 }
 
-/// Decoder for the wire format emitted by `POST /api/chat/stream`.
-/// Line prefix stripping is done by `ChatClient`; this decodes the JSON body.
+/// Decoder for the wire format emitted by `POST /api/chat/stream` and
+/// `POST /api/tasks/:id/ai/stream`. Line prefix stripping is done by
+/// `ChatClient`; this decodes the JSON body.
 struct ChatStreamWireEvent: Decodable {
     let type: String
     let content: String?
     let error: String?
+    let conversationId: String?
     let toolCall: ToolCall?
     let toolResult: ToolResult?
     let step: Step?
@@ -135,6 +142,9 @@ struct ChatStreamWireEvent: Decodable {
             return .step(label: s.label, status: s.status)
         case "retrieval_summary":
             return .retrievalSummary(retrievalSummary?.summary ?? "")
+        case "conversation_id":
+            guard let id = conversationId, !id.isEmpty else { return nil }
+            return .conversationId(id)
         case "done":
             return .done
         case "error":

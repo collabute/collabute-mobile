@@ -16,13 +16,17 @@ public enum TasksFilter: String, CaseIterable, Identifiable, Sendable {
 @Observable
 @MainActor
 public final class TasksStore {
-    public enum LoadState: Equatable { case idle, loading, loaded, failed(String) }
+    public enum LoadState: Equatable { case idle, loading, loaded(isRefreshing: Bool), failed(String) }
+    public static let missingTaskIntegrationMessage = "Please integrate Jira or Linear to sync your tasks here."
+    public static let cacheKey = "tasks.list"
 
     public private(set) var state: LoadState = .idle
     public private(set) var all: [ExternalTask] = []
+    public private(set) var lastRefreshError: String?
     public var filter: TasksFilter = .all
 
     public let api: TasksAPI
+    private var cacheOwner: String?
     public var currentUserId: String?
     public var pendingDeepLinkTaskId: String?
 
@@ -32,20 +36,40 @@ public final class TasksStore {
         self.currentUserId = currentUserId
     }
 
+    public func setCacheOwner(_ owner: String?) {
+        guard cacheOwner != owner else { return }
+        cacheOwner = owner
+        guard all.isEmpty,
+              let cached = LocalSnapshotCache.load([ExternalTask].self, key: Self.cacheKey, owner: owner),
+              !cached.isEmpty else {
+            return
+        }
+        all = cached
+    }
+
     public func load() async {
-        state = .loading
+        state = all.isEmpty ? .loading : .loaded(isRefreshing: true)
         do {
             let items = try await api.list()
             all = items
-            state = .loaded
+            LocalSnapshotCache.save(items, key: Self.cacheKey, owner: cacheOwner)
+            lastRefreshError = nil
+            state = .loaded(isRefreshing: false)
         } catch {
-            state = .failed((error as? APIError)?.userMessage ?? error.localizedDescription)
+            if let apiError = error as? APIError, apiError == .forbidden {
+                lastRefreshError = Self.missingTaskIntegrationMessage
+                state = all.isEmpty ? .failed(Self.missingTaskIntegrationMessage) : .loaded(isRefreshing: false)
+            } else {
+                let message = UserFacingError.message(for: error)
+                lastRefreshError = message
+                state = all.isEmpty ? .failed(message) : .loaded(isRefreshing: false)
+            }
         }
     }
 
     public func refresh() async { await load() }
 
-    public func updateStatus(_ task: ExternalTask, to status: NormalizedTaskStatus) async {
+    public func updateStatus(_ task: ExternalTask, to status: NormalizedTaskStatus) async throws {
         // Optimistic update
         if let idx = all.firstIndex(where: { $0.id == task.id }) {
             all[idx] = ExternalTask(
@@ -66,6 +90,7 @@ public final class TasksStore {
             if let idx = all.firstIndex(where: { $0.id == task.id }) {
                 all[idx] = task
             }
+            throw error
         }
     }
 

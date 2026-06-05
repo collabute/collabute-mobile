@@ -9,19 +9,34 @@ private let profileLog = Logger(subsystem: "com.collabute.mobile", category: "Pr
 public struct ProfileScreen: View {
     let auth: AuthService
     let teamAPI: TeamAPI
+    let onSignOut: @MainActor () async -> Void
     /// Shared with the app root. Changes here also drive the app-level
     /// `.preferredColorScheme`, `.tint`, and dynamic-type modifiers, so a
     /// theme tap in this tab instantly repaints the rest of the app.
     @Bindable var prefs: SettingsPrefs
     @State private var permissions = PermissionsService()
     @State private var members: [TeamMember] = []
+    @State private var membersCacheIsFresh = false
     @State private var isLoadingMembers = false
     @State private var membersLoadError: String?
+    @State private var showSignOutConfirm = false
 
-    public init(auth: AuthService, teamAPI: TeamAPI, prefs: SettingsPrefs) {
+    public init(
+        auth: AuthService,
+        teamAPI: TeamAPI,
+        prefs: SettingsPrefs,
+        onSignOut: @escaping @MainActor () async -> Void
+    ) {
         self.auth = auth
         self.teamAPI = teamAPI
         self.prefs = prefs
+        self.onSignOut = onSignOut
+        let owner = Self.cacheOwner(for: auth.state)
+        let cachedMembers = SettingsDataCache.load(.teamMembers, owner: owner, as: [TeamMember].self) ?? []
+        _members = State(initialValue: cachedMembers)
+        _membersCacheIsFresh = State(
+            initialValue: SettingsDataCache.loadFresh(.teamMembers, owner: owner, as: [TeamMember].self) != nil
+        )
     }
 
     @State private var path: [ProfileRoute] = []
@@ -45,6 +60,7 @@ public struct ProfileScreen: View {
                     permissions: permissions,
                     auth: auth,
                     teamAPI: teamAPI,
+                    cacheOwner: cacheOwner,
                     members: members,
                     membersLoading: isLoadingMembers,
                     membersError: membersLoadError,
@@ -59,7 +75,15 @@ public struct ProfileScreen: View {
         .onAppear {
             profileLog.info("ProfileScreen appeared (initial path depth=\(path.count))")
             permissions.refresh()
-            Task { await loadMembers() }
+            if !membersCacheIsFresh {
+                Task { await loadMembers() }
+            }
+        }
+        .onChange(of: cacheOwner) { _, _ in
+            resetMembersFromScopedCache()
+            if !membersCacheIsFresh {
+                Task { await loadMembers() }
+            }
         }
         .task {
             #if DEBUG
@@ -76,8 +100,6 @@ public struct ProfileScreen: View {
 
     // MARK: - Sections
 
-    @State private var showEditProfile = false
-
     private var currentUser: AuthUser? {
         switch auth.state {
         case .signedIn(let u), .sessionExpired(let u): return u
@@ -93,17 +115,14 @@ public struct ProfileScreen: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(CBColors.fg)
             Spacer()
-            GlassPillButton(systemImage: "pencil") { showEditProfile = true }
+            // Right-side action slot kept symmetrical for layout. The edit
+            // pencil that lived here was a "Coming soon" stub; rather than
+            // ship a tappable no-op we leave the slot empty until profile
+            // editing is wired up to the backend.
+            Spacer().frame(width: 38, height: 38)
         }
         .padding(.horizontal, 14)
         .padding(.top, 4)
-        .confirmationDialog("Edit profile", isPresented: $showEditProfile, titleVisibility: .visible) {
-            Button("Name") {}
-            Button("Photo") {}
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Profile editing is coming soon.")
-        }
     }
 
     private var displayName: String {
@@ -116,7 +135,7 @@ public struct ProfileScreen: View {
         currentUser?.role?.capitalized
     }
     private var displayPlan: String? {
-        currentUser?.plan?.capitalized
+        currentUser?.plan.map { displayTierLabel($0) }
     }
 
     private var hero: some View {
@@ -162,18 +181,10 @@ public struct ProfileScreen: View {
     private var groups: some View {
         VStack(spacing: 0) {
             SettingsGroup(label: "Workspace") {
-                if let orgName = currentUser?.organizationName {
-                    pushRow(
-                        systemImage: "folder",
-                        title: orgName,
-                        detail: "Workspace",
-                        route: .members
-                    )
-                }
                 pushRow(
                     systemImage: "person.2",
                     title: "Team members",
-                    detail: isLoadingMembers ? "Loading…" : "\(members.count) members",
+                    detail: workspaceDetail,
                     route: .members
                 )
                 pushRow(
@@ -221,19 +232,18 @@ public struct ProfileScreen: View {
             }
 
             SettingsGroup(label: "About") {
+                if let orgName = currentUser?.organizationName {
+                    SettingsRow(
+                        systemImage: "folder",
+                        title: orgName,
+                        detail: "Workspace"
+                    )
+                }
                 SettingsRow(
                     systemImage: "clock",
                     title: TimeZone.current.identifier.replacingOccurrences(of: "_", with: " "),
                     detail: "Detected from device"
                 )
-                SettingsRow(systemImage: "bubble.left", title: "Help center", action: {}) { SettingsChevron() }
-                SettingsRow(systemImage: "envelope",    title: "Send feedback", action: {}) { SettingsChevron() }
-                SettingsRow(
-                    systemImage: "square.and.arrow.up",
-                    title: "Invite teammate",
-                    detail: "Share Collabute",
-                    action: {}
-                ) { SettingsChevron() }
             }
 
             SettingsGroup {
@@ -242,11 +252,41 @@ public struct ProfileScreen: View {
                     title: "Sign out",
                     danger: true,
                     action: {
-                        profileLog.info("tap → signOut")
-                        auth.signOut()
+                        profileLog.info("tap → signOut prompt")
+                        showSignOutConfirm = true
                     }
                 ) { EmptyView() }
             }
+            .confirmationDialog(
+                "Sign out of Collabute?",
+                isPresented: $showSignOutConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Sign out", role: .destructive) {
+                    profileLog.info("tap → signOut confirmed")
+                    Task { await onSignOut() }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+    }
+
+    private var workspaceDetail: String {
+        if isLoadingMembers && members.isEmpty { return "Loading…" }
+        if let err = membersLoadError, members.isEmpty { return err }
+        return "\(members.count) member\(members.count == 1 ? "" : "s")"
+    }
+
+    private var cacheOwner: String? {
+        Self.cacheOwner(for: auth.state)
+    }
+
+    private static func cacheOwner(for state: AuthState) -> String? {
+        switch state {
+        case .signedIn(let user), .sessionExpired(let user):
+            return user.organizationId ?? user.id
+        case .signedOut, .signingIn:
+            return nil
         }
     }
 
@@ -289,16 +329,32 @@ public struct ProfileScreen: View {
     }
 
     private func loadMembers() async {
+        guard let cacheOwner else {
+            members = []
+            membersCacheIsFresh = false
+            return
+        }
+        guard !isLoadingMembers else { return }
         isLoadingMembers = true
         defer { isLoadingMembers = false }
         do {
-            members = try await teamAPI.listMembers()
+            let loaded = try await teamAPI.listMembers()
+            members = loaded
+            SettingsDataCache.save(loaded, for: .teamMembers, owner: cacheOwner)
+            membersCacheIsFresh = true
             membersLoadError = nil
         } catch {
             // Capture so TeamMembersScreen can surface the reason instead of
             // silently rendering "No members found." on a network failure.
-            membersLoadError = (error as? Networking.APIError)?.userMessage ?? error.localizedDescription
+            membersLoadError = UserFacingError.message(for: error)
         }
+    }
+
+    private func resetMembersFromScopedCache() {
+        let owner = cacheOwner
+        members = SettingsDataCache.load(.teamMembers, owner: owner, as: [TeamMember].self) ?? []
+        membersCacheIsFresh = SettingsDataCache.loadFresh(.teamMembers, owner: owner, as: [TeamMember].self) != nil
+        membersLoadError = nil
     }
 }
 
@@ -320,6 +376,8 @@ public enum ProfileRoute: Hashable {
         case "notifications": self = .notifications
         case "integrations":  self = .integrations
         case "permissions":   self = .permissions
+        case "members":       self = .members
+        case "billing":       self = .billing
         default:              return nil
         }
     }
@@ -331,6 +389,7 @@ public enum ProfileRoute: Hashable {
         permissions: PermissionsService,
         auth: AuthService,
         teamAPI: TeamAPI,
+        cacheOwner: String?,
         members: [TeamMember],
         membersLoading: Bool,
         membersError: String?,
@@ -340,7 +399,7 @@ public enum ProfileRoute: Hashable {
         case .appearance:    AppearanceScreen(prefs: prefs)
         case .recording:     RecordingSettingsScreen(prefs: prefs)
         case .notifications: NotificationsSettingsScreen(prefs: prefs)
-        case .integrations:  IntegrationsSettingsScreen(teamAPI: teamAPI)
+        case .integrations:  IntegrationsSettingsScreen(teamAPI: teamAPI, cacheOwner: cacheOwner)
         case .permissions:   PermissionsScreen(prefs: prefs, permissions: permissions)
         case .members:
             TeamMembersScreen(
@@ -349,29 +408,19 @@ public enum ProfileRoute: Hashable {
                 loadError: membersError,
                 reload: reloadMembers
             )
-        case .billing:       BillingScreen(teamAPI: teamAPI)
+        case .billing:
+            BillingScreen(teamAPI: teamAPI, initialTier: currentBillingTier(from: auth), cacheOwner: cacheOwner)
         }
     }
-}
 
-private struct ComingSoonScreen: View {
-    let title: String
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        VStack(spacing: 0) {
-            SettingsTopBar(title: title) { dismiss() }
-            VStack(spacing: 10) {
-                Image(systemName: "hourglass")
-                    .font(.system(size: 32))
-                    .foregroundStyle(CBColors.muted)
-                Text("Coming soon")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(CBColors.fg)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    @MainActor
+    private func currentBillingTier(from auth: AuthService) -> String? {
+        switch auth.state {
+        case .signedIn(let user), .sessionExpired(let user):
+            return user.plan
+        default:
+            return nil
         }
-        .background(CBColors.bg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
     }
 }
 
@@ -395,7 +444,11 @@ private struct TeamMembersScreen: View {
                             .frame(maxWidth: .infinity)
                             .padding(.top, 40)
                     } else if let loadError, members.isEmpty {
-                        errorState(loadError)
+                        SettingsErrorCard(
+                            title: "Couldn't load team",
+                            message: loadError,
+                            retry: { Task { await reload() } }
+                        )
                     } else if members.isEmpty {
                         Text("No members found.")
                             .font(.system(size: 13))
@@ -412,7 +465,7 @@ private struct TeamMembersScreen: View {
                                         Avatar(
                                             name: member.name ?? member.email,
                                             size: 32,
-                                            seed: member.email.hashValue
+                                            seed: stableSeed(member.email)
                                         )
                                     }
                                 ) { EmptyView() }
@@ -429,35 +482,15 @@ private struct TeamMembersScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .task { if members.isEmpty { await reload() } }
     }
+}
 
-    private func errorState(_ message: String) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 22))
-                .foregroundStyle(CBColors.warning)
-            Text("Couldn't load team")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(CBColors.fg)
-            Text(message)
-                .font(.system(size: 12))
-                .foregroundStyle(CBColors.muted)
-                .multilineTextAlignment(.center)
-                .lineSpacing(2)
-            Button { Task { await reload() } } label: {
-                Text("Retry")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(CBColors.fg)
-                    .padding(.horizontal, 18).padding(.vertical, 8)
-                    .background(
-                        Capsule().fill(CBColors.accent.opacity(0.2))
-                            .overlay(Capsule().strokeBorder(CBColors.accent.opacity(0.4), lineWidth: 0.5))
-                    )
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 4)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 22)
-        .padding(.top, 40)
+/// Deterministic across launches (unlike `String.hashValue`). FNV-1a over
+/// UTF-8 bytes; we only need a stable bucket index, not cryptographic strength.
+private func stableSeed(_ s: String) -> Int {
+    var h: UInt64 = 0xcbf29ce484222325
+    for byte in s.utf8 {
+        h ^= UInt64(byte)
+        h &*= 0x100000001b3
     }
+    return Int(truncatingIfNeeded: h)
 }

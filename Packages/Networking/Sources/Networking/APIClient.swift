@@ -24,6 +24,14 @@ public func validatePathId(_ id: String, name: String = "id") throws(APIError) {
 /// - Unwraps the `{ success: true, data: T }` envelope used by most backend
 ///   services (falls back to raw JSON when absent).
 public actor APIClient {
+    public nonisolated static let defaultSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 20
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
     private let baseURL: URL
     private let session: URLSession
     private let tokenProvider: TokenProvider
@@ -32,7 +40,7 @@ public actor APIClient {
 
     public init(
         baseURL: URL = CBEnvironment.apiURL,
-        session: URLSession = .shared,
+        session: URLSession = APIClient.defaultSession,
         tokenProvider: @escaping TokenProvider
     ) {
         self.baseURL = baseURL
@@ -99,8 +107,9 @@ public actor APIClient {
             : baseURL.absoluteString
         let normalizedPath = path.hasPrefix("/") ? path : "/" + path
         guard let url = URL(string: baseString + normalizedPath) else {
-            throw APIError.invalidParameter("Invalid URL for path: \(path)")
+            throw APIError.invalidParameter("Invalid API route")
         }
+        let logPath = Self.redactedLogPath(normalizedPath)
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -115,9 +124,9 @@ public actor APIClient {
             req.httpBody = try encoder.encode(body)
         }
 
-        // Log path only — never full URL (queries may carry tokens) and never body
+        // Log route path only — never full URL, query, fragment, or body
         // (auth endpoints return bearer tokens in the response envelope).
-        apiLog.debug("\(method) \(normalizedPath, privacy: .public) (auth: \(token != nil ? "yes" : "no", privacy: .public))")
+        apiLog.debug("\(method) \(logPath, privacy: .public) (auth: \(token != nil ? "yes" : "no", privacy: .public))")
 
         let data: Data
         let response: URLResponse
@@ -125,10 +134,10 @@ public actor APIClient {
             (data, response) = try await session.data(for: req)
         } catch let urlError as URLError where urlError.code == .notConnectedToInternet
                                            || urlError.code == .networkConnectionLost {
-            apiLog.error("Network offline: \(normalizedPath, privacy: .public)")
+            apiLog.error("Network offline: \(logPath, privacy: .public)")
             throw APIError.offline
         } catch {
-            apiLog.error("Transport error on \(normalizedPath, privacy: .public): \(error.localizedDescription, privacy: .private)")
+            apiLog.error("Transport error on \(logPath, privacy: .public): \(error.localizedDescription, privacy: .private)")
             throw APIError.transport(error.localizedDescription)
         }
 
@@ -136,7 +145,7 @@ public actor APIClient {
             throw APIError.server(status: 0, message: "Missing HTTP response")
         }
 
-        apiLog.debug("Response \(http.statusCode, privacy: .public) for \(normalizedPath, privacy: .public)")
+        apiLog.debug("Response \(http.statusCode, privacy: .public) for \(logPath, privacy: .public)")
 
         try mapError(status: http.statusCode, data: data)
 
@@ -150,6 +159,17 @@ public actor APIClient {
         } catch {
             throw APIError.decoding(String(describing: error))
         }
+    }
+
+    private static func redactedLogPath(_ path: String) -> String {
+        var trimmed = path
+        if let queryStart = trimmed.firstIndex(of: "?") {
+            trimmed = String(trimmed[..<queryStart])
+        }
+        if let fragmentStart = trimmed.firstIndex(of: "#") {
+            trimmed = String(trimmed[..<fragmentStart])
+        }
+        return trimmed.isEmpty ? "/" : trimmed
     }
 
     private func mapError(status: Int, data: Data) throws {

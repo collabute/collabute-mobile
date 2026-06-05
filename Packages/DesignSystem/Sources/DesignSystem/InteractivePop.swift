@@ -1,17 +1,26 @@
-import SwiftUI
+import UIKit
 
-// Historical note — builds 7-16 shipped `enableInteractiveSwipeBack()`, a
-// UIViewRepresentable that walked up the responder chain to the hosting
-// UINavigationController and cleared the `interactivePopGestureRecognizer`
-// delegate. It was needed because `.navigationBarHidden(true)` (the legacy
-// UIKit-shim modifier) silently disables the edge-swipe gesture.
+// Restores the iOS swipe-back gestures on screens that hide the navigation
+// bar via `.toolbar(.hidden, for: .navigationBar)`.
 //
-// Build 17 switched every screen from `.navigationBarHidden(true)` to
-// `.toolbar(.hidden, for: .navigationBar)`, which is the documented iOS 16+
-// way to hide the nav bar while preserving the swipe-back gesture. That
-// made the enabler redundant.
+// UIKit installs a default delegate on both
+// `interactivePopGestureRecognizer` (edge swipe) and, in iOS 26+,
+// `interactiveContentPopGestureRecognizer` (content-area swipe) that returns
+// false from `gestureRecognizerShouldBegin` whenever no visible back button
+// is present — so hiding the nav bar by any API disables both gestures.
 //
-// This file is intentionally empty rather than deleted so the previous
-// `.enableInteractiveSwipeBack()` call sites don't resurface as compile
-// errors during a rebase of older branches. If future work disables the
-// gesture for some reason, restore the enabler from git history.
+// Apple's iOS 26 docs state the new content-area gesture is meant to work
+// even with a hidden back button, but only when its delegate doesn't gate
+// on bar visibility. We install a delegate that simply checks for a
+// poppable stack, restoring both gestures app-wide.
+extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
+    open override func viewDidLoad() {
+        super.viewDidLoad()
+        interactivePopGestureRecognizer?.delegate = self
+        interactiveContentPopGestureRecognizer?.delegate = self
+    }
+
+    public func gestureRecognizerShouldBegin(_: UIGestureRecognizer) -> Bool {
+        viewControllers.count > 1
+    }
+}

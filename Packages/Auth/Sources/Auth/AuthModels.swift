@@ -84,11 +84,12 @@ public enum AuthError: Error, Sendable, Equatable {
         case .invalidCallback: return "The sign-in link looked malformed — please try again."
         case .invalidState: return "The sign-in response couldn't be verified. Please try again."
         case .missingToken: return "No session token was returned. Please try again."
-        case .exchangeFailed(_, let message):
-            return "Couldn't complete sign-in: \(message)"
-        case .server(let message): return message
+        case .exchangeFailed:
+            return "Couldn't complete sign-in. Please try again."
+        case .server:
+            return "Couldn't complete sign-in. Please try again."
         case .keychain(let s): return "Couldn't save your session (Keychain error \(s))."
-        case .unknown(let m): return m
+        case .unknown: return "Something went wrong. Please try again."
         }
     }
 }

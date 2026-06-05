@@ -1,0 +1,813 @@
+[
+  {
+    "title": "[HIGH_BUG] Disconnect only flushes one batch of queued audio",
+    "description": "**File:** [`Packages/Audio/Sources/Audio/AudioStreamClient.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Audio/Sources/Audio/AudioStreamClient.swift#L107-L246) (lines 107, 109, 118, 239, 241, 246)\n**Project:** collabute-mobile\n**Severity:** HIGH_BUG  •  **Confidence:** high  •  **Slug:** `other-audio-data-loss`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nfinishAndDisconnect says it flushes whatever is left, but it calls flushPending only once. flushPending sends at most batchSize chunks because it takes chunkQueue.prefix(batchSize), then finishAndDisconnect emits audio:end, disconnects, and clears chunkQueue. Any backlog beyond the first five chunks is silently discarded, which can lose recorded meeting audio and produce incomplete transcripts after reconnects or delayed socket sends.\n\n## Recommendation\n\nAdd a finish-specific drain path that sends all queued chunks before audio:end/disconnect, ideally with server acknowledgements or a bounded drain timeout before clearing the queue.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-23)",
+    "severity": "HIGH_BUG",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:HIGH_BUG",
+      "slug:other-audio-data-loss",
+      "confidence:high"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Audio/Sources/Audio/AudioStreamClient.swift",
+      "lineNumbers": [
+        107,
+        109,
+        118,
+        239,
+        241,
+        246
+      ],
+      "severity": "HIGH_BUG",
+      "vulnSlug": "other-audio-data-loss",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:35:57.598Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Audio/Sources/Audio/AudioStreamClient.swift#L107-L246",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-23T15:42:48+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[HIGH_BUG] Audio callback performs blocking allocation-heavy work",
+    "description": "**File:** [`Packages/Audio/Sources/Audio/BufferProcessor.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Audio/Sources/Audio/BufferProcessor.swift#L110-L227) (lines 110, 157, 160, 162, 164, 215, 227)\n**Project:** collabute-mobile\n**Severity:** HIGH_BUG  •  **Confidence:** high  •  **Slug:** `other-audio-data-loss`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nprocess runs from the AVAudioEngine tap thread, but it takes an NSLock, appends into a growable Array, repeatedly allocates Array(accumulator.prefix(...)), shifts the accumulator with removeFirst, and calls makeChunkPayload while still holding the lock. makeChunkPayload then creates Data and base64-encodes the chunk. Under load or route changes, this can block the audio callback long enough to drop or corrupt captured audio chunks.\n\n## Recommendation\n\nKeep the audio tap real-time safe: use a preallocated ring buffer or other bounded structure, avoid blocking locks on the tap thread, and move chunk serialization/base64 encoding and AsyncStream emission onto a non-realtime worker path.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-23)",
+    "severity": "HIGH_BUG",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:HIGH_BUG",
+      "slug:other-audio-data-loss",
+      "confidence:high"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Audio/Sources/Audio/BufferProcessor.swift",
+      "lineNumbers": [
+        110,
+        157,
+        160,
+        162,
+        164,
+        215,
+        227
+      ],
+      "severity": "HIGH_BUG",
+      "vulnSlug": "other-audio-data-loss",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:35:57.640Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Audio/Sources/Audio/BufferProcessor.swift#L110-L227",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-23T09:37:07+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[HIGH_BUG] Recording save reports success before meeting finalization succeeds",
+    "description": "**File:** [`Packages/Meetings/Sources/Meetings/RecordingSession.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Meetings/Sources/Meetings/RecordingSession.swift#L281-L310) (lines 281, 284, 295, 307, 310)\n**Project:** collabute-mobile\n**Severity:** HIGH_BUG  •  **Confidence:** high  •  **Slug:** `other-data-loss`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\n`stop(save:)` flips state to `.finished` immediately, causing the recording UI to dismiss and navigate as though the meeting was saved. The actual cleanup and `api.endMeeting` call run later in a detached background task, and any endMeeting failure is only logged as non-fatal. A transient network error, token expiry, or backend failure can therefore leave a recording unfinalized or without summary/task generation while the user sees a successful save path and gets no retry or recovery prompt.\n\n## Recommendation\n\nDo not mark the recording as successfully finished until the finalize path has either succeeded or been durably queued for retry. Persist pending finalizations, retry with backoff when offline/token refresh resolves, and surface a recoverable error state if finalization cannot be confirmed.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-24)",
+    "severity": "HIGH_BUG",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:HIGH_BUG",
+      "slug:other-data-loss",
+      "confidence:high"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Meetings/Sources/Meetings/RecordingSession.swift",
+      "lineNumbers": [
+        281,
+        284,
+        295,
+        307,
+        310
+      ],
+      "severity": "HIGH_BUG",
+      "vulnSlug": "other-data-loss",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:34:23.611Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Meetings/Sources/Meetings/RecordingSession.swift#L281-L310",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-24T16:33:18+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[MEDIUM] Push token unregister runs after sign-out clears bearer tokens",
+    "description": "**File:** [`App/CollabuteApp.swift`](https://github.com/collabute/collabute-mobile/blob/develop/App/CollabuteApp.swift#L48-L224) (lines 48, 224)\n**Project:** collabute-mobile\n**Severity:** MEDIUM  •  **Confidence:** high  •  **Slug:** `other-info-disclosure`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nThe app unregisters APNs tokens only after observing `.signedOut` or `.sessionExpired`, but the explicit sign-out path in `AuthService.signOut()` clears the Keychain before setting the state. Because the shared `APIClient` gets its bearer from `auth.currentAccessToken()`, `pushService.unregister()` can send `/api/users/me/push-tokens/{token}` without Authorization and silently ignores failure. A device that has signed out can therefore remain registered for the previous account and continue receiving private meeting/task notifications.\n\n## Recommendation\n\nUnregister the push token while a valid access token is still available, then clear auth tokens. Make sign-out an async app-level flow or pass an access-token snapshot into `PushService.unregister`, and do not silently discard unregister authorization failures.\n\n## Revalidation\n\n**Verdict:** true-positive\n\nThe explicit sign-out path is ProfileScreen -> AuthService.signOut(), and AuthService.signOut() cancels refresh, clears the Keychain store, then sets state to .signedOut. CollabuteApp observes .signedOut and only then calls pushService.unregister(). PushService.unregister() uses APIClient.delete(), whose token provider calls auth.currentAccessToken(), which reloads tokens from the already-cleared Keychain and therefore returns nil. APIClient will send the DELETE for /api/users/me/push-tokens/{token} without Authorization, and PushService silently catches any failure. It then clears registered, deviceToken, and the UserDefaults copy, so the app also loses the local retry handle. Given this is a user-scoped /api/users/me endpoint and registration uses the same bearer-authenticated APIClient path, a normal authenticated backend would reject the unregister request, leaving the APNs token associated with the prior account. A signed-out shared or transferred device can therefore continue receiving that account's meeting/task notifications.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-24)",
+    "severity": "MEDIUM",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:MEDIUM",
+      "slug:other-info-disclosure",
+      "confidence:high",
+      "revalidation:true-positive"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "App/CollabuteApp.swift",
+      "lineNumbers": [
+        48,
+        224
+      ],
+      "severity": "MEDIUM",
+      "vulnSlug": "other-info-disclosure",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:32:17.808Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "revalidation": {
+        "verdict": "true-positive",
+        "reasoning": "The explicit sign-out path is ProfileScreen -> AuthService.signOut(), and AuthService.signOut() cancels refresh, clears the Keychain store, then sets state to .signedOut. CollabuteApp observes .signedOut and only then calls pushService.unregister(). PushService.unregister() uses APIClient.delete(), whose token provider calls auth.currentAccessToken(), which reloads tokens from the already-cleared Keychain and therefore returns nil. APIClient will send the DELETE for /api/users/me/push-tokens/{token} without Authorization, and PushService silently catches any failure. It then clears registered, deviceToken, and the UserDefaults copy, so the app also loses the local retry handle. Given this is a user-scoped /api/users/me endpoint and registration uses the same bearer-authenticated APIClient path, a normal authenticated backend would reject the unregister request, leaving the APNs token associated with the prior account. A signed-out shared or transferred device can therefore continue receiving that account's meeting/task notifications."
+      },
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/App/CollabuteApp.swift#L48-L224",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-24T17:28:13+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[MEDIUM] Forged custom-scheme URLs can force the app into signed-out state",
+    "description": "**File:** [`App/CollabuteApp.swift`](https://github.com/collabute/collabute-mobile/blob/develop/App/CollabuteApp.swift#L165-L181) (lines 165, 177, 181)\n**Project:** collabute-mobile\n**Severity:** MEDIUM  •  **Confidence:** high  •  **Slug:** `other-auth-state-tampering`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\n`onOpenURL` forwards every non-debug URL to `auth.handleCallback`, then calls `auth.markCallbackError` on any error. Since `collabute-mobile` is a public custom URL scheme, another app or website can open `collabute-mobile://auth/callback?error=...` or any malformed callback. Outside an active login, this still drives `markCallbackError`, which sets auth state to signed out, disconnects realtime, clears notifications, and may unregister push delivery. The PKCE state check prevents account takeover, but the app-level error handling turns rejected callbacks into an unauthenticated session-disruption primitive.\n\n## Recommendation\n\nOnly process auth callbacks when the URL matches the exact auth callback route and a login is in progress. Ignore unrelated or stale custom-scheme URLs while signed in, and avoid changing auth state on invalid callbacks unless the current state is `.signingIn`.\n\n## Revalidation\n\n**Verdict:** true-positive\n\nThe app declares the public collabute-mobile custom URL scheme in Info.plist. CollabuteApp.onOpenURL handles only the DEBUG dev meeting route specially, then forwards every other opened URL into auth.handleCallback(). If handleCallback rejects the URL as malformed, stale, or server-error, the catch block calls auth.markCallbackError(error). AuthService.markCallbackError funnels every AuthError into fail(), and fail() unconditionally sets state to .signedOut. That auth-state transition triggers CollabuteApp.handleAuthChange(), which unregisters push, disconnects realtime, and clears in-app notifications. A malicious app or web page can therefore open collabute-mobile://auth/callback?error=x, or any stale/malformed callback, while the user is signed in and cause a logout-like disruption without an active login. The PKCE state check prevents account takeover, but it does not protect this app-level state transition because the error handling happens after rejected callbacks too.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-24)",
+    "severity": "MEDIUM",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:MEDIUM",
+      "slug:other-auth-state-tampering",
+      "confidence:high",
+      "revalidation:true-positive"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "App/CollabuteApp.swift",
+      "lineNumbers": [
+        165,
+        177,
+        181
+      ],
+      "severity": "MEDIUM",
+      "vulnSlug": "other-auth-state-tampering",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:32:17.808Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "revalidation": {
+        "verdict": "true-positive",
+        "reasoning": "The app declares the public collabute-mobile custom URL scheme in Info.plist. CollabuteApp.onOpenURL handles only the DEBUG dev meeting route specially, then forwards every other opened URL into auth.handleCallback(). If handleCallback rejects the URL as malformed, stale, or server-error, the catch block calls auth.markCallbackError(error). AuthService.markCallbackError funnels every AuthError into fail(), and fail() unconditionally sets state to .signedOut. That auth-state transition triggers CollabuteApp.handleAuthChange(), which unregisters push, disconnects realtime, and clears in-app notifications. A malicious app or web page can therefore open collabute-mobile://auth/callback?error=x, or any stale/malformed callback, while the user is signed in and cause a logout-like disruption without an active login. The PKCE state check prevents account takeover, but it does not protect this app-level state transition because the error handling happens after rejected callbacks too."
+      },
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/App/CollabuteApp.swift#L165-L181",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-24T17:28:13+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[MEDIUM] Release builds are configured to send production-signed traffic to dev backends",
+    "description": "**File:** [`Config/Release.xcconfig`](https://github.com/collabute/collabute-mobile/blob/develop/Config/Release.xcconfig#L5-L9) (lines 5, 6, 9)\n**Project:** collabute-mobile\n**Severity:** MEDIUM  •  **Confidence:** high  •  **Slug:** `other-environment-misconfiguration`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nThe Release configuration sets COLLABUTE_API_URL and COLLABUTE_WS_URL to dev Railway hosts while also setting APS_ENVIRONMENT to production. Release/TestFlight/App Store builds carry real bearer tokens, meeting audio, transcripts, task data, chat prompts, and APNs registration traffic; routing that data to a dev backend weakens the production trust boundary and can expose real user data to staging/dev infrastructure. README.md describes Release as production URLs, and project.yml injects these xcconfig values into Info.plist. The HTTPS/WSS guards mitigate cleartext transport, but they do not prevent a production build from using the wrong environment.\n\n## Recommendation\n\nSplit TestFlight/staging and App Store/production configurations. Point App Store Release at production hosts, keep staging/dev hosts in a separate configuration, and add a Release build guard or host allow-list that fails if production builds use dev/staging domains.\n\n## Revalidation\n\n**Verdict:** true-positive\n\nThe current Release.xcconfig sets COLLABUTE_API_URL to collabute-gateway-dev.up.railway.app and COLLABUTE_WS_URL to collabute-meeting-service-dev.up.railway.app. The same file sets APS_ENVIRONMENT = production, so TestFlight/App Store style builds use production APNs while pointing app traffic at dev backend hosts. project.yml maps the Release configuration to this xcconfig and injects those values into CBApiURL and CBWsURL in Info.plist. CBEnvironment only checks that Release URLs use https or wss, and the pre-build script enforces only those schemes, not an allowed production host. README.md describes Release as production URLs, but the actual Release config remains dev. The recent plist/config history did not fix this; it made the xcconfig values flow into Info.plist. As a result, real bearer tokens, push registration, meetings, transcripts, chat prompts, and task data from release-signed builds can cross into dev infrastructure.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-22)",
+    "severity": "MEDIUM",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:MEDIUM",
+      "slug:other-environment-misconfiguration",
+      "confidence:high",
+      "revalidation:true-positive"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Config/Release.xcconfig",
+      "lineNumbers": [
+        5,
+        6,
+        9
+      ],
+      "severity": "MEDIUM",
+      "vulnSlug": "other-environment-misconfiguration",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:40:57.936Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "revalidation": {
+        "verdict": "true-positive",
+        "reasoning": "The current Release.xcconfig sets COLLABUTE_API_URL to collabute-gateway-dev.up.railway.app and COLLABUTE_WS_URL to collabute-meeting-service-dev.up.railway.app. The same file sets APS_ENVIRONMENT = production, so TestFlight/App Store style builds use production APNs while pointing app traffic at dev backend hosts. project.yml maps the Release configuration to this xcconfig and injects those values into CBApiURL and CBWsURL in Info.plist. CBEnvironment only checks that Release URLs use https or wss, and the pre-build script enforces only those schemes, not an allowed production host. README.md describes Release as production URLs, but the actual Release config remains dev. The recent plist/config history did not fix this; it made the xcconfig values flow into Info.plist. As a result, real bearer tokens, push registration, meetings, transcripts, chat prompts, and task data from release-signed builds can cross into dev infrastructure."
+      },
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Config/Release.xcconfig#L5-L9",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-22T22:02:45+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[MEDIUM] Forged auth deep links can force a signed-out state",
+    "description": "**File:** [`Packages/Auth/Sources/Auth/AuthService.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Auth/Sources/Auth/AuthService.swift#L143-L304) (lines 143, 156, 162, 272, 298, 304)\n**Project:** collabute-mobile\n**Severity:** MEDIUM  •  **Confidence:** high  •  **Slug:** `other-forced-logout`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nAuthService.handleCallback is used for app-opened URLs and only validates scheme/host/path before returning callback errors. A crafted URL such as collabute-mobile://auth/callback?error=x reaches the error branch, clears pendingPKCE before any PKCE state check, and throws. A stale or forged auth callback with no pending login throws invalidState. markCallbackError then sends every callback error into fail(), and fail() unconditionally sets state to .signedOut without clearing Keychain tokens. Because App/CollabuteApp.swift routes opened URLs into handleCallback and treats .signedOut as a real logout side effect, an attacker-controlled website/app can invoke the custom URL scheme to force the UI signed out, disconnect realtime, and unregister push notifications while the bearer token remains loadable from Keychain.\n\n## Recommendation\n\nIgnore invalid/stale callbacks when no PKCE login is pending, and do not transition an existing signed-in session to .signedOut for malformed deep links. Verify the callback state before honoring an OAuth error or clearing pendingPKCE. Route non-auth collabute-mobile links outside AuthService, and reserve token clearing/logout side effects for explicit signOut or server-confirmed session expiry.\n\n## Revalidation\n\n**Verdict:** true-positive\n\nAuthService.handleCallback() first validates only scheme, host, and path, then parses query parameters. Its OAuth error branch runs before any pendingPKCE or state validation, clears pendingPKCE, and throws AuthError.server. If there is no active login, a stale or forged callback reaches the pendingPKCE guard and throws AuthError.invalidState. App/CollabuteApp.swift catches those errors from onOpenURL and calls markCallbackError(). markCallbackError() calls fail(), and fail() unconditionally sets state to .signedOut while not clearing Keychain tokens. This leaves an inconsistent state where the UI is signed out but stored tokens may still be loadable, and the app-level .signedOut observer disconnects realtime and may unregister push. A crafted collabute-mobile://auth/callback?error=x URL is enough to trigger this path without knowing the PKCE state. The PKCE check protects token exchange, but it is not reached for the error branch and does not prevent the forced auth-state change.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-24)",
+    "severity": "MEDIUM",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:MEDIUM",
+      "slug:other-forced-logout",
+      "confidence:high",
+      "revalidation:true-positive"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Auth/Sources/Auth/AuthService.swift",
+      "lineNumbers": [
+        143,
+        156,
+        162,
+        272,
+        298,
+        304
+      ],
+      "severity": "MEDIUM",
+      "vulnSlug": "other-forced-logout",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:30:55.134Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "revalidation": {
+        "verdict": "true-positive",
+        "reasoning": "AuthService.handleCallback() first validates only scheme, host, and path, then parses query parameters. Its OAuth error branch runs before any pendingPKCE or state validation, clears pendingPKCE, and throws AuthError.server. If there is no active login, a stale or forged callback reaches the pendingPKCE guard and throws AuthError.invalidState. App/CollabuteApp.swift catches those errors from onOpenURL and calls markCallbackError(). markCallbackError() calls fail(), and fail() unconditionally sets state to .signedOut while not clearing Keychain tokens. This leaves an inconsistent state where the UI is signed out but stored tokens may still be loadable, and the app-level .signedOut observer disconnects realtime and may unregister push. A crafted collabute-mobile://auth/callback?error=x URL is enough to trigger this path without knowing the PKCE state. The PKCE check protects token exchange, but it is not reached for the error branch and does not prevent the forced auth-state change."
+      },
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Auth/Sources/Auth/AuthService.swift#L143-L304",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-24T16:33:18+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[MEDIUM] Private chat stream content is logged publicly",
+    "description": "**File:** [`Packages/Chat/Sources/Chat/ChatClient.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Chat/Sources/Chat/ChatClient.swift#L186-L195) (lines 186, 191, 195)\n**Project:** collabute-mobile\n**Severity:** MEDIUM  •  **Confidence:** high  •  **Slug:** `other-info-disclosure`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nprocessSSELine converts each SSE data payload into jsonText, takes a 60-character preview, and logs it at notice level with privacy .public. These SSE payloads include assistant chunks, retrieval summaries, and errors for authenticated meeting/task chats, which can be derived from private transcripts, task descriptions, and user questions. The comment explicitly says privacy redaction is stripped for simulator readability, and the log is not DEBUG-gated.\n\n## Recommendation\n\nDo not log raw SSE payload previews. Log only metadata such as event type, line number, elapsed time, and payload length, or mark payload content private and gate verbose diagnostics behind DEBUG/internal builds.\n\n## Revalidation\n\n**Verdict:** true-positive\n\nChatClient.processSSELine() strips the SSE data prefix into jsonText, takes String(jsonText.prefix(60)), and logs that preview at notice level. The log interpolation marks the preview privacy as .public. ChatStreamWireEvent shows that SSE payloads include chunk content, retrieval_summary text, conversation IDs, and error strings, and ChatClient comments confirm these are authenticated meeting/task/general chat streams. The log is not wrapped in #if DEBUG or any internal diagnostics flag. The code comment explicitly says notice is used because it appears in the default Xcode console and that privacy redaction is stripped for simulator readability. Even with a 60-character cap, payloads such as chunk events expose assistant content after the JSON field names, and retrieval/error payloads can expose private meeting, task, transcript, or prompt-derived text. OSLog public privacy means that content is not redacted in collected device logs.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-22)",
+    "severity": "MEDIUM",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:MEDIUM",
+      "slug:other-info-disclosure",
+      "confidence:high",
+      "revalidation:true-positive"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Chat/Sources/Chat/ChatClient.swift",
+      "lineNumbers": [
+        186,
+        191,
+        195
+      ],
+      "severity": "MEDIUM",
+      "vulnSlug": "other-info-disclosure",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:35:57.652Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "revalidation": {
+        "verdict": "true-positive",
+        "reasoning": "ChatClient.processSSELine() strips the SSE data prefix into jsonText, takes String(jsonText.prefix(60)), and logs that preview at notice level. The log interpolation marks the preview privacy as .public. ChatStreamWireEvent shows that SSE payloads include chunk content, retrieval_summary text, conversation IDs, and error strings, and ChatClient comments confirm these are authenticated meeting/task/general chat streams. The log is not wrapped in #if DEBUG or any internal diagnostics flag. The code comment explicitly says notice is used because it appears in the default Xcode console and that privacy redaction is stripped for simulator readability. Even with a 60-character cap, payloads such as chunk events expose assistant content after the JSON field names, and retrieval/error payloads can expose private meeting, task, transcript, or prompt-derived text. OSLog public privacy means that content is not redacted in collected device logs."
+      },
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Chat/Sources/Chat/ChatClient.swift#L186-L195",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-22T20:57:25+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[MEDIUM] Meeting search terms are embedded in publicly logged request paths",
+    "description": "**File:** [`Packages/Meetings/Sources/Meetings/MeetingsAPI.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Meetings/Sources/Meetings/MeetingsAPI.swift#L41-L42) (lines 41, 42)\n**Project:** collabute-mobile\n**Severity:** MEDIUM  •  **Confidence:** high  •  **Slug:** `other-info-disclosure`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nThe meeting search query is interpolated into the path string passed to APIClient (`/api/meetings/search?q=...`). Tracing the call shows APIClient logs the full normalized path with public OSLog privacy for request, offline, and response logging, so private search terms can be written to device logs. In this app, search terms may include sensitive meeting names, transcript phrases, participant names, or other private meeting content. The path ID validation elsewhere is sound, but query values should not be included in public logs.\n\n## Recommendation\n\nBuild query URLs with URLComponents/URLQueryItem and change APIClient logging to strip or privatize query strings before logging, e.g. log only `/api/meetings/search` and keep query values out of public OSLog fields.\n\n## Revalidation\n\n**Verdict:** true-positive\n\nMeetingsAPI.search() trims the user query, percent-encodes it, and interpolates it directly into the path string /api/meetings/search?q=...&limit=.... APIClient.request() preserves that entire string as normalizedPath when constructing the URL. APIClient then logs normalizedPath with OSLog privacy .public for request debug logs, response debug logs, and offline/transport error logs. There is no URLComponents-based separation of query parameters from the logged path, and there is no redaction of the query string before logging. Percent-encoding does not make the search term non-sensitive; it remains recoverable in logs. Meeting search terms can contain participant names, meeting titles, transcript phrases, or private task context. The current code still has this flow, so log collection or support diagnostics can expose private search content.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-23)",
+    "severity": "MEDIUM",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:MEDIUM",
+      "slug:other-info-disclosure",
+      "confidence:high",
+      "revalidation:true-positive"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Meetings/Sources/Meetings/MeetingsAPI.swift",
+      "lineNumbers": [
+        41,
+        42
+      ],
+      "severity": "MEDIUM",
+      "vulnSlug": "other-info-disclosure",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:34:23.538Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "revalidation": {
+        "verdict": "true-positive",
+        "reasoning": "MeetingsAPI.search() trims the user query, percent-encodes it, and interpolates it directly into the path string /api/meetings/search?q=...&limit=.... APIClient.request() preserves that entire string as normalizedPath when constructing the URL. APIClient then logs normalizedPath with OSLog privacy .public for request debug logs, response debug logs, and offline/transport error logs. There is no URLComponents-based separation of query parameters from the logged path, and there is no redaction of the query string before logging. Percent-encoding does not make the search term non-sensitive; it remains recoverable in logs. Meeting search terms can contain participant names, meeting titles, transcript phrases, or private task context. The current code still has this flow, so log collection or support diagnostics can expose private search content."
+      },
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Meetings/Sources/Meetings/MeetingsAPI.swift#L41-L42",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-23T15:42:48+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[MEDIUM] API logs expose query-bearing request paths",
+    "description": "**File:** [`Packages/Networking/Sources/Networking/APIClient.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Networking/Sources/Networking/APIClient.swift#L108-L147) (lines 108, 126, 128, 136, 139, 147)\n**Project:** collabute-mobile\n**Severity:** MEDIUM  •  **Confidence:** high  •  **Slug:** `other-info-disclosure`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nAPIClient builds normalizedPath from the caller-supplied path, preserving query strings, then logs that value as public OSLog data for request, offline, transport-error, and response events. Callers pass user-influenced query values, for example meeting search uses /api/meetings/search?q=<query>&limit=... . This can expose private search terms, resource identifiers, and any future token-like query parameters in device logs despite the comment explicitly saying queries may carry tokens and should not be logged.\n\n## Recommendation\n\nLog only method plus a redacted route/path without query or fragment. Build a separate logging URL with URLComponents and clear query/fragment, or mark dynamic path data private and explicitly redact query values. Prefer typed query construction at call sites so sensitive values are never concatenated into the logged path string.\n\n## Revalidation\n\n**Verdict:** true-positive\n\nThe current APIClient constructs normalizedPath directly from the caller-supplied path at line 108 and preserves any query string because the URL is built by concatenating baseString + normalizedPath. That exact normalizedPath is logged as public OSLog data for request, offline, transport-error, and response paths at lines 128, 136, 139, and 147. The comment at lines 126-127 says queries may carry tokens and should not be logged, but the implementation only avoids the host/base URL and does not strip query or fragment data. Current call sites include MeetingsAPI.search, which builds /api/meetings/search?q=<encoded user query>&limit=... from user input, so private meeting search terms are exposed in device logs. Other current query-bearing paths include pagination and OAuth URL bootstrap returnTo parameters, and future token-like query values would be logged the same way. No framework-level mitigation or log redaction wrapper is present; privacy is explicitly .public. A concrete attacker is anyone with access to collected device logs, Xcode console output, sysdiagnose, or managed-device logging who can read private search/resource query values without API access.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-22)",
+    "severity": "MEDIUM",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:MEDIUM",
+      "slug:other-info-disclosure",
+      "confidence:high",
+      "revalidation:true-positive"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Networking/Sources/Networking/APIClient.swift",
+      "lineNumbers": [
+        108,
+        126,
+        128,
+        136,
+        139,
+        147
+      ],
+      "severity": "MEDIUM",
+      "vulnSlug": "other-info-disclosure",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:30:55.194Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "revalidation": {
+        "verdict": "true-positive",
+        "reasoning": "The current APIClient constructs normalizedPath directly from the caller-supplied path at line 108 and preserves any query string because the URL is built by concatenating baseString + normalizedPath. That exact normalizedPath is logged as public OSLog data for request, offline, transport-error, and response paths at lines 128, 136, 139, and 147. The comment at lines 126-127 says queries may carry tokens and should not be logged, but the implementation only avoids the host/base URL and does not strip query or fragment data. Current call sites include MeetingsAPI.search, which builds /api/meetings/search?q=<encoded user query>&limit=... from user input, so private meeting search terms are exposed in device logs. Other current query-bearing paths include pagination and OAuth URL bootstrap returnTo parameters, and future token-like query values would be logged the same way. No framework-level mitigation or log redaction wrapper is present; privacy is explicitly .public. A concrete attacker is anyone with access to collected device logs, Xcode console output, sysdiagnose, or managed-device logging who can read private search/resource query values without API access."
+      },
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Networking/Sources/Networking/APIClient.swift#L108-L147",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-22T20:57:25+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[MEDIUM] Unscoped team-member cache can leak one account's workspace members to the next signed-in user",
+    "description": "**File:** [`Packages/Profile/Sources/Profile/ProfileScreen.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Profile/Sources/Profile/ProfileScreen.swift#L27-L421) (lines 27, 30, 69, 252, 310, 421)\n**Project:** collabute-mobile\n**Severity:** MEDIUM  •  **Confidence:** high  •  **Slug:** `other-info-disclosure`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nProfileScreen loads cached team members from SettingsDataCache during init without checking the current authenticated user or organization, treats a fresh cache as authoritative, and saves fetched members back to the same global cache key. AuthService.signOut() only clears Keychain auth state, not this UserDefaults-backed settings cache. On a shared device, user A can load Profile/Team members, sign out, and user B can sign in shortly after; ProfileScreen will initialize with user A's cached team members, skip reloading if the cache is fresh, and display member names/emails/roles in TeamMembersScreen. Even stale cached members are assigned to state before a reload attempt, so network failure can leave prior-account data visible.\n\n## Recommendation\n\nScope cached settings data by authenticated userId or organizationId and verify that owner before loading, or clear all profile/settings caches on sign-out and account changes. Avoid rendering cached team-member data until its owner matches the active session; force a reload after login/account switch even when a prior cache is fresh.\n\n## Revalidation\n\n**Verdict:** true-positive\n\nProfileScreen.init loads SettingsDataCache.load(.teamMembers) into @State at line 27 without comparing the cached data to auth.state, AuthUser.id, or AuthUser.organizationId. It separately sets membersCacheIsFresh from loadFresh at lines 29-30, and onAppear skips loadMembers entirely when that global cache is fresh at lines 66-71. loadMembers saves fetched team members back to the same unscoped cache key at line 310. TeamMembersScreen renders member.name or member.email and role at lines 419-422, so the cached data contains exactly the sensitive names/emails/roles described in the finding. If user A opens Profile or Team members and signs out, AuthService.signOut only clears Keychain state, so user B signing in on the same device can initialize ProfileScreen with A's cached members. When the cache is fresh, the app treats it as authoritative and does not reload; when stale, the stale members are still assigned before reload and remain visible if the network request fails because the error branch only wins when members is empty. No cache owner check, account-change invalidation, or sign-out cache clearing exists in the traced code.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-24)",
+    "severity": "MEDIUM",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:MEDIUM",
+      "slug:other-info-disclosure",
+      "confidence:high",
+      "revalidation:true-positive"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Profile/Sources/Profile/ProfileScreen.swift",
+      "lineNumbers": [
+        27,
+        30,
+        69,
+        252,
+        310,
+        421
+      ],
+      "severity": "MEDIUM",
+      "vulnSlug": "other-info-disclosure",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:36:14.785Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "revalidation": {
+        "verdict": "true-positive",
+        "reasoning": "ProfileScreen.init loads SettingsDataCache.load(.teamMembers) into @State at line 27 without comparing the cached data to auth.state, AuthUser.id, or AuthUser.organizationId. It separately sets membersCacheIsFresh from loadFresh at lines 29-30, and onAppear skips loadMembers entirely when that global cache is fresh at lines 66-71. loadMembers saves fetched team members back to the same unscoped cache key at line 310. TeamMembersScreen renders member.name or member.email and role at lines 419-422, so the cached data contains exactly the sensitive names/emails/roles described in the finding. If user A opens Profile or Team members and signs out, AuthService.signOut only clears Keychain state, so user B signing in on the same device can initialize ProfileScreen with A's cached members. When the cache is fresh, the app treats it as authoritative and does not reload; when stale, the stale members are still assigned before reload and remain visible if the network request fails because the error branch only wins when members is empty. No cache owner check, account-change invalidation, or sign-out cache clearing exists in the traced code."
+      },
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Profile/Sources/Profile/ProfileScreen.swift#L27-L421",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-24T17:28:13+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[MEDIUM] Settings cache is global, persistent, and not tied to the authenticated account",
+    "description": "**File:** [`Packages/Profile/Sources/Profile/SettingsDataCache.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Profile/Sources/Profile/SettingsDataCache.swift#L3-L49) (lines 3, 4, 5, 6, 22, 26, 27, 47, 49)\n**Project:** collabute-mobile\n**Severity:** MEDIUM  •  **Confidence:** high  •  **Slug:** `other-info-disclosure`\n\n## Finding\n\nSettingsDataCache stores profile.teamMembers, profile.integrationsStatus, and profile.billing under a fixed namespace in UserDefaults and load() returns entries without checking freshness or ownership. The cache has no clear/remove API, and sign-out only clears keychain auth state in the traced AuthService flow. As a result, sensitive workspace metadata such as member emails, integration account emails/workspace names, and billing usage can survive sign-out and be displayed to a later signed-in user on the same device.\n\n## Recommendation\n\nInclude authenticated user/org identity in cache keys or entries, reject mismatched entries on load, use freshness checks for sensitive snapshots, and add a clearAll method invoked during logout/session expiry/account changes.\n\n## Revalidation\n\n**Verdict:** true-positive\n\nSettingsDataCache defines fixed UserDefaults keys for profile.teamMembers, profile.integrationsStatus, and profile.billing at lines 3-6 under one static namespace at line 22. Its Entry stores only savedAt and value at lines 17-20, with no userId, organizationId, tenant id, or other owner metadata. load at lines 26-31 returns the cached value without freshness or ownership checks, and loadFresh only checks age at lines 34-45. save at lines 47-49 writes the value back to UserDefaults under the same global key for every account. There is no clear, remove, or clearAll API in this file, and the only traced sign-out path in AuthService clears Keychain tokens/user but not UserDefaults-backed settings caches. The call sites in ProfileScreen and SettingsScreens render team member emails, integration account/workspace names, billing plan, team-size, and usage from this cache. A concrete shared-device attack is user A loading settings, signing out, and user B later seeing A's cached workspace metadata before refresh or indefinitely on refresh failure. No mitigation was found in current code or the traced sign-out flow.",
+    "severity": "MEDIUM",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:MEDIUM",
+      "slug:other-info-disclosure",
+      "confidence:high",
+      "revalidation:true-positive",
+      "missing-owner"
+    ],
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Profile/Sources/Profile/SettingsDataCache.swift",
+      "lineNumbers": [
+        3,
+        4,
+        5,
+        6,
+        22,
+        26,
+        27,
+        47,
+        49
+      ],
+      "severity": "MEDIUM",
+      "vulnSlug": "other-info-disclosure",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:36:42.562Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "revalidation": {
+        "verdict": "true-positive",
+        "reasoning": "SettingsDataCache defines fixed UserDefaults keys for profile.teamMembers, profile.integrationsStatus, and profile.billing at lines 3-6 under one static namespace at line 22. Its Entry stores only savedAt and value at lines 17-20, with no userId, organizationId, tenant id, or other owner metadata. load at lines 26-31 returns the cached value without freshness or ownership checks, and loadFresh only checks age at lines 34-45. save at lines 47-49 writes the value back to UserDefaults under the same global key for every account. There is no clear, remove, or clearAll API in this file, and the only traced sign-out path in AuthService clears Keychain tokens/user but not UserDefaults-backed settings caches. The call sites in ProfileScreen and SettingsScreens render team member emails, integration account/workspace names, billing plan, team-size, and usage from this cache. A concrete shared-device attack is user A loading settings, signing out, and user B later seeing A's cached workspace metadata before refresh or indefinitely on refresh failure. No mitigation was found in current code or the traced sign-out flow."
+      },
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Profile/Sources/Profile/SettingsDataCache.swift#L3-L49",
+      "owners": {
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": []
+      }
+    }
+  },
+  {
+    "title": "[MEDIUM] Integration and billing screens render account data from an unscoped persistent cache",
+    "description": "**File:** [`Packages/Profile/Sources/Profile/SettingsScreens.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Profile/Sources/Profile/SettingsScreens.swift#L328-L1303) (lines 328, 906, 1090, 1303)\n**Project:** collabute-mobile\n**Severity:** MEDIUM  •  **Confidence:** high  •  **Slug:** `other-info-disclosure`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nIntegrationsSettingsScreen initializes its connection snapshot from SettingsDataCache.load(.integrationsStatus) before any authenticated refresh, then saves Google/Vercel emails, Slack workspace details, and provider status back to the same cache. BillingScreen does the same for billing status and entitlement data, including plan, usage, team-size, and renewal information. Because the underlying cache is global UserDefaults state and is not scoped to the authenticated user or organization, a second account on the same device can see the previous account's cached integration and billing data until refresh completes, and billing/integration caches use load rather than loadFresh so stale data can persist indefinitely.\n\n## Recommendation\n\nScope cached settings snapshots by authenticated user or organization id and verify the owner before rendering. Clear profile/settings caches on sign-out, session expiry, and account switch; consider showing neutral placeholders until the current user's authenticated fetch completes.\n\n## Revalidation\n\n**Verdict:** true-positive\n\nIntegrationsSettingsScreen.init loads SettingsDataCache.load(.integrationsStatus) at line 328 and initializes snapshot and hasLoadedOnce from that cached value before any authenticated refresh. The body immediately renders provider details from snapshot, including Google email, Slack workspaceName, Jira/Linear project/team names, and Vercel accountName/accountEmail in providerDetail at lines 443-460. loadAll later saves the refreshed snapshot back to the same unscoped cache at line 906, but on failure the prior snapshot remains visible with only a loadError string appended. BillingScreen.init similarly loads SettingsDataCache.load(.billing) at line 1090 and initializes status and entitlement from cached data before .task { await load() } runs. The billing body prioritizes rendering status over loadError at lines 1112-1121, so if cached billing exists and refresh fails, the prior account's plan, renewal, usage, and team-size information can remain visible indefinitely. The cache API used here is load rather than loadFresh, so even old integration and billing snapshots are accepted. A concrete attack is user A opening Integrations or Billing, signing out, and user B opening those screens on the same device while offline or before refresh completes, exposing A's connected accounts and billing state. No owner-scoping, neutral placeholder gate, or sign-out clearing was found.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-24)",
+    "severity": "MEDIUM",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:MEDIUM",
+      "slug:other-info-disclosure",
+      "confidence:high",
+      "revalidation:true-positive"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Profile/Sources/Profile/SettingsScreens.swift",
+      "lineNumbers": [
+        328,
+        906,
+        1090,
+        1303
+      ],
+      "severity": "MEDIUM",
+      "vulnSlug": "other-info-disclosure",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:36:42.550Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "revalidation": {
+        "verdict": "true-positive",
+        "reasoning": "IntegrationsSettingsScreen.init loads SettingsDataCache.load(.integrationsStatus) at line 328 and initializes snapshot and hasLoadedOnce from that cached value before any authenticated refresh. The body immediately renders provider details from snapshot, including Google email, Slack workspaceName, Jira/Linear project/team names, and Vercel accountName/accountEmail in providerDetail at lines 443-460. loadAll later saves the refreshed snapshot back to the same unscoped cache at line 906, but on failure the prior snapshot remains visible with only a loadError string appended. BillingScreen.init similarly loads SettingsDataCache.load(.billing) at line 1090 and initializes status and entitlement from cached data before .task { await load() } runs. The billing body prioritizes rendering status over loadError at lines 1112-1121, so if cached billing exists and refresh fails, the prior account's plan, renewal, usage, and team-size information can remain visible indefinitely. The cache API used here is load rather than loadFresh, so even old integration and billing snapshots are accepted. A concrete attack is user A opening Integrations or Billing, signing out, and user B opening those screens on the same device while offline or before refresh completes, exposing A's connected accounts and billing state. No owner-scoping, neutral placeholder gate, or sign-out clearing was found."
+      },
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Profile/Sources/Profile/SettingsScreens.swift#L328-L1303",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-24T17:28:13+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[MEDIUM] Push token unregister can silently fail after sign-out",
+    "description": "**File:** [`Packages/Realtime/Sources/Realtime/PushService.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Realtime/Sources/Realtime/PushService.swift#L151-L164) (lines 151, 158, 159, 164)\n**Project:** collabute-mobile\n**Severity:** MEDIUM  •  **Confidence:** high  •  **Slug:** `other-info-disclosure`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nPushService.unregister deletes /api/users/me/push-tokens/{token}, but App/CollabuteApp calls it only after AuthService.signOut has already cleared Keychain tokens and moved auth.state to signedOut. APIClient then sends the DELETE without a bearer token, the error is swallowed, and the persisted APNs token is removed locally. The backend can keep delivering meeting/task/mention notifications to a device the user believes has been signed out, exposing private notification content on shared or lost devices.\n\n## Recommendation\n\nRun push unregister before clearing auth credentials, make sign-out await that operation, and do not remove the persisted device token until the server confirms unregister or a durable retry path is queued.\n\n## Revalidation\n\n**Verdict:** true-positive\n\nPushService.unregister reads the in-memory or persisted APNs token at line 155, sends DELETE /api/users/me/push-tokens/{token} at line 158, swallows all errors at lines 159-161, and then clears local registration state and removes the persisted token at lines 162-164. The only sign-out UI path in ProfileScreen calls auth.signOut() directly, and AuthService.signOut clears the Keychain token store before setting state to signedOut. CollabuteApp observes the signedOut state and only then calls await pushService.unregister() at lines 222-224. APIClient obtains its bearer token from auth.currentAccessToken, which loads Keychain tokens; after signOut this returns nil, so the DELETE is sent without Authorization. APIClient maps a 401 to APIError.unauthorized, but PushService catches and ignores it, then deletes the only local token copy needed for a later retry. A concrete scenario is a user signing out on a shared or lost device: the backend can retain the APNs token association and continue sending meeting/task/mention notification content to that device while the app believes it is signed out. No durable retry, server-confirmed unregister, or pre-credential-clear unregister path was found.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-24)",
+    "severity": "MEDIUM",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:MEDIUM",
+      "slug:other-info-disclosure",
+      "confidence:high",
+      "revalidation:true-positive"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Realtime/Sources/Realtime/PushService.swift",
+      "lineNumbers": [
+        151,
+        158,
+        159,
+        164
+      ],
+      "severity": "MEDIUM",
+      "vulnSlug": "other-info-disclosure",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:30:17.503Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "revalidation": {
+        "verdict": "true-positive",
+        "reasoning": "PushService.unregister reads the in-memory or persisted APNs token at line 155, sends DELETE /api/users/me/push-tokens/{token} at line 158, swallows all errors at lines 159-161, and then clears local registration state and removes the persisted token at lines 162-164. The only sign-out UI path in ProfileScreen calls auth.signOut() directly, and AuthService.signOut clears the Keychain token store before setting state to signedOut. CollabuteApp observes the signedOut state and only then calls await pushService.unregister() at lines 222-224. APIClient obtains its bearer token from auth.currentAccessToken, which loads Keychain tokens; after signOut this returns nil, so the DELETE is sent without Authorization. APIClient maps a 401 to APIError.unauthorized, but PushService catches and ignores it, then deletes the only local token copy needed for a later retry. A concrete scenario is a user signing out on a shared or lost device: the backend can retain the APNs token association and continue sending meeting/task/mention notification content to that device while the app believes it is signed out. No durable retry, server-confirmed unregister, or pre-credential-clear unregister path was found."
+      },
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Realtime/Sources/Realtime/PushService.swift#L151-L164",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-24T16:33:18+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[BUG] Realtime event consumer is permanently stopped after disconnect",
+    "description": "**File:** [`App/CollabuteApp.swift`](https://github.com/collabute/collabute-mobile/blob/develop/App/CollabuteApp.swift#L205-L225) (lines 205, 224, 225)\n**Project:** collabute-mobile\n**Severity:** BUG  •  **Confidence:** high  •  **Slug:** `other-realtime-lifecycle-bug`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nThe root `.task` creates one `realtime.events()` stream and consumes it with a single `for await` loop. `handleAuthChange` calls `realtime.disconnect()` on signed-out or session-expired states; the traced `RealtimeEventsClient.disconnect()` finishes that stream. After the loop exits, later sign-in only calls `realtime.connect()` and never creates a new event stream consumer, so realtime events are no longer ingested for the rest of the app process.\n\n## Recommendation\n\nKeep the event-consumption task alive across reconnects, or recreate the `realtime.events()` stream whenever the user signs in after a disconnect.\n\n## Revalidation\n\n**Verdict:** true-positive\n\nThe root .task creates exactly one stream by calling realtime.events() and then consumes it with a single for-await loop. RealtimeEventsClient.events() stores a single AsyncStream continuation on the client. RealtimeEventsClient.disconnect() calls socket disconnect, manager disconnect, continuation?.finish(), and then sets continuation to nil. CollabuteApp.handleAuthChange() calls realtime.disconnect() for .signedOut and .sessionExpired, so that finishes the stream and causes the root for-await loop to exit permanently. Later sign-in only calls realtime.connect(); it never calls realtime.events() again or restarts the consumer task. The socket handlers still call yield(), but yield only sends to continuation?, which is nil after disconnect. This is a real lifecycle bug, and a forged callback or normal sign-out/sign-in sequence can leave realtime events unconsumed for the rest of the process.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-24)",
+    "severity": "BUG",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:BUG",
+      "slug:other-realtime-lifecycle-bug",
+      "confidence:high",
+      "revalidation:true-positive"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "App/CollabuteApp.swift",
+      "lineNumbers": [
+        205,
+        224,
+        225
+      ],
+      "severity": "BUG",
+      "vulnSlug": "other-realtime-lifecycle-bug",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:32:17.808Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "revalidation": {
+        "verdict": "true-positive",
+        "reasoning": "The root .task creates exactly one stream by calling realtime.events() and then consumes it with a single for-await loop. RealtimeEventsClient.events() stores a single AsyncStream continuation on the client. RealtimeEventsClient.disconnect() calls socket disconnect, manager disconnect, continuation?.finish(), and then sets continuation to nil. CollabuteApp.handleAuthChange() calls realtime.disconnect() for .signedOut and .sessionExpired, so that finishes the stream and causes the root for-await loop to exit permanently. Later sign-in only calls realtime.connect(); it never calls realtime.events() again or restarts the consumer task. The socket handlers still call yield(), but yield only sends to continuation?, which is nil after disconnect. This is a real lifecycle bug, and a forged callback or normal sign-out/sign-in sequence can leave realtime events unconsumed for the rest of the process."
+      },
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/App/CollabuteApp.swift#L205-L225",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-24T17:28:13+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[BUG] Failed capture starts leave notification observers installed",
+    "description": "**File:** [`Packages/Audio/Sources/Audio/AudioCaptureService.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Audio/Sources/Audio/AudioCaptureService.swift#L120-L145) (lines 120, 122, 125, 144, 145)\n**Project:** collabute-mobile\n**Severity:** BUG  •  **Confidence:** high  •  **Slug:** `other-resource-leak`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nstart installs audio interruption, route, and engine-configuration observers before rebuildTapAndStart succeeds. If rebuildTapAndStart throws, the catch path rethrows without removing those observers, and state has not yet been set to running. A later stop call returns immediately for idle state, so repeated failed starts can stack stale observers and trigger duplicate route-change rebuild work.\n\n## Recommendation\n\nInstall observers only after the engine starts successfully, or use a defer/catch cleanup path that removes observers on startup failure. Also make stop cleanup observers even when the state is idle but observer tokens exist.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-23)",
+    "severity": "BUG",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:BUG",
+      "slug:other-resource-leak",
+      "confidence:high"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Audio/Sources/Audio/AudioCaptureService.swift",
+      "lineNumbers": [
+        120,
+        122,
+        125,
+        144,
+        145
+      ],
+      "severity": "BUG",
+      "vulnSlug": "other-resource-leak",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:35:57.627Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Audio/Sources/Audio/AudioCaptureService.swift#L120-L145",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-23T15:42:48+04:00"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "title": "[BUG] Realtime event stream is permanently finished on disconnect",
+    "description": "**File:** [`Packages/Realtime/Sources/Realtime/RealtimeEventsClient.swift`](https://github.com/collabute/collabute-mobile/blob/develop/Packages/Realtime/Sources/Realtime/RealtimeEventsClient.swift#L48-L97) (lines 48, 50, 51, 96, 97)\n**Project:** collabute-mobile\n**Severity:** BUG  •  **Confidence:** high  •  **Slug:** `other-logic-bug`\n\n## Owners\n\n**Suggested assignee:** `muperdev@gmail.com` _(via last-committer)_\n\n## Finding\n\nevents() exposes a single AsyncStream continuation, and disconnect() finishes and clears that continuation. App/CollabuteApp subscribes to realtime.events() once in its root .task; after sign-out calls disconnect(), that for-await loop completes. A later sign-in reconnects the socket but has no active stream consumer, so realtime notifications and store refresh events are dropped until app restart.\n\n## Recommendation\n\nKeep the event stream alive across intentional socket disconnects, or recreate and consume a new stream on each authenticated connect cycle.\n\n## Recent committers (`git log`)\n\n- Mup <muperdev@gmail.com> (2026-04-22)",
+    "severity": "BUG",
+    "labels": [
+      "security",
+      "project:collabute-mobile",
+      "severity:BUG",
+      "slug:other-logic-bug",
+      "confidence:high"
+    ],
+    "assignee": "muperdev@gmail.com",
+    "metadata": {
+      "projectId": "collabute-mobile",
+      "filePath": "Packages/Realtime/Sources/Realtime/RealtimeEventsClient.swift",
+      "lineNumbers": [
+        48,
+        50,
+        51,
+        96,
+        97
+      ],
+      "severity": "BUG",
+      "vulnSlug": "other-logic-bug",
+      "confidence": "high",
+      "discoveredAt": "2026-05-05T08:30:17.567Z",
+      "runId": "20260505082647-4580dbfa377813f1",
+      "githubUrl": "https://github.com/collabute/collabute-mobile/blob/develop/Packages/Realtime/Sources/Realtime/RealtimeEventsClient.swift#L48-L97",
+      "owners": {
+        "assignee": "muperdev@gmail.com",
+        "assigneeSource": "last-committer",
+        "teams": [],
+        "oncall": [],
+        "managers": [],
+        "contributors": [],
+        "recentCommitters": [
+          {
+            "name": "Mup",
+            "email": "muperdev@gmail.com",
+            "date": "2026-04-22T23:08:39+04:00"
+          }
+        ]
+      }
+    }
+  }
+]

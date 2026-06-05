@@ -1,0 +1,9 @@
+// Staging / TestFlight build — production-signed app against dev Railway backends.
+COLLABUTE_API_URL = https:/$()/collabute-gateway-dev.up.railway.app
+COLLABUTE_WS_URL = https:/$()/collabute-meeting-service-dev.up.railway.app
+
+// APNs production environment for TestFlight builds.
+APS_ENVIRONMENT = production
+
+SWIFT_OPTIMIZATION_LEVEL = -O
+SWIFT_COMPILATION_MODE = wholemodule

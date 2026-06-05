@@ -93,8 +93,6 @@ public final class RealtimeEventsClient {
         manager?.disconnect()
         socket = nil
         manager = nil
-        continuation?.finish()
-        continuation = nil
         state = .disconnected
     }
 
@@ -119,6 +117,10 @@ public final class RealtimeEventsClient {
         // Payload handlers
         socket.on(WireEvents.inboxNotification)   { [weak self] data, _ in self?.handleInbox(data) }
         socket.on(WireEvents.meetingStatusChanged) { [weak self] data, _ in self?.handleMeetingStatus(data) }
+        socket.on(WireEvents.meetingOverviewStarted) { [weak self] data, _ in self?.handleMeetingOverviewStarted(data) }
+        socket.on(WireEvents.meetingOverviewDelta) { [weak self] data, _ in self?.handleMeetingOverviewDelta(data) }
+        socket.on(WireEvents.meetingOverviewCompleted) { [weak self] data, _ in self?.handleMeetingOverviewCompleted(data) }
+        socket.on(WireEvents.meetingOverviewFailed) { [weak self] data, _ in self?.handleMeetingOverviewFailed(data) }
         socket.on(WireEvents.meetingShareReady)   { [weak self] data, _ in self?.handleMeetingShare(data) }
         socket.on(WireEvents.taskUpdated)         { [weak self] data, _ in self?.handleTaskUpdated(data) }
         socket.on(WireEvents.taskExtracted)       { [weak self] data, _ in self?.handleTaskExtracted(data) }
@@ -161,6 +163,45 @@ public final class RealtimeEventsClient {
             meetingId: meetingId, title: title,
             previousStatus: previous, newStatus: next
         )))
+    }
+
+    private func handleMeetingOverviewStarted(_ data: [Any]) {
+        guard let dict = data.first as? [String: Any],
+              let meetingId = dict["meetingId"] as? String
+        else { return }
+        yield(.meetingOverviewStarted(.init(meetingId: meetingId)))
+    }
+
+    private func handleMeetingOverviewDelta(_ data: [Any]) {
+        guard let dict = data.first as? [String: Any],
+              let meetingId = dict["meetingId"] as? String,
+              let sequence = dict["sequence"] as? Int,
+              let text = dict["text"] as? String
+        else { return }
+        yield(.meetingOverviewDelta(.init(meetingId: meetingId, sequence: sequence, text: text)))
+    }
+
+    private func handleMeetingOverviewCompleted(_ data: [Any]) {
+        guard let dict = data.first as? [String: Any],
+              let meetingId = dict["meetingId"] as? String,
+              let title = dict["title"] as? String,
+              let brief = dict["brief"] as? String,
+              let aiModel = dict["aiModel"] as? String
+        else { return }
+        yield(.meetingOverviewCompleted(.init(
+            meetingId: meetingId,
+            title: title,
+            brief: brief,
+            aiModel: aiModel
+        )))
+    }
+
+    private func handleMeetingOverviewFailed(_ data: [Any]) {
+        guard let dict = data.first as? [String: Any],
+              let meetingId = dict["meetingId"] as? String,
+              let message = dict["message"] as? String
+        else { return }
+        yield(.meetingOverviewFailed(.init(meetingId: meetingId, message: message)))
     }
 
     private func handleMeetingShare(_ data: [Any]) {

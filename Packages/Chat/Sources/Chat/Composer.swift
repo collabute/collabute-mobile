@@ -44,6 +44,16 @@ struct Composer: View {
             .padding(8)
         }
         .shadow(color: .black.opacity(0.6), radius: 18, y: 18)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") {
+                    isFocused = false
+                    dismissKeyboard()
+                }
+                .font(.system(size: 15, weight: .semibold))
+            }
+        }
     }
 
     // MARK: - Parts
@@ -56,7 +66,7 @@ struct Composer: View {
                 .frame(width: 34, height: 34)
                 .background(Color.white.opacity(0.08), in: Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
     }
 
     private var textField: some View {
@@ -92,9 +102,9 @@ struct Composer: View {
                     in: Circle()
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
         .disabled(!isStreaming && !canSend)
-        .animation(.easeInOut(duration: 0.15), value: canSend)
+        .animation(CBMotion.fast, value: canSend)
     }
 
     private func attachChip(_ label: String) -> some View {
@@ -120,6 +130,7 @@ struct Composer: View {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isStreaming else { return }
         draft = ""
+        isFocused = false
         onSend(text)
     }
 }

@@ -10,6 +10,11 @@ public struct MeetingsScreen: View {
     @State private var recordingSession: RecordingSession?
     @State private var showSearch = false
     @State private var searchQuery = ""
+    @State private var searchResults: [MeetingListItem] = []
+    @State private var isSearching = false
+    @State private var searchError: String?
+    @State private var searchTask: Task<Void, Never>?
+    @State private var collapsedGroupIDs: Set<String> = []
 
     let makeRecordingSession: () -> RecordingSession
     let chatClient: ChatClient?
@@ -117,6 +122,11 @@ public struct MeetingsScreen: View {
                     GlassPillButton(systemImage: "gearshape") { onSettingsTap() }
                 }
                 recordCTA
+                if case .loaded(isRefreshing: true) = store.state {
+                    refreshStatusLine
+                } else if let message = store.lastRefreshError {
+                    refreshErrorLine(message)
+                }
                 ForEach(filteredGroups) { g in
                     groupSection(g)
                 }
@@ -128,6 +138,30 @@ public struct MeetingsScreen: View {
         .sheet(isPresented: $showSearch) {
             searchSheet
         }
+    }
+
+    private var refreshStatusLine: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(CBColors.muted)
+            Text("Refreshing meetings")
+                .font(.system(size: 12))
+                .foregroundStyle(CBColors.muted)
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private func refreshErrorLine(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 12, weight: .semibold))
+            Text(message)
+                .font(.system(size: 12))
+                .lineLimit(2)
+        }
+        .foregroundStyle(CBColors.warning)
+        .padding(.horizontal, 18)
     }
 
     private var filteredGroups: [MeetingGroup] {
@@ -152,7 +186,11 @@ public struct MeetingsScreen: View {
                             .font(.system(size: 17))
                             .foregroundStyle(.white)
                         if !searchQuery.isEmpty {
-                            Button { searchQuery = "" } label: {
+                            Button {
+                                searchQuery = ""
+                                searchResults = []
+                                searchError = nil
+                            } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 20))
                                     .foregroundStyle(CBColors.muted)
@@ -168,14 +206,33 @@ public struct MeetingsScreen: View {
 
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
-                            ForEach(filteredGroups) { g in
-                                groupSection(g)
-                            }
-                            if filteredGroups.isEmpty {
+                            if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                ForEach(store.groups) { g in
+                                    groupSection(g)
+                                }
+                            } else if isSearching {
+                                ProgressView()
+                                    .controlSize(.regular)
+                                    .tint(CBColors.accent)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.top, 60)
+                            } else if let searchError {
+                                Text(searchError)
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(CBColors.muted)
+                                    .multilineTextAlignment(.center)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.top, 60)
+                            } else if !searchResults.isEmpty {
+                                groupSection(
+                                    MeetingGroup(label: "Results", items: searchResults),
+                                    allowsCollapse: false
+                                )
+                            } else {
                                 Text("No meetings found")
                                     .font(.system(size: 15))
                                     .foregroundStyle(CBColors.muted)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .frame(maxWidth: .infinity)
                                     .padding(.top, 60)
                             }
                             Color.clear.frame(height: 120)
@@ -185,12 +242,56 @@ public struct MeetingsScreen: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .onChange(of: searchQuery) { _, newValue in
+                scheduleSearch(newValue)
+            }
+            .onDisappear {
+                searchTask?.cancel()
+                searchQuery = ""
+                searchResults = []
+                searchError = nil
+                isSearching = false
+            }
+        }
+    }
+
+    private func scheduleSearch(_ query: String) {
+        searchTask?.cancel()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            isSearching = false
+            searchResults = []
+            searchError = nil
+            return
+        }
+
+        isSearching = true
+        searchError = nil
+        searchTask = Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            do {
+                let results = try await store.api.search(query: trimmed)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    searchResults = results
+                    isSearching = false
+                    searchError = nil
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    searchResults = []
+                    isSearching = false
+                    searchError = UserFacingError.message(for: error)
+                }
+            }
         }
     }
 
     private var subtitle: String {
         let today = store.groups.first(where: { $0.label == "Today" })?.items.count ?? 0
-        return "\(store.totalThisWeek) this week · \(today) today"
+        return "\(store.totalMeetings) meeting\(store.totalMeetings == 1 ? "" : "s") · \(store.totalThisWeek) this week · \(today) today"
     }
 
     private var recordCTA: some View {
@@ -229,25 +330,43 @@ public struct MeetingsScreen: View {
                     )
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.cbPress(scale: 0.985, pressedOpacity: 0.92))
         .padding(.horizontal, 16)
     }
 
     @ViewBuilder
-    private func groupSection(_ group: MeetingGroup) -> some View {
+    private func groupSection(_ group: MeetingGroup, allowsCollapse: Bool = true) -> some View {
+        let isCollapsed = allowsCollapse && collapsedGroupIDs.contains(group.id)
+
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(group.label.uppercased())
-                    .font(.system(size: 13, weight: .bold))
-                    .tracking(0.4)
-                    .foregroundStyle(CBColors.mutedStrong)
-                Text("\(group.items.count)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(CBColors.muted)
+            Button {
+                guard allowsCollapse else { return }
+                withAnimation(CBMotion.fast) {
+                    toggleGroup(group.id)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(group.label.uppercased())
+                        .font(.system(size: 13, weight: .bold))
+                        .tracking(0.4)
+                        .foregroundStyle(CBColors.mutedStrong)
+                    Text("\(group.items.count)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(CBColors.muted)
+                    Spacer(minLength: 8)
+                    if allowsCollapse {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(CBColors.muted)
+                            .rotationEffect(.degrees(isCollapsed ? -90 : 0))
+                    }
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.cbPress(scale: 0.985, pressedOpacity: 0.9))
             .padding(.horizontal, 20)
 
-            GlassSurface(radius: CBRadius.l) {
+            if !isCollapsed {
                 VStack(spacing: 0) {
                     ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, m in
                         Button {
@@ -255,15 +374,24 @@ public struct MeetingsScreen: View {
                         } label: {
                             MeetingRowView(meeting: m)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.cbPress(scale: 0.99, pressedOpacity: 0.92))
                         if idx < group.items.count - 1 {
                             Rectangle().fill(CBColors.hair).frame(height: 0.5)
-                                .padding(.leading, 68)
+                                .padding(.leading, 66)
                         }
                     }
                 }
+                .padding(.horizontal, 16)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            .padding(.horizontal, 16)
+        }
+    }
+
+    private func toggleGroup(_ id: String) {
+        if collapsedGroupIDs.contains(id) {
+            collapsedGroupIDs.remove(id)
+        } else {
+            collapsedGroupIDs.insert(id)
         }
     }
 
@@ -325,23 +453,26 @@ struct MeetingRowView: View {
                             .foregroundStyle(CBColors.mutedStrong)
                     }
                 }
+                if let snippet = meeting.search?.snippet, !snippet.isEmpty {
+                    Text(snippet)
+                        .font(.system(size: 12))
+                        .foregroundStyle(CBColors.muted)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
             }
             Spacer(minLength: 4)
-            VStack(alignment: .trailing, spacing: 8) {
-                AvatarStack(names: (meeting.participantsPreview ?? []).compactMap(\.displayName))
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(CBColors.muted)
-            }
+            AvatarStack(names: (meeting.participantsPreview ?? []).compactMap(\.displayName))
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 11)
         .contentShape(Rectangle())
     }
 
     private func statusDotFor(_ status: MeetingStatus) -> CBMeetingStatus {
         switch status {
         case .completed:  return .completed
+        case .transcriptReady: return .transcriptReady
         case .processing, .inProgress, .scheduled: return .processing
         case .failed:     return .failed
         }

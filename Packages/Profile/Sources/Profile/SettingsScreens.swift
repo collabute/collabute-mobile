@@ -1,5 +1,4 @@
 import SwiftUI
-import AuthenticationServices
 import DesignSystem
 import Auth
 import Networking
@@ -46,7 +45,7 @@ struct AppearanceScreen: View {
                 } label: {
                     themeCard(mode)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.cbPress(scale: 0.985, pressedOpacity: 0.9))
             }
         }
         .padding(.horizontal, 16)
@@ -114,7 +113,7 @@ struct AppearanceScreen: View {
                                 radius: 6
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
                 }
             }
             .frame(maxWidth: .infinity)
@@ -243,7 +242,7 @@ private struct QuietHoursTimeRow: View {
             SettingsRow(
                 title: title,
                 detail: displayString,
-                action: { withAnimation(.easeInOut(duration: 0.22)) { expanded.toggle() } }
+                action: { withAnimation(CBMotion.fast) { expanded.toggle() } }
             ) {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
@@ -268,35 +267,70 @@ private struct QuietHoursTimeRow: View {
 
 // MARK: - Integrations
 
-struct IntegrationEntry: Hashable {
-    let id: String
-    let label: String
-    let status: String  // "connected" | "needs_reauth" | "disconnected"
-    let hint: String
-    let symbol: String
-    let color: Color
+/// Provider rendered on the Integrations screen. Mirrors desktop's
+/// `IntegrationsStatusSnapshot` keys (google, linear, jira, slack, vercel).
+private enum IntegrationProvider: String, CaseIterable {
+    case google, linear, jira, slack, vercel
+
+    var label: String {
+        switch self {
+        case .google: return "Google Calendar"
+        case .linear: return "Linear"
+        case .jira:   return "Jira"
+        case .slack:  return "Slack"
+        case .vercel: return "Vercel"
+        }
+    }
+
+    var assetName: String {
+        switch self {
+        case .google: return "GoogleCalendarLogo"
+        case .linear: return "LinearLogo"
+        case .jira:   return "JiraLogo"
+        case .slack:  return "SlackLogo"
+        case .vercel: return "VercelLogo"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .google: return Color(hex: 0x4285F4)
+        case .linear: return Color(hex: 0x5E6AD2)
+        case .jira:   return Color(hex: 0x2684FF)
+        case .slack:  return Color(hex: 0xE01E5A)
+        case .vercel: return Color.white
+        }
+    }
 }
 
 struct IntegrationsSettingsScreen: View {
     let teamAPI: TeamAPI
+    let cacheOwner: String?
     @Environment(\.dismiss) private var dismiss
-    @State private var integrations: [IntegrationSetting] = []
+    @State private var snapshot: IntegrationsStatusSnapshot = .allDisconnected
+    @State private var settings: [IntegrationSetting] = []
+    @State private var permissions: MyPermissionsResponse?
+    @State private var entitlement: BillingEntitlementResponse?
+    @State private var linearTeams: [LinearTeam] = []
+    @State private var jiraProjects: [JiraProject] = []
+    @State private var slackChannels: [SlackChannel] = []
+    @State private var slackMonitors: [SlackChannelMonitor] = []
+    @State private var hasLoadedOnce = false
     @State private var isLoading = false
     @State private var loadError: String?
-    @State private var connectingProvider: String?
-    @State private var authSession: ASWebAuthenticationSession?
-    @State private var toast: String?
+    @State private var connectingProvider: IntegrationProvider?
+    @State private var disconnectingProvider: IntegrationProvider?
+    @State private var configuringProvider: IntegrationProvider?
+    @State private var selectedSlackChannelId = ""
+    @State private var notice: SettingsNotice?
 
-    /// The five providers the backend's /api/auth/integration-code endpoint
-    /// accepts today. Google Calendar is handled via WorkOS Pipes (a different
-    /// flow) so it doesn't appear here.
-    private let availableProviders: [(id: String, label: String)] = [
-        ("linear", "Linear"),
-        ("slack", "Slack"),
-        ("notion", "Notion"),
-        ("zoom", "Zoom"),
-        ("outlook", "Outlook"),
-    ]
+    init(teamAPI: TeamAPI, cacheOwner: String?) {
+        self.teamAPI = teamAPI
+        self.cacheOwner = cacheOwner
+        let cached = SettingsDataCache.load(.integrationsStatus, owner: cacheOwner, as: IntegrationsStatusSnapshot.self)
+        _snapshot = State(initialValue: cached ?? .allDisconnected)
+        _hasLoadedOnce = State(initialValue: cached != nil)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -304,220 +338,624 @@ struct IntegrationsSettingsScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     pageHeader("Integrations", subtitle: "Where action items and context flow to, from your meetings.")
+                    if let notice {
+                        SettingsNoticeBanner(notice: notice)
+                    }
 
-                    if isLoading && integrations.isEmpty {
-                        ProgressView()
-                            .tint(CBColors.accent)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                    } else {
-                        let enabled = integrations.filter { $0.enabled }
-                        if !enabled.isEmpty {
-                            SettingsGroup(label: "Connected") {
-                                ForEach(enabled) { i in
-                                    integrationRow(i, trailing: { Chip("Connected", tint: .success, systemImage: "checkmark") })
-                                }
-                            }
-                        }
-                        availableSection
-                        if let loadError {
-                            Text(loadError)
-                                .font(.system(size: 12))
-                                .foregroundStyle(CBColors.warning)
-                                .padding(.horizontal, 22)
-                                .padding(.top, 8)
-                        }
+                    ForEach(IntegrationProvider.allCases, id: \.self) { provider in
+                        providerSection(provider)
+                    }
+                    if isLoading || (!hasLoadedOnce && loadError == nil) {
+                        refreshStatusLine
+                    }
+                    if let loadError {
+                        Text(loadError)
+                            .font(.system(size: 12))
+                            .foregroundStyle(CBColors.warning)
+                            .padding(.horizontal, 22)
+                            .padding(.top, 8)
                     }
 
                     Color.clear.frame(height: 120)
                 }
             }
+            .refreshable { await loadAll() }
         }
         .background(CBColors.bg.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .task { await loadIntegrations() }
-        .overlay(alignment: .bottom) { toastBanner }
+        .task { await loadAll() }
     }
 
-    @ViewBuilder
-    private var availableSection: some View {
-        // Show any backend-known-disabled integrations first, then the
-        // canonical provider list for ones the user hasn't connected yet.
-        let connectedIds = Set(integrations.filter { $0.enabled }.map { $0.integrationType.lowercased() })
-        let disconnected = availableProviders.filter { !connectedIds.contains($0.id) }
-        if !disconnected.isEmpty {
-            SettingsGroup(label: "Available") {
-                ForEach(disconnected, id: \.id) { provider in
-                    availableProviderRow(id: provider.id, label: provider.label)
+    // MARK: - Sections
+
+    private var refreshStatusLine: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(CBColors.muted)
+            Text(hasLoadedOnce ? "Refreshing connection status" : "Checking connection status")
+                .font(.system(size: 12))
+                .foregroundStyle(CBColors.muted)
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 10)
+    }
+
+    private func providerSection(_ provider: IntegrationProvider) -> some View {
+        SettingsGroup(label: provider.label) {
+            providerRow(
+                provider,
+                detail: providerDetail(for: provider),
+                action: primaryAction(for: provider)
+            ) {
+                primaryTrailing(for: provider)
+            }
+
+            if isConnected(provider) {
+                if provider != .google {
+                    accessRows(for: provider)
                 }
+                configurationRows(for: provider)
             }
         }
     }
 
-    private func availableProviderRow(id: String, label: String) -> some View {
-        let color = integrationColor(id)
-        return SettingsRow(
-            title: label,
-            detail: id == connectingProvider ? "Opening…" : "Not connected",
-            action: { connect(provider: id) },
-            leading: {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(color.opacity(0.15))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9).strokeBorder(color.opacity(0.3), lineWidth: 0.5)
-                        )
-                    Image(systemName: integrationSymbol(id))
-                        .font(.system(size: 14))
-                        .foregroundStyle(color)
-                }
-                .frame(width: 32, height: 32)
-            },
-            trailing: { connectButton(busy: id == connectingProvider) }
-        )
-    }
+    // MARK: - Row
 
-    private func connect(provider: String) {
-        guard connectingProvider == nil else { return }
-        connectingProvider = provider
-        Task {
-            defer { connectingProvider = nil }
-            do {
-                let response = try await teamAPI.integrationCode(provider: provider)
-                guard let url = URL(string: response.connectUrl) else {
-                    showToast("Couldn't open \(provider) — malformed URL")
-                    return
-                }
-                try await openOAuth(url: url)
-                // Refresh the list after the flow completes so the provider
-                // appears in Connected.
-                await loadIntegrations()
-                showToast("Connected to \(provider)")
-            } catch is CancellationError {
-                // User closed the auth sheet — silent cancel, no toast.
-            } catch {
-                showToast("Connect failed: \((error as? APIError)?.userMessage ?? error.localizedDescription)")
-            }
-        }
-    }
-
-    private func openOAuth(url: URL) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let session = ASWebAuthenticationSession(
-                url: url,
-                callbackURLScheme: "collabute-mobile"
-            ) { _, error in
-                if let err = error as? ASWebAuthenticationSessionError, err.code == .canceledLogin {
-                    cont.resume(throwing: CancellationError())
-                } else if let error {
-                    cont.resume(throwing: error)
-                } else {
-                    cont.resume(returning: ())
-                }
-            }
-            session.prefersEphemeralWebBrowserSession = false
-            session.presentationContextProvider = IntegrationsPresentationAnchor.shared
-            self.authSession = session
-            if !session.start() {
-                cont.resume(throwing: NSError(domain: "collabute.integrations", code: -1))
-            }
-        }
-    }
-
-    private func loadIntegrations() async {
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            integrations = try await teamAPI.listIntegrations()
-            loadError = nil
-        } catch {
-            loadError = (error as? APIError)?.userMessage ?? error.localizedDescription
-        }
-    }
-
-    private func connectButton(busy: Bool) -> some View {
-        HStack(spacing: 4) {
-            if busy {
-                ProgressView().controlSize(.small).tint(CBColors.fg)
-            }
-            Text(busy ? "…" : "Connect")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(CBColors.fg)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(
-            Capsule().fill(CBColors.accent.opacity(0.2))
-                .overlay(Capsule().strokeBorder(CBColors.accent.opacity(0.4), lineWidth: 0.5))
-        )
-    }
-
-    private func showToast(_ message: String) {
-        withAnimation(.easeOut) { toast = message }
-        Task {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            withAnimation(.easeIn) { toast = nil }
-        }
-    }
-
-    @ViewBuilder
-    private var toastBanner: some View {
-        if let toast {
-            Text(toast)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(CBColors.card, in: Capsule())
-                .overlay(Capsule().strokeBorder(CBColors.hair, lineWidth: 0.5))
-                .padding(.bottom, 40)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
-    }
-
-    private func integrationSymbol(_ type: String) -> String {
-        switch type.lowercased() {
-        case let s where s.contains("linear"): return "chart.bar"
-        case let s where s.contains("slack"): return "bubble.left.and.bubble.right"
-        case let s where s.contains("calendar"), let s where s.contains("google"): return "calendar"
-        case let s where s.contains("notion"): return "doc.text"
-        case let s where s.contains("jira"): return "square.stack"
-        default: return "link"
-        }
-    }
-
-    private func integrationColor(_ type: String) -> Color {
-        switch type.lowercased() {
-        case let s where s.contains("linear"): return Color(hex: 0x5E6AD2)
-        case let s where s.contains("slack"): return Color(hex: 0xE01E5A)
-        case let s where s.contains("calendar"), let s where s.contains("google"): return Color(hex: 0x4285F4)
-        case let s where s.contains("notion"): return Color.white
-        case let s where s.contains("jira"): return Color(hex: 0x2684FF)
-        default: return CBColors.accent
-        }
-    }
-
-    @ViewBuilder
-    private func integrationRow<T: View>(_ i: IntegrationSetting, @ViewBuilder trailing: () -> T) -> some View {
-        let symbol = integrationSymbol(i.integrationType)
-        let color = integrationColor(i.integrationType)
+    private func providerRow<T: View>(
+        _ provider: IntegrationProvider,
+        detail: String,
+        action: (() -> Void)? = nil,
+        @ViewBuilder trailing: () -> T
+    ) -> some View {
         SettingsRow(
-            title: i.integrationType.capitalized,
-            detail: i.installedBy != nil ? "Installed" : "Not connected",
+            title: provider.label,
+            detail: detail,
+            action: action,
             leading: {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(color.opacity(0.15))
+                        .fill(Color.white)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 9).strokeBorder(color.opacity(0.3), lineWidth: 0.5)
+                            RoundedRectangle(cornerRadius: 9)
+                                .strokeBorder(Color.white.opacity(0.85), lineWidth: 0.5)
                         )
-                    Image(systemName: symbol)
-                        .font(.system(size: 14))
-                        .foregroundStyle(color)
+                    Image(provider.assetName)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(6)
                 }
                 .frame(width: 32, height: 32)
             },
             trailing: trailing
         )
     }
+
+    // MARK: - Snapshot helpers
+
+    private func isConnected(_ provider: IntegrationProvider) -> Bool {
+        switch provider {
+        case .google: return snapshot.google.connected
+        case .linear: return snapshot.linear.connected
+        case .jira:   return snapshot.jira.connected
+        case .slack:  return snapshot.slack.connected
+        case .vercel: return snapshot.vercel.connected
+        }
+    }
+
+    private func providerDetail(for provider: IntegrationProvider) -> String {
+        switch provider {
+        case .google:
+            return snapshot.google.connected ? (snapshot.google.email ?? "Connected") : "Calendar events and scheduling"
+        case .linear:
+            if snapshot.linear.connected {
+                return snapshot.linear.teamName.map { "Default team: \($0)" } ?? "Connected"
+            }
+            return snapshot.jira.connected ? "Disconnect Jira before connecting Linear" : "Create and sync tasks"
+        case .jira:
+            if snapshot.jira.connected {
+                return snapshot.jira.projectName.map { "Default project: \($0)" } ?? snapshot.jira.siteName ?? "Connected"
+            }
+            return snapshot.linear.connected ? "Disconnect Linear before connecting Jira" : "Create and sync tasks"
+        case .slack:
+            return snapshot.slack.connected ? (snapshot.slack.workspaceName ?? "Connected") : "Share updates and monitor channels"
+        case .vercel:
+            return snapshot.vercel.connected ? (snapshot.vercel.accountName ?? snapshot.vercel.accountEmail ?? "Connected") : "Read deployments, logs and billing"
+        }
+    }
+
+    @ViewBuilder
+    private func primaryTrailing(for provider: IntegrationProvider) -> some View {
+        if isConnected(provider) {
+            connectedTrailing(for: provider)
+        } else if canConnect(provider) {
+            PillActionButton(
+                "Connect",
+                busy: connectingProvider == provider,
+                action: { connect(provider) }
+            )
+        } else {
+            Chip(connectDisabledReason(for: provider) ?? "Unavailable", tint: .muted)
+        }
+    }
+
+    @ViewBuilder
+    private func connectedTrailing(for provider: IntegrationProvider) -> some View {
+        HStack(spacing: 8) {
+            Chip("Connected", tint: .success, systemImage: "checkmark")
+            if canConnectProviderControls {
+                disconnectButton(for: provider)
+            } else {
+                Chip("Admin only", tint: .muted)
+            }
+        }
+    }
+
+    private func disconnectButton(for provider: IntegrationProvider) -> some View {
+        Button { disconnect(provider) } label: {
+            ZStack {
+                Circle()
+                    .fill(CBColors.record.opacity(0.14))
+                    .overlay(
+                        Circle()
+                            .strokeBorder(CBColors.record.opacity(0.28), lineWidth: 0.5)
+                    )
+                if disconnectingProvider == provider {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Color(hex: 0xfca5a5))
+                } else {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Color(hex: 0xfca5a5))
+                }
+            }
+            .frame(width: 32, height: 32)
+        }
+        .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
+        .disabled(disconnectingProvider != nil)
+        .accessibilityLabel("Disconnect \(provider.label)")
+    }
+
+    private func primaryAction(for provider: IntegrationProvider) -> (() -> Void)? {
+        if isConnected(provider) || !canConnect(provider) {
+            return nil
+        }
+        return { connect(provider) }
+    }
+
+    @ViewBuilder
+    private func accessRows(for provider: IntegrationProvider) -> some View {
+        SettingsRow(
+            systemImage: "person.2",
+            title: "Who can use",
+            detail: canConfigureProviderControls ? "Edit allowed workspace roles" : "Ask an admin to change access",
+            trailing: { EmptyView() }
+        )
+        ForEach(["member", "admin", "owner"], id: \.self) { role in
+            let enabled = allowedRoles(for: provider).contains(role)
+            SettingsRow(
+                systemImage: roleSymbol(role),
+                title: role.capitalized,
+                detail: role == "member" ? "Regular workspace members" : nil,
+                action: canConfigureProviderControls ? { toggleRole(role, for: provider) } : nil,
+                trailing: {
+                    if canConfigureProviderControls {
+                        Image(systemName: enabled ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 18))
+                            .foregroundStyle(enabled ? CBColors.accent : CBColors.muted)
+                    } else if enabled {
+                        SettingsCheckmark(selected: true)
+                    } else {
+                        EmptyView()
+                    }
+                }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func configurationRows(for provider: IntegrationProvider) -> some View {
+        switch provider {
+        case .linear:
+            if snapshot.linear.connected {
+                defaultLinearTeamRows
+            }
+        case .jira:
+            if snapshot.jira.connected {
+                defaultJiraProjectRows
+            }
+        case .slack:
+            if snapshot.slack.connected {
+                slackMonitorRows
+            }
+        case .google, .vercel:
+            EmptyView()
+        }
+    }
+
+    private var defaultLinearTeamRows: some View {
+        Group {
+            SettingsRow(
+                systemImage: "target",
+                title: "Default team",
+                detail: canConfigureProviderControls ? "Choose where new tasks are created" : "Ask an admin to change this",
+                trailing: { EmptyView() }
+            )
+            if canConfigureProviderControls && !linearTeams.isEmpty {
+                Picker("Default Linear team", selection: Binding(
+                    get: { snapshot.linear.teamId ?? "" },
+                    set: { setLinearDefaultTeam($0) }
+                )) {
+                    Text("None").tag("")
+                    ForEach(linearTeams) { team in
+                        Text("\(team.name) (\(team.key))").tag(team.teamId)
+                    }
+                }
+                .pickerStyle(.inline)
+                .padding(.horizontal, 16)
+            } else {
+                SettingsRow(
+                    systemImage: nil,
+                    title: snapshot.linear.teamName ?? "No default team",
+                    detail: nil,
+                    trailing: { EmptyView() }
+                )
+            }
+        }
+    }
+
+    private var defaultJiraProjectRows: some View {
+        Group {
+            SettingsRow(
+                systemImage: "folder",
+                title: "Default project",
+                detail: canConfigureProviderControls ? "Choose where new tasks are created" : "Ask an admin to change this",
+                trailing: { EmptyView() }
+            )
+            if canConfigureProviderControls && !jiraProjects.isEmpty {
+                Picker("Default Jira project", selection: Binding(
+                    get: { snapshot.jira.projectId ?? "" },
+                    set: { setJiraDefaultProject($0) }
+                )) {
+                    Text("None").tag("")
+                    ForEach(jiraProjects) { project in
+                        Text("\(project.name) (\(project.key))").tag(project.projectId)
+                    }
+                }
+                .pickerStyle(.inline)
+                .padding(.horizontal, 16)
+            } else {
+                SettingsRow(
+                    systemImage: nil,
+                    title: snapshot.jira.projectName ?? "No default project",
+                    detail: nil,
+                    trailing: { EmptyView() }
+                )
+            }
+        }
+    }
+
+    private var slackMonitorRows: some View {
+        Group {
+            SettingsRow(
+                systemImage: "dot.radiowaves.left.and.right",
+                title: "Monitored channels",
+                detail: canConfigureProviderControls ? "Manage channel monitors" : "Ask an admin to manage monitors",
+                trailing: { EmptyView() }
+            )
+            ForEach(slackMonitors) { monitor in
+                SettingsRow(
+                    systemImage: monitor.isActive ? "bell" : "bell.slash",
+                    title: monitor.channelName ?? monitor.channelId,
+                    detail: monitor.monitorThreads ? "Threads included" : "Channel messages only",
+                    action: canConfigureProviderControls ? { toggleSlackMonitor(monitor) } : nil,
+                    trailing: {
+                        if canConfigureProviderControls {
+                            Button { deleteSlackMonitor(monitor) } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(CBColors.record)
+                            }
+                            .buttonStyle(.cbPress(scale: 0.9, pressedOpacity: 0.82))
+                        } else {
+                            Chip(monitor.isActive ? "Active" : "Paused", tint: .muted)
+                        }
+                    }
+                )
+            }
+            if canConfigureProviderControls {
+                Picker("Add channel monitor", selection: $selectedSlackChannelId) {
+                    Text("Select channel").tag("")
+                    ForEach(slackChannels.filter { channel in
+                        !slackMonitors.contains(where: { $0.channelId == channel.id })
+                    }) { channel in
+                        Text("#\(channel.name)").tag(channel.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                SettingsRow(
+                    systemImage: "plus",
+                    title: "Add monitor",
+                    detail: selectedSlackChannelId.isEmpty ? "Select a channel first" : nil,
+                    action: selectedSlackChannelId.isEmpty ? nil : { addSlackMonitor() },
+                    trailing: { EmptyView() }
+                )
+            }
+        }
+    }
+
+    private var canConnectProviderControls: Bool {
+        let role = permissions?.role
+        return role == "admin" || role == "owner" || (permissions?.permissions.contains("integration:connect") == true)
+    }
+
+    private var canConfigureProviderControls: Bool {
+        permissions?.permissions.contains("integration:configure") == true
+    }
+
+    private var canUsePremiumIntegrations: Bool {
+        entitlement?.gates.canUsePremiumIntegrations != false
+    }
+
+    private func canConnect(_ provider: IntegrationProvider) -> Bool {
+        connectDisabledReason(for: provider) == nil
+    }
+
+    private func connectDisabledReason(for provider: IntegrationProvider) -> String? {
+        if provider != .google && !canUsePremiumIntegrations {
+            return "Upgrade required"
+        }
+        if provider != .google && !canConnectProviderControls {
+            return "Admin only"
+        }
+        if blockedByTaskProvider(provider) {
+            return provider == .linear ? "Jira is connected" : "Linear is connected"
+        }
+        return nil
+    }
+
+    private func blockedByTaskProvider(_ provider: IntegrationProvider) -> Bool {
+        (provider == .linear && snapshot.jira.connected) || (provider == .jira && snapshot.linear.connected)
+    }
+
+    private func allowedRoles(for provider: IntegrationProvider) -> [String] {
+        settings.first(where: { $0.integrationType == provider.rawValue })?.allowedRoles ?? ["member", "admin", "owner"]
+    }
+
+    private func roleSymbol(_ role: String) -> String {
+        switch role {
+        case "owner": return "crown"
+        case "admin": return "shield"
+        default: return "person"
+        }
+    }
+
+    // MARK: - Connect flow
+
+    private func connect(_ provider: IntegrationProvider) {
+        guard connectingProvider == nil, canConnect(provider) else { return }
+        connectingProvider = provider
+        Task {
+            defer { connectingProvider = nil }
+            do {
+                let url = try await fetchConnectURL(for: provider)
+                let callbackURL = try await presentWebAuth(url: url)
+                try validateOAuthCallback(callbackURL, expectedProvider: provider)
+                await loadAll()
+                presentNotice(title: "Connected", message: provider.label, kind: .success, binding: $notice)
+            } catch is CancellationError {
+                // User closed the auth sheet — silent cancel.
+            } catch {
+                presentNotice(title: "Connect failed", message: userFacingMessage(for: error), kind: .warning, binding: $notice)
+            }
+        }
+    }
+
+    private func fetchConnectURL(for provider: IntegrationProvider) async throws -> URL {
+        let urlString: String
+        switch provider {
+        case .google:
+            urlString = try await teamAPI.googleOAuthURL().url
+        case .slack:
+            urlString = try await teamAPI.slackOAuthURL().url
+        case .linear, .jira, .vercel:
+            urlString = try await teamAPI.providerOAuthURL(provider: provider.rawValue).url
+        }
+        guard let url = URL(string: urlString) else {
+            throw APIError.invalidParameter("Malformed URL for \(provider.rawValue)")
+        }
+        return url
+    }
+
+    private func validateOAuthCallback(_ callbackURL: URL, expectedProvider: IntegrationProvider) throws {
+        let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)
+        let items = components?.queryItems ?? []
+        let provider = items.first(where: { $0.name == "provider" })?.value
+        let status = items.first(where: { $0.name == "status" })?.value
+        let error = items.first(where: { $0.name == "error" })?.value
+
+        if let provider, provider != expectedProvider.rawValue {
+            throw APIError.invalidParameter("Unexpected OAuth provider: \(provider)")
+        }
+        guard status == "success" else {
+            throw APIError.invalidParameter(error ?? "Provider authorization failed")
+        }
+    }
+
+    private func disconnect(_ provider: IntegrationProvider) {
+        guard canConnectProviderControls, disconnectingProvider == nil else { return }
+        disconnectingProvider = provider
+        Task {
+            defer { disconnectingProvider = nil }
+            do {
+                if provider == .google {
+                    try await teamAPI.disconnectGoogle()
+                } else {
+                    try await teamAPI.disconnect(provider: provider.rawValue)
+                }
+                await loadAll()
+                presentNotice(title: "Disconnected", message: provider.label, kind: .success, binding: $notice)
+            } catch {
+                presentNotice(title: "Disconnect failed", message: userFacingMessage(for: error), kind: .warning, binding: $notice)
+            }
+        }
+    }
+
+    private func toggleRole(_ role: String, for provider: IntegrationProvider) {
+        guard canConfigureProviderControls, configuringProvider == nil else { return }
+        var roles = allowedRoles(for: provider)
+        if roles.contains(role) {
+            roles.removeAll { $0 == role }
+        } else {
+            roles.append(role)
+        }
+        configuringProvider = provider
+        Task {
+            defer { configuringProvider = nil }
+            do {
+                let updated = try await teamAPI.updateIntegrationSettings(type: provider.rawValue, allowedRoles: roles)
+                settings.removeAll { $0.integrationType == provider.rawValue }
+                settings.append(updated)
+                presentNotice(title: "Access updated", message: provider.label, kind: .success, binding: $notice)
+            } catch {
+                presentNotice(title: "Update failed", message: userFacingMessage(for: error), kind: .warning, binding: $notice)
+            }
+        }
+    }
+
+    private func setLinearDefaultTeam(_ teamId: String) {
+        guard canConfigureProviderControls, !teamId.isEmpty else { return }
+        Task {
+            do {
+                let updated = try await teamAPI.setLinearDefaultTeam(teamId: teamId)
+                snapshot = IntegrationsStatusSnapshot(
+                    google: snapshot.google,
+                    linear: updated,
+                    jira: snapshot.jira,
+                    slack: snapshot.slack,
+                    vercel: snapshot.vercel
+                )
+                presentNotice(title: "Default team updated", message: "Linear will use this team for new tasks.", kind: .success, binding: $notice)
+            } catch {
+                presentNotice(title: "Update failed", message: userFacingMessage(for: error), kind: .warning, binding: $notice)
+            }
+        }
+    }
+
+    private func setJiraDefaultProject(_ projectId: String) {
+        guard canConfigureProviderControls, !projectId.isEmpty else { return }
+        Task {
+            do {
+                let updated = try await teamAPI.setJiraDefaultProject(projectId: projectId)
+                snapshot = IntegrationsStatusSnapshot(
+                    google: snapshot.google,
+                    linear: snapshot.linear,
+                    jira: updated,
+                    slack: snapshot.slack,
+                    vercel: snapshot.vercel
+                )
+                presentNotice(title: "Default project updated", message: "Jira will use this project for new tasks.", kind: .success, binding: $notice)
+            } catch {
+                presentNotice(title: "Update failed", message: userFacingMessage(for: error), kind: .warning, binding: $notice)
+            }
+        }
+    }
+
+    private func addSlackMonitor() {
+        guard let channel = slackChannels.first(where: { $0.id == selectedSlackChannelId }) else { return }
+        Task {
+            do {
+                let monitor = try await teamAPI.createSlackChannelMonitor(channel: channel)
+                slackMonitors.removeAll { $0.id == monitor.id || $0.channelId == monitor.channelId }
+                slackMonitors.insert(monitor, at: 0)
+                selectedSlackChannelId = ""
+                presentNotice(title: "Monitor added", message: channel.name, kind: .success, binding: $notice)
+            } catch {
+                presentNotice(title: "Update failed", message: userFacingMessage(for: error), kind: .warning, binding: $notice)
+            }
+        }
+    }
+
+    private func toggleSlackMonitor(_ monitor: SlackChannelMonitor) {
+        Task {
+            do {
+                let updated = try await teamAPI.updateSlackChannelMonitor(id: monitor.id, isActive: !monitor.isActive)
+                slackMonitors.removeAll { $0.id == updated.id }
+                slackMonitors.insert(updated, at: 0)
+            } catch {
+                presentNotice(title: "Update failed", message: userFacingMessage(for: error), kind: .warning, binding: $notice)
+            }
+        }
+    }
+
+    private func deleteSlackMonitor(_ monitor: SlackChannelMonitor) {
+        Task {
+            do {
+                try await teamAPI.deleteSlackChannelMonitor(id: monitor.id)
+                slackMonitors.removeAll { $0.id == monitor.id }
+            } catch {
+                presentNotice(title: "Delete failed", message: userFacingMessage(for: error), kind: .warning, binding: $notice)
+            }
+        }
+    }
+
+    // MARK: - Loading
+
+    private func loadAll() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer {
+            isLoading = false
+            hasLoadedOnce = true
+        }
+        do {
+            async let loadedSnapshot = teamAPI.integrationsStatus()
+            async let loadedSettings = teamAPI.listIntegrationSettings()
+            async let loadedPermissions = teamAPI.myPermissions()
+            async let loadedEntitlement = try? teamAPI.billingEntitlement()
+
+            let loaded = try await loadedSnapshot
+            snapshot = loaded
+            SettingsDataCache.save(loaded, for: .integrationsStatus, owner: cacheOwner)
+            settings = try await loadedSettings
+            permissions = try await loadedPermissions
+            entitlement = await loadedEntitlement
+            await loadProviderConfiguration(for: loaded)
+            loadError = nil
+        } catch {
+            loadError = userFacingMessage(for: error)
+        }
+    }
+
+    private func loadProviderConfiguration(for loaded: IntegrationsStatusSnapshot) async {
+        if loaded.linear.connected, canConfigureProviderControls {
+            linearTeams = (try? await teamAPI.linearTeams()) ?? []
+        } else {
+            linearTeams = []
+        }
+        if loaded.jira.connected, canConfigureProviderControls {
+            jiraProjects = (try? await teamAPI.jiraProjects()) ?? []
+        } else {
+            jiraProjects = []
+        }
+        if loaded.slack.connected, canConfigureProviderControls {
+            async let channels = try? teamAPI.slackChannels()
+            async let monitors = try? teamAPI.slackChannelMonitors()
+            slackChannels = await channels ?? []
+            slackMonitors = await monitors ?? []
+        } else if loaded.slack.connected {
+            slackMonitors = (try? await teamAPI.slackChannelMonitors()) ?? []
+            slackChannels = []
+        } else {
+            slackChannels = []
+            slackMonitors = []
+        }
+    }
+
 }
 
 // MARK: - Permissions
@@ -606,23 +1044,13 @@ struct PermissionsScreen: View {
         case .denied:
             return AnyView(
                 Button { openSettings() } label: { Chip("Open Settings", tint: .record) }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.cbPress(scale: 0.96, pressedOpacity: 0.86))
             )
         case .restricted:
             return AnyView(Chip("Restricted", tint: .muted))
         case .notDetermined:
             return AnyView(
-                Button { Task { await action() } } label: {
-                    Text("Enable")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(CBColors.fg)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(
-                            Capsule().fill(Color.white.opacity(0.05))
-                                .overlay(Capsule().strokeBorder(CBColors.hair, lineWidth: 0.5))
-                        )
-                }
-                .buttonStyle(.plain)
+                PillActionButton("Enable") { Task { await action() } }
             )
         }
     }
@@ -666,13 +1094,32 @@ func toggleRow(icon: String? = nil, title: String, detail: String? = nil, bindin
 
 struct BillingScreen: View {
     let teamAPI: TeamAPI
+    let cacheOwner: String?
     @Environment(\.dismiss) private var dismiss
     @State private var status: BillingStatusResponse?
+    @State private var entitlement: BillingEntitlementResponse?
     @State private var isLoading = false
     @State private var loadError: String?
     @State private var openingPortal = false
-    @State private var portalSession: ASWebAuthenticationSession?
-    @State private var toast: String?
+    @State private var notice: SettingsNotice?
+
+    init(teamAPI: TeamAPI, initialTier: String? = nil, cacheOwner: String?) {
+        self.teamAPI = teamAPI
+        self.cacheOwner = cacheOwner
+        if let cached = SettingsDataCache.load(.billing, owner: cacheOwner, as: CachedBillingSettings.self) {
+            _status = State(initialValue: cached.status)
+            _entitlement = State(initialValue: cached.entitlement)
+        } else {
+            let tier = initialTier?.isEmpty == false ? initialTier! : "free"
+            _status = State(initialValue: BillingStatusResponse(
+                subscribed: tier != "free",
+                status: nil,
+                currentTier: tier,
+                billingInterval: nil,
+                currentPeriodEnd: nil
+            ))
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -680,27 +1127,116 @@ struct BillingScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     pageHeader("Plan & billing", subtitle: "Manage your subscription and invoices.")
+                    if let notice {
+                        SettingsNoticeBanner(notice: notice)
+                    }
 
-                    if isLoading && status == nil {
-                        ProgressView()
-                            .tint(CBColors.accent)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                    } else if let status {
+                    if let status {
                         planCard(status)
+                        if let entitlement, status.currentTier == "free" {
+                            usageGroup(entitlement)
+                        }
+                        if let entitlement, entitlement.requiresPlanUpgrade {
+                            upsellGroup(entitlement)
+                        }
                         manageGroup(status)
                     } else if let loadError {
-                        errorCard(loadError)
+                        SettingsErrorCard(
+                            title: "Couldn't load billing",
+                            message: loadError,
+                            retry: { Task { await load() } }
+                        )
                     }
 
                     Color.clear.frame(height: 120)
                 }
             }
+            .refreshable { await load() }
         }
         .background(CBColors.bg.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .task { await load() }
-        .overlay(alignment: .bottom) { toastBanner }
+    }
+
+    // MARK: - Usage / upsell
+
+    /// Mirrors desktop `billing-settings.tsx:367-409` — two thin progress
+    /// bars showing meetings and AI actions usage against the free quota.
+    private func usageGroup(_ e: BillingEntitlementResponse) -> some View {
+        SettingsGroup(label: "Current usage") {
+            VStack(spacing: 14) {
+                usageBar(
+                    title: "Meetings",
+                    used: e.usage.meetingsUsed,
+                    limit: e.freeQuota.meetingsLimit
+                )
+                usageBar(
+                    title: "AI actions",
+                    used: e.usage.aiActionsUsed,
+                    limit: e.freeQuota.aiActionsLimit
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        }
+    }
+
+    private func usageBar(title: String, used: Int, limit: Int) -> some View {
+        let pct = limit > 0 ? min(1.0, Double(used) / Double(limit)) : 0
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(CBColors.fg)
+                Spacer()
+                Text("\(used) / \(limit)")
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(CBColors.muted)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.06))
+                    Capsule()
+                        .fill(CBColors.accent)
+                        .frame(width: max(2, geo.size.width * pct))
+                }
+            }
+            .frame(height: 6)
+        }
+    }
+
+    /// Mirrors desktop `billing-settings.tsx:329-365` — surfaces the recommended
+    /// tier when team size has outgrown the current plan.
+    private func upsellGroup(_ e: BillingEntitlementResponse) -> some View {
+        let target = getDefaultPaidTier(requiredTier: e.requiredTier)
+        return SettingsGroup(label: "Recommended") {
+            HStack(spacing: 12) {
+                Image(systemName: "person.3.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(CBColors.accent)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(CBColors.accent.opacity(0.12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .strokeBorder(CBColors.accent.opacity(0.3), lineWidth: 0.5)
+                            )
+                    )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Your team size requires \(displayTierLabel(target))")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(CBColors.fg)
+                    Text("\(e.acceptedMemberCount) active · \(e.pendingInviteCount) pending")
+                        .font(.system(size: 11))
+                        .foregroundStyle(CBColors.muted)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
     }
 
     private func planCard(_ s: BillingStatusResponse) -> some View {
@@ -759,39 +1295,6 @@ struct BillingScreen: View {
         }
     }
 
-    private func errorCard(_ message: String) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 22))
-                .foregroundStyle(CBColors.warning)
-            Text("Couldn't load billing")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(CBColors.fg)
-            Text(message)
-                .font(.system(size: 12))
-                .foregroundStyle(CBColors.muted)
-                .multilineTextAlignment(.center)
-                .lineSpacing(2)
-            Button {
-                Task { await load() }
-            } label: {
-                Text("Retry")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(CBColors.fg)
-                    .padding(.horizontal, 18).padding(.vertical, 8)
-                    .background(
-                        Capsule().fill(CBColors.accent.opacity(0.2))
-                            .overlay(Capsule().strokeBorder(CBColors.accent.opacity(0.4), lineWidth: 0.5))
-                    )
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 4)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 22)
-        .padding(.top, 40)
-    }
-
     private func planSubtitle(_ s: BillingStatusResponse) -> String {
         var parts: [String] = []
         if let interval = s.displayInterval { parts.append(interval) }
@@ -799,17 +1302,33 @@ struct BillingScreen: View {
         if let renew = s.currentPeriodEnd, s.subscribed {
             parts.append("Renews \(renew.prefix(10))")
         }
+        if parts.isEmpty, s.subscribed {
+            return "Subscription details refresh automatically"
+        }
         return parts.isEmpty ? "No subscription" : parts.joined(separator: " · ")
     }
 
     private func load() async {
+        guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
+        async let statusTask: BillingStatusResponse = teamAPI.billingStatus()
+        async let entitlementTask: BillingEntitlementResponse = teamAPI.billingEntitlement()
         do {
-            status = try await teamAPI.billingStatus()
+            let loadedStatus = try await statusTask
+            // Entitlement is non-fatal — billing screen still renders status +
+            // portal even if it 404s for older orgs.
+            let loadedEntitlement = try? await entitlementTask
+            status = loadedStatus
+            entitlement = loadedEntitlement
+            SettingsDataCache.save(
+                CachedBillingSettings(status: loadedStatus, entitlement: loadedEntitlement),
+                for: .billing,
+                owner: cacheOwner
+            )
             loadError = nil
         } catch {
-            loadError = (error as? APIError)?.userMessage ?? error.localizedDescription
+            loadError = userFacingMessage(for: error)
         }
     }
 
@@ -821,88 +1340,17 @@ struct BillingScreen: View {
             do {
                 let response = try await teamAPI.billingPortal()
                 guard let url = URL(string: response.url) else {
-                    showToast("Couldn't open billing — malformed URL")
+                    presentNotice(title: "Billing failed", message: "Couldn't open billing.", kind: .warning, binding: $notice)
                     return
                 }
-                try await openPortalSession(url: url)
+                try await presentWebAuth(url: url)
                 // Refresh to pick up any tier change on return.
                 await load()
             } catch is CancellationError {
                 // User closed the portal sheet.
             } catch {
-                showToast("Billing failed: \((error as? APIError)?.userMessage ?? error.localizedDescription)")
+                presentNotice(title: "Billing failed", message: userFacingMessage(for: error), kind: .warning, binding: $notice)
             }
         }
-    }
-
-    private func openPortalSession(url: URL) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let session = ASWebAuthenticationSession(
-                url: url,
-                callbackURLScheme: "collabute-mobile"
-            ) { _, error in
-                if let err = error as? ASWebAuthenticationSessionError, err.code == .canceledLogin {
-                    cont.resume(throwing: CancellationError())
-                } else if let error {
-                    cont.resume(throwing: error)
-                } else {
-                    cont.resume(returning: ())
-                }
-            }
-            session.prefersEphemeralWebBrowserSession = false
-            session.presentationContextProvider = IntegrationsPresentationAnchor.shared
-            self.portalSession = session
-            if !session.start() {
-                cont.resume(throwing: NSError(domain: "collabute.billing", code: -1))
-            }
-        }
-    }
-
-    private func showToast(_ message: String) {
-        withAnimation(.easeOut) { toast = message }
-        Task {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            withAnimation(.easeIn) { toast = nil }
-        }
-    }
-
-    @ViewBuilder
-    private var toastBanner: some View {
-        if let toast {
-            Text(toast)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(CBColors.card, in: Capsule())
-                .overlay(Capsule().strokeBorder(CBColors.hair, lineWidth: 0.5))
-                .padding(.bottom, 40)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
-    }
-}
-
-// MARK: - ASWebAuthenticationSession presentation anchor
-
-/// Singleton that vends the key window as the presentation anchor for
-/// ASWebAuthenticationSession. Both IntegrationsSettingsScreen and
-/// BillingScreen need one, and they share this single instance because
-/// the delegate callback is main-actor-isolated and stateless.
-final class IntegrationsPresentationAnchor: NSObject, ASWebAuthenticationPresentationContextProviding {
-    static let shared = IntegrationsPresentationAnchor()
-    private override init() { super.init() }
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        // Preferred path: the active foreground window from the connected scene.
-        if let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene })
-            .first(where: { $0.activationState == .foregroundActive }),
-           let window = scene.keyWindow ?? scene.windows.first {
-            return window
-        }
-        // Fallback: any connected window. ASWebAuthenticationSession will
-        // still present correctly as long as some window is attached.
-        return UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.windows.first }
-            .first ?? ASPresentationAnchor()
     }
 }

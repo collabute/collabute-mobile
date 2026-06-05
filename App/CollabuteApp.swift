@@ -22,6 +22,8 @@ struct CollabuteApp: App {
     @State private var teamAPI: TeamAPI
     @State private var prefs: SettingsPrefs
     @State private var pendingDeepLink: TapTarget?
+    @State private var activeCacheOwner: String?
+    @State private var signOutTask: Task<Void, Never>?
     private let chatClient: ChatClient
     private let makeRecordingSession: () -> RecordingSession
 
@@ -118,7 +120,12 @@ struct CollabuteApp: App {
         }
 
         // Fan-out hooks: realtime events update feature stores in place.
-        notificationCenter.onMeetingStatusChange = { [weak meetingsStore] _ in
+        notificationCenter.onMeetingStatusChange = { [weak meetingsStore] change in
+            meetingsStore?.applyStatusChange(change)
+            Task { await meetingsStore?.refresh() }
+        }
+        notificationCenter.onMeetingOverviewCompleted = { [weak meetingsStore] overview in
+            meetingsStore?.applyOverviewCompleted(overview)
             Task { await meetingsStore?.refresh() }
         }
         notificationCenter.onTaskUpdated = { [weak tasksStore] _ in
@@ -143,7 +150,8 @@ struct CollabuteApp: App {
                 teamAPI: teamAPI,
                 notificationCenter: notificationCenter,
                 prefs: prefs,
-                makeRecordingSession: makeRecordingSession
+                makeRecordingSession: makeRecordingSession,
+                onSignOut: performSignOut
             )
                 .preferredColorScheme(prefs.preferredColorScheme)
                 .tint(prefs.accentColor)
@@ -153,10 +161,6 @@ struct CollabuteApp: App {
                 // contrast-sensitive rendering is a follow-up in DesignSystem
                 // (heavier borders, higher-opacity muted text).
                 .dynamicTypeSize(prefs.dynamicType ? .xSmall ... .accessibility3 : .large ... .large)
-                .overlay(alignment: .top) {
-                    ToastHost(center: notificationCenter)
-                        .allowsHitTesting(!notificationCenter.toasts.isEmpty)
-                }
                 .onOpenURL { url in
                     #if DEBUG
                     if url.host == "dev", url.pathComponents.dropFirst().first == "meeting",
@@ -167,13 +171,18 @@ struct CollabuteApp: App {
                         return
                     }
                     #endif
+                    guard AuthService.isAuthCallbackURL(url) else { return }
+                    guard auth.isAwaitingCallback else { return }
                     Task { @MainActor in
+                        let wasAwaitingCallback = auth.isAwaitingCallback
                         do {
                             try await auth.handleCallback(url: url)
                         } catch {
                             // Surface so the login screen can render the error —
-                            // silently swallowing hides crafted/stale callbacks.
-                            auth.markCallbackError(error)
+                            // but only while an interactive sign-in is active.
+                            if wasAwaitingCallback {
+                                auth.markCallbackError(error)
+                            }
                         }
                     }
                 }
@@ -181,10 +190,7 @@ struct CollabuteApp: App {
                 .onChange(of: scenePhase) { _, newPhase in handleScenePhase(newPhase) }
                 .task {
                     await auth.restore()
-                    if case .signedIn = auth.state {
-                        await realtime.connect()
-                        await pushService.requestAndRegister()
-                    }
+                    handleAuthChange(auth.state)
                     notificationCenter.onNavigate = { [weak meetingsStore, weak tasksStore] target in
                         DispatchQueue.main.async {
                             switch target {
@@ -209,14 +215,25 @@ struct CollabuteApp: App {
 
     private func handleAuthChange(_ newState: AuthState) {
         switch newState {
-        case .signedIn:
+        case .signedIn(let user):
+            updateCacheOwner(user)
             Task {
                 await realtime.connect()
                 await pushService.requestAndRegister()
             }
-        case .signedOut, .sessionExpired:
+        case .signedOut:
+            activeCacheOwner = nil
+            SettingsDataCache.clearAll()
+            clearFeatureSnapshots()
             Task {
-                await pushService.unregister()
+                realtime.disconnect()
+                notificationCenter.clearAll()
+            }
+        case .sessionExpired:
+            activeCacheOwner = nil
+            SettingsDataCache.clearAll()
+            clearFeatureSnapshots()
+            Task {
                 realtime.disconnect()
                 notificationCenter.clearAll()
             }
@@ -230,5 +247,40 @@ struct CollabuteApp: App {
         if phase == .active {
             Task { await realtime.connect() }
         }
+    }
+
+    private func performSignOut() async {
+        guard signOutTask == nil else { return }
+        let task = Task { @MainActor in
+            do {
+                try await pushService.unregister()
+            } catch {
+                // Keep the APNs token persisted for a later retry; logout must
+                // still clear local credentials on user request.
+            }
+            SettingsDataCache.clearAll()
+            clearFeatureSnapshots()
+            activeCacheOwner = nil
+            auth.signOut()
+        }
+        signOutTask = task
+        await task.value
+        signOutTask = nil
+    }
+
+    private func updateCacheOwner(_ user: AuthUser) {
+        let owner = user.organizationId ?? user.id
+        if let activeCacheOwner, activeCacheOwner != owner {
+            SettingsDataCache.clearAll()
+            clearFeatureSnapshots()
+        }
+        activeCacheOwner = owner
+        meetingsStore.setCacheOwner(owner)
+        tasksStore.setCacheOwner(owner)
+        tasksStore.currentUserId = user.id
+    }
+
+    private func clearFeatureSnapshots() {
+        LocalSnapshotCache.clear(keys: [MeetingsStore.cacheKey, TasksStore.cacheKey])
     }
 }

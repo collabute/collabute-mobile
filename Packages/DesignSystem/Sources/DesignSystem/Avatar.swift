@@ -27,11 +27,14 @@ public struct Avatar: View {
     }
 
     public var body: some View {
-        Text(initials)
+        // Swift's `%` preserves the sign of the dividend, so seed.hashValue
+        // can land on a negative index and trap. Use unsigned magnitude.
+        let idx = Int(seed.magnitude % UInt(avatarPalette.count))
+        return Text(initials)
             .font(.system(size: size * 0.38, weight: .semibold))
             .foregroundStyle(CBColors.fg)
             .frame(width: size, height: size)
-            .background(avatarPalette[seed % avatarPalette.count], in: Circle())
+            .background(avatarPalette[idx], in: Circle())
             .overlay(Circle().strokeBorder(CBColors.bg, lineWidth: 1.5))
     }
 }

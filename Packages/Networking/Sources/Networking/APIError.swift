@@ -27,15 +27,31 @@ public enum APIError: Error, Sendable, Equatable {
         case .offline: return "You're offline."
         case .unauthorized: return "Your session has expired. Please sign in again."
         case .forbidden: return "You don't have access to this resource."
-        case .notFound: return "Not found."
+        case .notFound: return "We couldn't find that."
         case .rateLimited(let retry):
             return retry.map { "Rate limited. Try again in \($0)s." } ?? "Too many requests. Try again shortly."
-        case .server(let status, let message): return "Server error (\(status)): \(message)"
-        case .decoding(let m): return "Could not decode response: \(m)"
+        case .server: return "Something went wrong. Please try again."
+        case .decoding: return "Something looked different than expected. Please try again."
         case .invalidURL: return "Invalid URL."
-        case .transport(let m): return "Network error: \(m)"
+        case .transport: return "Network connection failed. Please try again."
         case .cancelled: return "Request cancelled."
-        case .invalidParameter(let m): return "Invalid parameter: \(m)"
+        case .invalidParameter: return "Please check the details and try again."
+        }
+    }
+
+    public var diagnosticMessage: String {
+        switch self {
+        case .offline: return "offline"
+        case .unauthorized: return "unauthorized"
+        case .forbidden: return "forbidden"
+        case .notFound: return "not found"
+        case .rateLimited(let retry): return retry.map { "rate limited retryAfter=\($0)" } ?? "rate limited"
+        case .server(let status, let message): return "server \(status): \(message)"
+        case .decoding(let message): return "decoding: \(message)"
+        case .invalidURL: return "invalid URL"
+        case .transport(let message): return "transport: \(message)"
+        case .cancelled: return "cancelled"
+        case .invalidParameter(let message): return "invalid parameter: \(message)"
         }
     }
 }

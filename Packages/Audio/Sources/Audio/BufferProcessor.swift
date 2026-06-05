@@ -24,6 +24,7 @@ private final class ProvidedBox: @unchecked Sendable {
 
 final class BufferProcessor: @unchecked Sendable {
     private let lock = NSLock()
+    private let emitQueue = DispatchQueue(label: "com.collabute.mobile.audio-buffer-emit", qos: .userInitiated)
 
     private let sampleRateOut: Double
     private let channelsOut: AVAudioChannelCount
@@ -40,6 +41,12 @@ final class BufferProcessor: @unchecked Sendable {
     private var levelContinuation: AsyncStream<Double>.Continuation?
     private var firstBufferPending: Bool = false
     private var bufferCallCount: Int = 0
+
+    private struct PendingChunk: Sendable {
+        let meetingId: String
+        let sequenceNumber: Int
+        let samples: [Float]
+    }
 
     init(sampleRate: Double, channels: AVAudioChannelCount, samplesPerChunk: Int) {
         self.sampleRateOut = sampleRate
@@ -156,20 +163,39 @@ final class BufferProcessor: @unchecked Sendable {
 
         lock.lock()
         accumulator.append(contentsOf: newSamples)
-        var toEmit: [AudioChunkPayload] = []
+        var pendingChunks: [PendingChunk] = []
         while accumulator.count >= samplesPerChunk {
             let chunkSamples = Array(accumulator.prefix(samplesPerChunk))
             accumulator.removeFirst(samplesPerChunk)
 
-            let payload = makeChunkPayload(from: chunkSamples)
-            toEmit.append(payload)
+            pendingChunks.append(PendingChunk(
+                meetingId: meetingId,
+                sequenceNumber: sequenceNumber,
+                samples: chunkSamples
+            ))
             sequenceNumber += 1
         }
         let streamCont = continuation
         let levelCont = levelContinuation
         lock.unlock()
 
-        for p in toEmit { streamCont?.yield(p) }
+        if !pendingChunks.isEmpty {
+            let chunks = pendingChunks
+            let sampleRateOut = self.sampleRateOut
+            let channelsOut = self.channelsOut
+            emitQueue.async { [sampleRateOut, channelsOut] in
+                for chunk in chunks {
+                    let payload = Self.makeChunkPayload(
+                        from: chunk.samples,
+                        meetingId: chunk.meetingId,
+                        sequenceNumber: chunk.sequenceNumber,
+                        sampleRateOut: sampleRateOut,
+                        channelsOut: channelsOut
+                    )
+                    streamCont?.yield(payload)
+                }
+            }
+        }
         levelCont?.yield(normalized)
     }
 
@@ -209,7 +235,13 @@ final class BufferProcessor: @unchecked Sendable {
         return outputBuffer
     }
 
-    private func makeChunkPayload(from samples: [Float]) -> AudioChunkPayload {
+    private static func makeChunkPayload(
+        from samples: [Float],
+        meetingId: String,
+        sequenceNumber: Int,
+        sampleRateOut: Double,
+        channelsOut: AVAudioChannelCount
+    ) -> AudioChunkPayload {
         // Serialize Float32 little-endian and base64-encode. Backend expects the
         // same format desktop emits: `data: base64(Float32Array)`.
         let data = samples.withUnsafeBufferPointer { buf -> Data in

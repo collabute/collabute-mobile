@@ -72,8 +72,8 @@ public struct NotificationPrefs: Sendable {
 
 /// Registers the device with APNs + posts the resulting token to the gateway
 /// `/api/users/me/push-tokens` endpoint. Also implements
-/// `UNUserNotificationCenterDelegate` so foreground notifications surface as
-/// in-app toasts and taps deep-link into the right screen.
+/// `UNUserNotificationCenterDelegate` so foreground notifications use native
+/// iOS presentation and taps deep-link into the right screen.
 @Observable
 @MainActor
 public final class PushService: NSObject, UNUserNotificationCenterDelegate {
@@ -109,23 +109,23 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
     /// repeatedly — iOS dedupes, and the backend upserts by token.
     /// Skips APNs registration on Simulator (no push token available).
     public func requestAndRegister() async {
-        #if targetEnvironment(simulator)
-        // Simulator cannot receive APNs tokens; skip the APNs registration
-        // dance entirely. We still want foreground notification permission
-        // so in-app toasts work, but registerForRemoteNotifications is a no-op.
-        #else
         let granted: Bool
         do {
             granted = try await UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert, .badge, .sound])
         } catch {
-            lastError = error.localizedDescription
+            lastError = UserFacingError.message(for: error)
             return
         }
         guard granted else {
             lastError = "Notification permission denied"
             return
         }
+        #if targetEnvironment(simulator)
+        // Simulator cannot receive APNs tokens; native local notifications still work.
+        registered = true
+        lastError = nil
+        #else
         UIApplication.shared.registerForRemoteNotifications()
         #endif
     }
@@ -140,25 +140,22 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
             registered = true
             lastError = nil
         } catch {
-            lastError = (error as? APIError)?.userMessage ?? error.localizedDescription
+            lastError = UserFacingError.message(for: error)
         }
     }
 
     public func didFailToRegister(error: Error) {
-        lastError = error.localizedDescription
+        lastError = UserFacingError.message(for: error)
     }
 
-    public func unregister() async {
+    public func unregister() async throws {
         // Fall back to the persisted token if in-memory is nil (first session
         // after sign-in relaunch) — otherwise we'd leave push active for a
         // signed-out device.
         let hex = deviceToken ?? UserDefaults.standard.string(forKey: Self.deviceTokenDefaultsKey)
         guard let hex else { return }
-        do {
-            _ = try await apiClient.delete("/api/users/me/push-tokens/\(hex)", as: EmptyResponse.self)
-        } catch {
-            // Non-fatal.
-        }
+        try validatePathId(hex, name: "push token")
+        _ = try await apiClient.delete("/api/users/me/push-tokens/\(hex)", as: EmptyResponse.self)
         registered = false
         deviceToken = nil
         UserDefaults.standard.removeObject(forKey: Self.deviceTokenDefaultsKey)
@@ -166,32 +163,27 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: - UNUserNotificationCenterDelegate
 
-    /// Called when a push arrives while the app is in the foreground. Instead
-    /// of iOS's default banner, we surface a native in-app toast. If the
-    /// user has muted this type (or we're in quiet hours), suppress entirely.
+    /// Called when a push or realtime-generated local notification arrives
+    /// while the app is in the foreground. If the user has muted this type
+    /// or we're in quiet hours, suppress entirely.
     public nonisolated func userNotificationCenter(
         _ notificationCenter: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let content = notification.request.content
-        let title = content.title
-        let subtitle = content.body.isEmpty ? nil : content.body
         let payload = SendablePayload(userInfo: content.userInfo)
         await MainActor.run { [weak self, payload] in
-            guard let self, let center = self.center else { return }
+            guard let self else { return }
             let prefs = self.prefsProvider()
             if prefs.isMuted(type: payload.type) || prefs.isQuietHourSuppressed(type: payload.type) {
-                return  // iOS still delivers to history, but no in-app toast
+                return
             }
-            center.show(.init(
-                icon: iconForType(payload.type),
-                title: title,
-                subtitle: subtitle,
-                tint: tintForType(payload.type),
-                tapTarget: payload.tapTarget
-            ))
         }
-        return []
+        let prefs = await MainActor.run { [weak self] in self?.prefsProvider() ?? NotificationPrefs() }
+        if prefs.isMuted(type: payload.type) || prefs.isQuietHourSuppressed(type: payload.type) {
+            return []
+        }
+        return [.banner, .list, .sound]
     }
 
     /// Called when the user taps a push notification (from banner or Lock Screen).
@@ -262,21 +254,4 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    private nonisolated func tintForType(_ type: String?) -> ToastMessage.Tint {
-        switch type {
-        case "meeting_ready":  return .success
-        case "task_extracted": return .accent
-        case "calendar_reminder": return .warning
-        default: return .accent
-        }
-    }
-
-    private nonisolated func iconForType(_ type: String?) -> String {
-        switch type {
-        case "meeting_ready": return "waveform"
-        case "task_extracted": return "checkmark.circle"
-        case "calendar_reminder": return "calendar"
-        default: return "bell.badge"
-        }
-    }
 }

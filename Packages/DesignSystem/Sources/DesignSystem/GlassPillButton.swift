@@ -30,7 +30,7 @@ public struct GlassPillButton: View {
                     }
                 }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
         .glassEffect(.regular.interactive(), in: .circle)
     }
 }

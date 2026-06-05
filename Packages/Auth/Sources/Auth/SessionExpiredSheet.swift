@@ -62,7 +62,7 @@ public struct SessionExpiredSheet: View {
                                 )
                         )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.cbPress(scale: 0.98, pressedOpacity: 0.9))
 
                 Button(action: onReauth) {
                     Text("Sign in again")
@@ -72,7 +72,7 @@ public struct SessionExpiredSheet: View {
                         .padding(.vertical, 14)
                         .background(CBColors.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.cbPress(scale: 0.98, pressedOpacity: 0.9))
                 .layoutPriority(1.5)
             }
             .padding(.top, 22)

@@ -73,30 +73,14 @@ public struct LoginScreen: View {
     }
 
     private var primaryButton: some View {
-        Button {
+        CBAsyncActionButton(
+            "Sign in with Collabute",
+            loadingTitle: "Opening browser",
+            systemImage: "arrow.right.circle.fill",
+            phase: isPending ? .loading : .idle
+        ) {
             Task { await auth.login(provider: nil) }
-        } label: {
-            HStack(spacing: 8) {
-                if isPending {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .tint(.white)
-                        .controlSize(.small)
-                    Text("Opening browser…")
-                } else {
-                    Text("Sign in with Collabute")
-                }
-            }
-            .font(.system(size: 15, weight: .semibold))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
-            .background(CBColors.accent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .foregroundStyle(.white)
-            .shadow(color: CBColors.accent.opacity(0.33), radius: 14, y: 8)
-            .opacity(isPending ? 0.6 : 1)
         }
-        .buttonStyle(.plain)
-        .disabled(isPending)
     }
 
     private var googleButton: some View {
@@ -120,7 +104,7 @@ public struct LoginScreen: View {
                     )
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.cbPress(scale: 0.98, pressedOpacity: 0.9))
         .disabled(isPending)
     }
 

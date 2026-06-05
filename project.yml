@@ -12,10 +12,12 @@ options:
 
 configs:
   Debug: debug
+  Staging: release
   Release: release
 
 configFiles:
   Debug: Config/Debug.xcconfig
+  Staging: Config/Staging.xcconfig
   Release: Config/Release.xcconfig
 
 settings:
@@ -66,7 +68,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # Backend URLs — `$(VAR)` substitution happens at build time from the
-        # active xcconfig (Debug → localhost, Release → dev backend).
+        # active xcconfig (Debug → localhost, Staging → dev backend,
+        # Release → production backend).
         CBApiURL: $(COLLABUTE_API_URL)
         CBWsURL: $(COLLABUTE_WS_URL)
         UILaunchScreen: {}
@@ -122,7 +125,7 @@ targets:
         runOnlyWhenInstalling: false
         basedOnDependencyAnalysis: false
         script: |
-          if [ "$CONFIGURATION" = "Release" ]; then
+          if [[ "$CONFIGURATION" = "Release" || "$CONFIGURATION" = "Staging" ]]; then
             if [[ "$COLLABUTE_API_URL" != https://* ]]; then
               echo "error: Release requires https:// for COLLABUTE_API_URL, got: $COLLABUTE_API_URL"
               exit 1
@@ -132,6 +135,54 @@ targets:
               exit 1
             fi
           fi
-    scheme:
-      testTargets: []
+          if [ "$CONFIGURATION" = "Release" ]; then
+            if [[ "$COLLABUTE_API_URL" == *-dev.* || "$COLLABUTE_API_URL" == *staging* || "$COLLABUTE_API_URL" == *localhost* ]]; then
+              echo "error: Release must not target dev/staging API host: $COLLABUTE_API_URL"
+              exit 1
+            fi
+            if [[ "$COLLABUTE_WS_URL" == *-dev.* || "$COLLABUTE_WS_URL" == *staging* || "$COLLABUTE_WS_URL" == *localhost* ]]; then
+              echo "error: Release must not target dev/staging WS host: $COLLABUTE_WS_URL"
+              exit 1
+            fi
+          fi
+schemes:
+  CollabuteMobile:
+    build:
+      targets:
+        CollabuteMobile: all
+    run:
+      config: Debug
+    test:
+      config: Debug
       gatherCoverageData: false
+      targets: []
+    profile:
+      config: Staging
+    analyze:
+      config: Debug
+    archive:
+      config: Staging
+      customArchiveName: CollabuteMobile-Development
+      revealArchiveInOrganizer: true
+    management:
+      orderHint: 0
+  CollabuteMobile Production:
+    build:
+      targets:
+        CollabuteMobile: all
+    run:
+      config: Release
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets: []
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+      customArchiveName: CollabuteMobile-Production
+      revealArchiveInOrganizer: true
+    management:
+      orderHint: 1

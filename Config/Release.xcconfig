@@ -1,11 +1,8 @@
-// Release build — points at the dev backend for the first TestFlight.
-// Swap to a separate AppStore config for prod when we cut the first App Store release:
-//   COLLABUTE_API_URL = https:/$()/api.collabute.ai
-//   COLLABUTE_WS_URL  = https:/$()/collabute-meeting-service-prod.up.railway.app
-COLLABUTE_API_URL = https:/$()/collabute-gateway-dev.up.railway.app
-COLLABUTE_WS_URL = https:/$()/collabute-meeting-service-dev.up.railway.app
+// Release / App Store build — production backend only.
+COLLABUTE_API_URL = https:/$()/api.collabute.ai
+COLLABUTE_WS_URL = https:/$()/collabute-meeting-service-prod.up.railway.app
 
-// APNs production environment for TestFlight + App Store builds
+// APNs production environment for App Store builds
 APS_ENVIRONMENT = production
 
 SWIFT_OPTIMIZATION_LEVEL = -O

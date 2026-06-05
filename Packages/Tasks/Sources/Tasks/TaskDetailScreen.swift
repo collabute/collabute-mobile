@@ -1,6 +1,7 @@
 import SwiftUI
 import DesignSystem
 import Chat
+import Networking
 
 public struct TaskDetailScreen: View {
     let initialTask: ExternalTask
@@ -12,10 +13,16 @@ public struct TaskDetailScreen: View {
     @State private var showEditMenu = false
     @State private var showMoreMenu = false
     @State private var showingChat = false
-    @State private var toast: String?
+    @State private var actionAlert: TaskActionAlert?
     @State private var insight: String?
     @State private var isLoadingInsight = false
     @State private var isUpdating = false
+
+    private struct TaskActionAlert: Identifiable {
+        let id = UUID()
+        let title: String
+        let message: String
+    }
 
     public init(task: ExternalTask, store: TasksStore, chatClient: ChatClient? = nil) {
         self.initialTask = task
@@ -44,7 +51,6 @@ public struct TaskDetailScreen: View {
                 }
             }
             aiDockPill
-            toastOverlay
         }
         .toolbar(.hidden, for: .navigationBar)
         .task {
@@ -58,10 +64,17 @@ public struct TaskDetailScreen: View {
         .confirmationDialog("Change status", isPresented: $showStatusPicker, titleVisibility: .visible) {
             ForEach(NormalizedTaskStatus.allCases, id: \.self) { status in
                 Button(status.label) {
-                    Task { await store.updateStatus(task, to: status) }
+                    Task { await updateStatus(status) }
                 }
             }
             Button("Cancel", role: .cancel) {}
+        }
+        .alert(item: $actionAlert) { alert in
+            Alert(
+                title: Text(alert.title),
+                message: Text(alert.message),
+                dismissButton: .default(Text("OK"))
+            )
         }
         .sheet(isPresented: $showingChat) {
             if let chatClient {
@@ -70,7 +83,11 @@ public struct TaskDetailScreen: View {
                         client: chatClient,
                         taskId: task.id,
                         taskTitle: task.title,
-                        providerType: task.providerType.rawValue
+                        providerType: task.providerType.rawValue,
+                        externalKey: task.externalKey,
+                        description: task.description,
+                        insight: insight,
+                        sourceMeetingTitle: task.sourceMeetingTitle
                     ),
                     title: "Ask about this task",
                     subtitle: "\(task.externalKey) · \(task.title)",
@@ -81,31 +98,6 @@ public struct TaskDetailScreen: View {
                 .presentationBackground(.clear)
             }
         }
-    }
-
-    private var toastOverlay: some View {
-        VStack {
-            Spacer()
-            if let toast {
-                Text(toast)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(CBColors.card, in: Capsule())
-                    .overlay(Capsule().strokeBorder(CBColors.hair, lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.4), radius: 12, y: 6)
-                    .padding(.bottom, 100)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .onAppear {
-                        Task {
-                            try? await Task.sleep(nanoseconds: 2_000_000_000)
-                            self.toast = nil
-                        }
-                    }
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: toast)
     }
 
     // MARK: - Sections
@@ -123,8 +115,18 @@ public struct TaskDetailScreen: View {
         .padding(.top, 4)
         .confirmationDialog("Edit", isPresented: $showEditMenu, titleVisibility: .visible) {
             Button("Status") { showStatusPicker = true }
-            Button("Assignee") { toast = "Assignee is managed in \(task.providerType.displayName)" }
-            Button("Due date") { toast = "Due date is managed in \(task.providerType.displayName)" }
+            Button("Assignee") {
+                actionAlert = .init(
+                    title: "Managed in \(task.providerType.displayName)",
+                    message: "Assignee changes should be made in the connected task tracker."
+                )
+            }
+            Button("Due date") {
+                actionAlert = .init(
+                    title: "Managed in \(task.providerType.displayName)",
+                    message: "Due date changes should be made in the connected task tracker."
+                )
+            }
             Button("Cancel", role: .cancel) {}
         }
         .confirmationDialog("Options", isPresented: $showMoreMenu, titleVisibility: .visible) {
@@ -133,7 +135,9 @@ public struct TaskDetailScreen: View {
                     Text("Share")
                 }
             } else {
-                Button("Share") { toast = "No share link available" }
+                Button("Share") {
+                    actionAlert = .init(title: "No share link", message: "This task does not have a shareable external URL.")
+                }
             }
             Button("Cancel", role: .cancel) {}
         }
@@ -188,7 +192,7 @@ public struct TaskDetailScreen: View {
                                 .foregroundStyle(CBColors.muted)
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.cbPress(scale: 0.96, pressedOpacity: 0.86))
                 })
                 divider
                 factRow(label: "Assignee", trailing: {
@@ -317,6 +321,17 @@ public struct TaskDetailScreen: View {
         }
     }
 
+    private func updateStatus(_ status: NormalizedTaskStatus) async {
+        guard !isUpdating else { return }
+        isUpdating = true
+        defer { isUpdating = false }
+        do {
+            try await store.updateStatus(task, to: status)
+        } catch {
+            actionAlert = .init(title: "Status update failed", message: UserFacingError.message(for: error))
+        }
+    }
+
     private var aiDockPill: some View {
         VStack {
             Spacer()
@@ -340,7 +355,7 @@ public struct TaskDetailScreen: View {
                     .padding(.vertical, 10)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.cbPress(scale: 0.985, pressedOpacity: 0.9))
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
             .shadow(color: .black.opacity(0.55), radius: 24, y: 16)

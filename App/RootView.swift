@@ -9,6 +9,14 @@ import Profile
 import Realtime
 
 struct RootView: View {
+    private enum AppTab: Int, Hashable {
+        case chat = 0
+        case meetings = 1
+        case tasks = 2
+        case profile = 3
+        case record = 4
+    }
+
     @Bindable var auth: AuthService
     var meetingsStore: MeetingsStore
     var tasksStore: TasksStore
@@ -18,16 +26,20 @@ struct RootView: View {
     @Bindable var notificationCenter: CBNotificationCenter
     @Bindable var prefs: SettingsPrefs
     var makeRecordingSession: () -> RecordingSession
-    @State private var selection: Int = Self.initialSelection()
+    var onSignOut: @MainActor () async -> Void
+    @State private var selection: AppTab = Self.initialSelection()
+    @State private var recordingSession: RecordingSession?
 
-    private static func initialSelection() -> Int {
+    private static func initialSelection() -> AppTab {
         #if DEBUG
         if let raw = ProcessInfo.processInfo.environment["CB_DEV_INITIAL_TAB"],
-           let i = Int(raw), (0...3).contains(i) {
-            return i
+           let i = Int(raw),
+           let tab = AppTab(rawValue: i),
+           tab != .record {
+            return tab
         }
         #endif
-        return 0
+        return .chat
     }
 
     var body: some View {
@@ -56,50 +68,78 @@ struct RootView: View {
                     }
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: stateKey)
+        .animation(CBMotion.settle, value: stateKey)
     }
 
     private var mainTabs: some View {
         TabView(selection: $selection) {
-            Tab("Meetings", systemImage: "waveform", value: 0) {
+            // No badge on Collabute — inbox notifications belong on a (future)
+            // Inbox tab, not on the AI assistant tab. A badge here would
+            // only make sense if Collabute had an unread reply from the AI while
+            // the tab was in the background; that flow doesn't exist yet.
+            Tab("Collabute", systemImage: "sparkles", value: AppTab.chat) {
+                ChatHomeScreen(session: chatHomeSession)
+            }
+
+            Tab("Meetings", systemImage: "waveform", value: AppTab.meetings) {
                 MeetingsScreen(
                     store: meetingsStore,
                     makeRecordingSession: makeRecordingSession,
                     chatClient: chatClient,
                     notificationCenter: notificationCenter,
-                    onSettingsTap: { selection = 3 }
+                    onSettingsTap: { selection = .profile }
                 )
             }
             .badge(notificationCenter.unseenMeetingEvents)
 
-            // No badge on Chat — inbox notifications belong on a (future)
-            // Inbox tab, not on the AI assistant tab. A badge here would
-            // only make sense if Chat had an unread reply from the AI while
-            // the tab was in the background; that flow doesn't exist yet.
-            Tab("Chat", systemImage: "sparkles", value: 1) {
-                ChatHomeScreen(session: chatHomeSession)
+            Tab(value: AppTab.record) {
+                Color.clear  // never shown — tap bounces back to previous tab
+            } label: {
+                Label {
+                    Text("Record")
+                } icon: {
+                    Image(systemName: "record.circle.fill")
+                }
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(CBColors.record)
             }
 
-            Tab("Tasks", systemImage: "checkmark.circle", value: 2) {
+            Tab("Tasks", systemImage: "checkmark.circle", value: AppTab.tasks) {
                 TasksScreen(
                     store: tasksStore,
                     chatClient: chatClient,
-                    onSettingsTap: { selection = 3 }
+                    onSettingsTap: { selection = .profile }
                 )
             }
             .badge(notificationCenter.unseenTaskEvents)
 
-            Tab("Profile", systemImage: "person.circle", value: 3) {
-                ProfileScreen(auth: auth, teamAPI: teamAPI, prefs: prefs)
+            Tab("Profile", systemImage: "person.circle", value: AppTab.profile) {
+                ProfileScreen(auth: auth, teamAPI: teamAPI, prefs: prefs, onSignOut: onSignOut)
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-        .onChange(of: selection) { _, newTab in
+        .onChange(of: selection) { old, newTab in
+            if newTab == .record {
+                recordingSession = makeRecordingSession()
+                withAnimation(CBMotion.fast) { selection = old }
+                return
+            }
             switch newTab {
-            case 0: notificationCenter.clearMeetingBadge()
-            case 2: notificationCenter.clearTaskBadge()
+            case .meetings: notificationCenter.clearMeetingBadge()
+            case .tasks: notificationCenter.clearTaskBadge()
             default: break
             }
+        }
+        .fullScreenCover(item: $recordingSession) { session in
+            RecordingScreen(session: session)
+                .onDisappear {
+                    recordingSession = nil
+                    Task { await meetingsStore.refresh() }
+                }
+        }
+        .onAppear(perform: updateChatHomeSuggestions)
+        .onChange(of: currentOrganizationName) { _, _ in
+            updateChatHomeSuggestions()
         }
     }
 
@@ -111,6 +151,21 @@ struct RootView: View {
         case .signedIn:        return 2
         case .sessionExpired:  return 3
         }
+    }
+
+    private var currentOrganizationName: String? {
+        switch auth.state {
+        case .signedIn(let user), .sessionExpired(let user):
+            user.organizationName
+        case .signedOut, .signingIn:
+            nil
+        }
+    }
+
+    private func updateChatHomeSuggestions() {
+        chatHomeSession.updateSuggestions(
+            ChatSession.homeSuggestions(organizationName: currentOrganizationName)
+        )
     }
 }
 
@@ -129,7 +184,8 @@ struct RootView: View {
         teamAPI: TeamAPI(client: client),
         notificationCenter: CBNotificationCenter(),
         prefs: SettingsPrefs(),
-        makeRecordingSession: { RecordingSession(api: meetingsAPI, tokenProvider: { nil }) }
+        makeRecordingSession: { RecordingSession(api: meetingsAPI, tokenProvider: { nil }) },
+        onSignOut: {}
     )
     .preferredColorScheme(.dark)
 }

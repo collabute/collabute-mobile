@@ -2,19 +2,22 @@ import SwiftUI
 
 public enum CBMeetingStatus: String, Sendable {
     case completed  = "COMPLETED"
+    case transcriptReady = "TRANSCRIPT_READY"
     case processing = "PROCESSING"
     case failed     = "FAILED"
 
     public var label: String {
         switch self {
-        case .completed: return "Ready"
-        case .processing: return "Transcribing"
+        case .completed: return "Completed"
+        case .transcriptReady: return "Transcript ready"
+        case .processing: return "Processing"
         case .failed: return "Failed"
         }
     }
     public var color: Color {
         switch self {
         case .completed: return CBColors.success
+        case .transcriptReady: return CBColors.accent
         case .processing: return CBColors.warning
         case .failed: return CBColors.record
         }
@@ -55,6 +58,7 @@ public struct StatusDot: View {
         CBColors.bg.ignoresSafeArea()
         VStack(alignment: .leading, spacing: 12) {
             StatusDot(status: .completed)
+            StatusDot(status: .transcriptReady)
             StatusDot(status: .processing)
             StatusDot(status: .failed)
         }

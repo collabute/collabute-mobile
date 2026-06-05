@@ -9,9 +9,37 @@ public struct MeetingsAPI: Sendable {
     }
 
     public func list(page: Int = 1, limit: Int = 100, status: MeetingStatus? = nil) async throws -> [MeetingListItem] {
+        let response = try await listPage(page: page, limit: limit, status: status)
+        return response.meetings
+    }
+
+    public func listAll(limit: Int = 100, status: MeetingStatus? = nil) async throws -> [MeetingListItem] {
+        var page = 1
+        var totalPages = 1
+        var items: [MeetingListItem] = []
+
+        repeat {
+            let response = try await listPage(page: page, limit: limit, status: status)
+            items.append(contentsOf: response.meetings)
+            totalPages = max(response.totalPages, 1)
+            guard !response.meetings.isEmpty else { break }
+            page += 1
+        } while page <= totalPages
+
+        return items
+    }
+
+    private func listPage(page: Int, limit: Int, status: MeetingStatus?) async throws -> MeetingListResponse {
         var path = "/api/meetings?page=\(page)&limit=\(limit)"
         if let status { path += "&status=\(status.rawValue)" }
-        let response: MeetingListResponse = try await client.get(path)
+        return try await client.get(path)
+    }
+
+    public func search(query: String, limit: Int = 20) async throws -> [MeetingListItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let encodedQuery = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
+        let response: MeetingSearchResponse = try await client.get("/api/meetings/search?q=\(encodedQuery)&limit=\(limit)")
         return response.meetings
     }
 

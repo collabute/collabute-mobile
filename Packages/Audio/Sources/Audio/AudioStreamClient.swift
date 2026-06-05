@@ -105,16 +105,15 @@ public final class AudioStreamClient {
 
     /// Signal the end of the audio stream and leave the meeting room.
     public func finishAndDisconnect() async {
-        // Flush whatever is left.
-        flushPending()
+        flushTask?.cancel()
+        flushTask = nil
+        flushAllPending()
 
         if let socket, socket.status == .connected {
             socket.emit(WSEvents.Client.audioEnd, ["meetingId": meetingId])
             socket.emit(WSEvents.Client.meetingLeave, ["meetingId": meetingId])
             socket.disconnect()
         }
-        flushTask?.cancel()
-        flushTask = nil
         chunkQueue.removeAll(keepingCapacity: false)
         transcriptContinuation?.finish()
         manager?.disconnect()
@@ -246,5 +245,16 @@ public final class AudioStreamClient {
             socket.emit(WSEvents.Client.audioChunk, chunk.asDictionary())
         }
         audioWsLog.debug("flushed \(toSend.count) chunks seq=\(toSend.last?.sequenceNumber ?? -1)")
+    }
+
+    private func flushAllPending() {
+        guard let socket, socket.status == .connected else { return }
+        let toSend = chunkQueue
+        guard !toSend.isEmpty else { return }
+        chunkQueue.removeAll(keepingCapacity: true)
+        for chunk in toSend {
+            socket.emit(WSEvents.Client.audioChunk, chunk.asDictionary())
+        }
+        audioWsLog.debug("drained \(toSend.count) chunks before disconnect seq=\(toSend.last?.sequenceNumber ?? -1)")
     }
 }

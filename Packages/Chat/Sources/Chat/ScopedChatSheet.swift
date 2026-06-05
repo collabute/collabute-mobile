@@ -88,7 +88,7 @@ public struct ScopedChatSheet: View {
                     .frame(width: 30, height: 30)
                     .background(Color.white.opacity(0.08), in: Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 10)
@@ -106,8 +106,11 @@ public struct ScopedChatSheet: View {
                 .padding(.top, 8)
                 .padding(.bottom, 6)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .onChange(of: session.messages.count) { _, _ in
-                withAnimation(.easeOut(duration: 0.2)) {
+                withAnimation(CBMotion.fast) {
                     proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
                 }
             }
@@ -131,7 +134,7 @@ public struct ScopedChatSheet: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.cbPress(scale: 0.965, pressedOpacity: 0.86))
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
                 }
             }
@@ -208,14 +211,31 @@ private extension ChatClient.Endpoint {
 
 public extension ChatSession {
     /// Pre-seeded meeting-scoped session.
+    ///
+    /// `brief` is the AI-generated summary; `transcriptExcerpt` is the tail of
+    /// the transcript (most recent ~6k chars — closing remarks usually carry
+    /// decisions and action items). Both are sent as a leading context block
+    /// on the FIRST turn only; the backend conversation history carries it
+    /// forward on subsequent turns.
     static func meetingSession(
         client: ChatClient,
         meetingId: String,
-        meetingTitle: String
+        meetingTitle: String,
+        brief: String? = nil,
+        transcriptExcerpt: String? = nil,
+        transcriptTotalLength: Int? = nil
     ) -> ChatSession {
-        ChatSession(
+        let context = buildMeetingContext(
+            meetingId: meetingId,
+            title: meetingTitle,
+            brief: brief,
+            transcriptExcerpt: transcriptExcerpt,
+            transcriptTotalLength: transcriptTotalLength
+        )
+        return ChatSession(
             client: client,
             endpoint: .meeting(id: meetingId),
+            firstTurnContext: context,
             seed: [
                 .init(role: .assistant,
                       text: "Ask anything about **\(meetingTitle)** — decisions, quotes, next steps.",
@@ -231,16 +251,34 @@ public extension ChatSession {
     }
 
     /// Pre-seeded task-scoped session.
+    ///
+    /// `description` and `insight` are sent as a leading context block on the
+    /// first turn so the AI is anchored to THIS task, not a similarly-named
+    /// one. The task backend additionally loads task context (title, status,
+    /// comments, etc.) server-side, so this is belt-and-braces.
     static func taskSession(
         client: ChatClient,
         taskId: String,
         taskTitle: String,
-        providerType: String
+        providerType: String,
+        externalKey: String? = nil,
+        description: String? = nil,
+        insight: String? = nil,
+        sourceMeetingTitle: String? = nil
     ) -> ChatSession {
-        ChatSession(
+        let context = buildTaskContext(
+            taskId: taskId,
+            title: taskTitle,
+            externalKey: externalKey,
+            description: description,
+            insight: insight,
+            sourceMeetingTitle: sourceMeetingTitle
+        )
+        return ChatSession(
             client: client,
             endpoint: .task(id: taskId),
             providerType: providerType,
+            firstTurnContext: context,
             seed: [
                 .init(role: .assistant,
                       text: "Ask anything about **\(taskTitle)** — status, owner, blockers.",
@@ -254,4 +292,114 @@ public extension ChatSession {
             emptyStateHeadline: "Ask about this task"
         )
     }
+}
+
+// MARK: - Context builders
+
+/// Last ~6k chars of the transcript — closing remarks usually contain
+/// decisions and action items, and the backend `getMeetingTranscript` tool
+/// is advertised below for the LLM to fetch the rest on demand.
+private let meetingTranscriptExcerptCap = 6000
+
+private func buildMeetingContext(
+    meetingId: String,
+    title: String,
+    brief: String?,
+    transcriptExcerpt: String?,
+    transcriptTotalLength: Int?
+) -> String? {
+    let trimmedBrief = brief?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedExcerpt = transcriptExcerpt?.trimmingCharacters(in: .whitespacesAndNewlines)
+    if (trimmedBrief?.isEmpty ?? true) && (trimmedExcerpt?.isEmpty ?? true) {
+        return nil
+    }
+
+    var lines: [String] = [
+        "[SYSTEM CONTEXT — follow strictly]",
+        "You are answering questions about THIS specific meeting. Treat it as the SOLE meeting in scope. Do not reference other meetings unless the user explicitly asks.",
+        "",
+        "Meeting: \"\(title)\" (id: \(meetingId))",
+    ]
+
+    if let b = trimmedBrief, !b.isEmpty {
+        lines.append("")
+        lines.append("Overview:")
+        lines.append(b)
+    }
+
+    if let excerpt = trimmedExcerpt, !excerpt.isEmpty {
+        let truncatedNote: String = {
+            if let total = transcriptTotalLength, total > excerpt.count {
+                return " (most recent \(excerpt.count) of \(total) chars; older portion omitted)"
+            }
+            return ""
+        }()
+        lines.append("")
+        lines.append("Transcript excerpt\(truncatedNote):")
+        lines.append(excerpt)
+        lines.append("")
+        lines.append("If you need verbatim quotes or detail outside this excerpt, call the `getMeetingTranscript` tool with this meetingId — the full transcript is available server-side.")
+    } else {
+        lines.append("")
+        lines.append("Transcript: not loaded into this turn. Call the `getMeetingTranscript` tool with this meetingId if you need it.")
+    }
+
+    lines.append("[END SYSTEM CONTEXT]")
+    return lines.joined(separator: "\n")
+}
+
+private func buildTaskContext(
+    taskId: String,
+    title: String,
+    externalKey: String?,
+    description: String?,
+    insight: String?,
+    sourceMeetingTitle: String?
+) -> String? {
+    let trimmedDesc = description?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedInsight = insight?.trimmingCharacters(in: .whitespacesAndNewlines)
+    if (trimmedDesc?.isEmpty ?? true) && (trimmedInsight?.isEmpty ?? true) {
+        return nil
+    }
+
+    var header = "Task: \"\(title)\""
+    if let key = externalKey, !key.isEmpty { header += " [\(key)]" }
+    header += " (id: \(taskId))"
+
+    var lines: [String] = [
+        "[SYSTEM CONTEXT — follow strictly]",
+        "You are answering questions about THIS specific task. Treat it as the SOLE task in scope. Do not reference other tasks unless the user explicitly asks.",
+        "",
+        header,
+    ]
+
+    if let src = sourceMeetingTitle, !src.isEmpty {
+        lines.append("Source meeting: \(src)")
+    }
+
+    if let d = trimmedDesc, !d.isEmpty {
+        lines.append("")
+        lines.append("Description:")
+        lines.append(d)
+    }
+
+    if let ins = trimmedInsight, !ins.isEmpty {
+        lines.append("")
+        lines.append("Existing AI insight:")
+        lines.append(ins)
+    }
+
+    lines.append("[END SYSTEM CONTEXT]")
+    return lines.joined(separator: "\n")
+}
+
+/// Tail-trim the transcript to a sane size for first-turn context.
+/// Closing remarks are usually where decisions and action items live.
+public func meetingTranscriptExcerpt(from fullText: String?) -> String? {
+    guard let text = fullText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+        return nil
+    }
+    if text.count <= meetingTranscriptExcerptCap { return text }
+    let tail = text.suffix(meetingTranscriptExcerptCap)
+    return String(tail)
 }

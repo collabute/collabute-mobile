@@ -23,7 +23,7 @@ public final class ChatSession {
     public enum Status: Equatable, Sendable { case idle, streaming, failed(String) }
 
     public let endpoint: ChatClient.Endpoint
-    public let suggestions: [Suggestion]
+    public private(set) var suggestions: [Suggestion]
     public let emptyStateHeadline: String?
 
     public private(set) var messages: [ChatMessage] = []
@@ -32,12 +32,30 @@ public final class ChatSession {
 
     private let client: ChatClient
     private let providerType: String?
+    /// Context sent as a leading text part on the FIRST request only, before
+    /// the user's question. The backend joins parts with newlines and feeds
+    /// the result to the LLM, so this acts as scoped grounding for the
+    /// conversation. Backend conversation history (Redis, 24h) carries it
+    /// forward on subsequent turns — no need to resend.
+    private let firstTurnContext: String?
     private var currentStreamTask: Task<Void, Never>?
+
+    /// Chunk-coalescing buffer. The backend can deliver 200+ token chunks
+    /// inside a single TCP burst. Mutating `messages[idx].text` per chunk
+    /// triggers a SwiftUI re-render per chunk and `onChange(scrollTo)`
+    /// thrashes ("update multiple times per frame" warning), so the UI
+    /// finishes painting long after bytes have arrived. We accumulate
+    /// chunks here and flush them once per display frame instead.
+    private var pendingChunkText: String = ""
+    private var pendingChunkAssistantId: UUID?
+    private var chunkFlushTask: Task<Void, Never>?
+    private var progressPlaceholderAssistantIds: Set<UUID> = []
 
     public init(
         client: ChatClient,
         endpoint: ChatClient.Endpoint,
         providerType: String? = nil,
+        firstTurnContext: String? = nil,
         seed: [ChatMessage] = [],
         suggestions: [Suggestion] = [],
         emptyStateHeadline: String? = nil
@@ -45,6 +63,7 @@ public final class ChatSession {
         self.client = client
         self.endpoint = endpoint
         self.providerType = providerType
+        self.firstTurnContext = firstTurnContext
         self.messages = seed
         self.suggestions = suggestions
         self.emptyStateHeadline = emptyStateHeadline
@@ -71,9 +90,11 @@ public final class ChatSession {
     public func cancel() {
         currentStreamTask?.cancel()
         currentStreamTask = nil
+        flushPendingChunks()
         if case .streaming = status {
             if let last = messages.last, last.role == .assistant, last.isStreaming {
-                if last.text.isEmpty {
+                if last.text.isEmpty || progressPlaceholderAssistantIds.contains(last.id) {
+                    progressPlaceholderAssistantIds.remove(last.id)
                     messages.removeLast()
                 } else {
                     messages[messages.count - 1].isStreaming = false
@@ -87,26 +108,50 @@ public final class ChatSession {
         guard case .failed = status else { return }
         guard let lastUser = messages.last(where: { $0.role == .user })?.text else { return }
         // Strip any trailing failed assistant placeholder.
-        if let last = messages.last, last.role == .assistant, last.text.isEmpty {
+        if let last = messages.last,
+           last.role == .assistant,
+           last.text.isEmpty || progressPlaceholderAssistantIds.contains(last.id) {
+            progressPlaceholderAssistantIds.remove(last.id)
             messages.removeLast()
         }
         send(lastUser)
     }
 
     public func clear() {
+        currentStreamTask?.cancel()
+        currentStreamTask = nil
+        chunkFlushTask?.cancel()
+        chunkFlushTask = nil
+        pendingChunkText.removeAll(keepingCapacity: true)
+        pendingChunkAssistantId = nil
+        progressPlaceholderAssistantIds.removeAll(keepingCapacity: true)
         messages.removeAll()
         status = .idle
         conversationId = nil
     }
 
+    public func updateSuggestions(_ suggestions: [Suggestion]) {
+        self.suggestions = suggestions
+    }
+
     // MARK: - Private
 
     private func startStream(assistantMessageId: UUID, userText: String) {
+        // First turn: prepend grounding context so the LLM is scoped to the
+        // current meeting/task before it ever sees the user question. Skip on
+        // subsequent turns — backend conversation history already carries it.
+        let parts: [ChatMessagePart] = {
+            if conversationId == nil, let ctx = firstTurnContext, !ctx.isEmpty {
+                return [.text(ctx), .text(userText)]
+            }
+            return [.text(userText)]
+        }()
+
         let request = ChatRequest(
             message: userText,
             conversationId: conversationId,
             providerType: providerType,
-            parts: [.text(userText)]
+            parts: parts
         )
 
         currentStreamTask = Task { [weak self] in
@@ -129,13 +174,28 @@ public final class ChatSession {
     private func apply(event: ChatStreamEvent, to id: UUID) async {
         switch event {
         case .chunk(let text):
-            guard let idx = messages.firstIndex(where: { $0.id == id }) else { return }
-            messages[idx].text += text
+            clearProgressPlaceholder(for: id)
+            // Buffer instead of mutating per-chunk. See `pendingChunkText`
+            // doc comment above for the why.
+            if pendingChunkAssistantId != id {
+                flushPendingChunks()
+                pendingChunkAssistantId = id
+            }
+            pendingChunkText.append(text)
+            scheduleChunkFlush()
+        case .conversationId(let cid):
+            // Backend pins this id at stream start. Capture it so subsequent
+            // turns echo it back and the server-side history thread is reused.
+            if conversationId == nil { conversationId = cid }
         case .done:
+            flushPendingChunks()
+            clearProgressPlaceholder(for: id)
             guard let idx = messages.firstIndex(where: { $0.id == id }) else { return }
             messages[idx].isStreaming = false
             status = .idle
         case .error(let message):
+            flushPendingChunks()
+            clearProgressPlaceholder(for: id)
             status = .failed(message)
             if let idx = messages.firstIndex(where: { $0.id == id }) {
                 messages[idx].isStreaming = false
@@ -143,15 +203,93 @@ public final class ChatSession {
                     messages.remove(at: idx)
                 }
             }
-        // Silent for now — ready to surface in a future polish pass.
-        case .toolCall, .toolResult, .step, .retrievalSummary:
+            progressPlaceholderAssistantIds.remove(id)
+        case .step(let label, let status):
+            if status == "started" {
+                setProgressPlaceholder(label, for: id)
+            }
+        case .toolCall(_, let name):
+            setProgressPlaceholder(progressLabel(forTool: name), for: id)
+        case .toolResult:
             break
+        case .retrievalSummary(let summary):
+            if !summary.isEmpty {
+                setProgressPlaceholder(summary, for: id)
+            }
         }
+    }
+
+    private func setProgressPlaceholder(_ text: String, for id: UUID) {
+        guard pendingChunkText.isEmpty else { return }
+        guard let idx = messages.firstIndex(where: { $0.id == id }) else { return }
+        guard messages[idx].text.isEmpty || progressPlaceholderAssistantIds.contains(id) else { return }
+        messages[idx].text = text
+        progressPlaceholderAssistantIds.insert(id)
+    }
+
+    private func clearProgressPlaceholder(for id: UUID) {
+        guard progressPlaceholderAssistantIds.contains(id) else { return }
+        guard let idx = messages.firstIndex(where: { $0.id == id }) else {
+            progressPlaceholderAssistantIds.remove(id)
+            return
+        }
+        messages[idx].text = ""
+        progressPlaceholderAssistantIds.remove(id)
+    }
+
+    private func progressLabel(forTool name: String) -> String {
+        switch name {
+        case "fetchWorkspaceContext": return "Loading workspace context"
+        case "getUpcomingCalendarEvents", "getCalendarEventsForDate": return "Checking your calendar"
+        case "getRecentMeetings", "searchMeetings": return "Searching meetings"
+        case "getMeetingSummary": return "Loading meeting summary"
+        case "getMeetingTranscript": return "Reading transcript"
+        case "getMyTasks", "getOverdueTasks", "getRecentTaskActivity": return "Checking tasks"
+        case "listVercelProjects", "listVercelDeployments", "getVercelDeployment": return "Checking Vercel"
+        case "getSlackMessages", "searchSlackMessages": return "Searching Slack"
+        default:
+            let spaced = name.replacingOccurrences(
+                of: "([a-z0-9])([A-Z])",
+                with: "$1 $2",
+                options: .regularExpression
+            )
+            return "Using \(spaced)"
+        }
+    }
+
+    // MARK: - Chunk batching
+
+    /// One frame at 60 Hz. Coalescing chunks at this cadence yields a smooth
+    /// "tokens streaming in" feel without overwhelming SwiftUI's diff/scroll.
+    private static let chunkFlushIntervalNs: UInt64 = 16_000_000
+
+    private func scheduleChunkFlush() {
+        if chunkFlushTask != nil { return }
+        chunkFlushTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: ChatSession.chunkFlushIntervalNs)
+            guard let self else { return }
+            self.chunkFlushTask = nil
+            self.flushPendingChunks()
+        }
+    }
+
+    private func flushPendingChunks() {
+        chunkFlushTask?.cancel()
+        chunkFlushTask = nil
+        guard !pendingChunkText.isEmpty else { return }
+        guard let id = pendingChunkAssistantId,
+              let idx = messages.firstIndex(where: { $0.id == id }) else {
+            pendingChunkText.removeAll(keepingCapacity: true)
+            pendingChunkAssistantId = nil
+            return
+        }
+        messages[idx].text += pendingChunkText
+        pendingChunkText.removeAll(keepingCapacity: true)
     }
 
     private func finalize(messageId: UUID, error: Error?) async {
         if let error {
-            let message = (error as? APIError)?.userMessage ?? String(describing: error)
+            let message = UserFacingError.message(for: error)
             status = .failed(message)
             if let idx = messages.firstIndex(where: { $0.id == messageId }), messages[idx].text.isEmpty {
                 messages.remove(at: idx)
@@ -164,4 +302,3 @@ public final class ChatSession {
         }
     }
 }
-

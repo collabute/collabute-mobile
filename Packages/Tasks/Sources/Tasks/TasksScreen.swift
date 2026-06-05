@@ -68,6 +68,12 @@ public struct TasksScreen: View {
 
                 filterRail
 
+                if case .loaded(isRefreshing: true) = store.state {
+                    refreshStatusLine
+                } else if let message = store.lastRefreshError {
+                    refreshErrorLine(message)
+                }
+
                 group("Active",               items: filteredActive)
                 group("Recently completed",   items: filteredDone)
 
@@ -86,6 +92,30 @@ public struct TasksScreen: View {
         } message: {
             Text("Task creation options")
         }
+    }
+
+    private var refreshStatusLine: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(CBColors.muted)
+            Text("Refreshing tasks")
+                .font(.system(size: 12))
+                .foregroundStyle(CBColors.muted)
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private func refreshErrorLine(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 12, weight: .semibold))
+            Text(message)
+                .font(.system(size: 12))
+                .lineLimit(2)
+        }
+        .foregroundStyle(CBColors.warning)
+        .padding(.horizontal, 18)
     }
 
     private var filteredActive: [ExternalTask] {
@@ -180,7 +210,7 @@ public struct TasksScreen: View {
                                     )
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.cbPress(scale: 0.96, pressedOpacity: 0.86))
                 }
             }
             .padding(.horizontal, 16)
@@ -207,7 +237,7 @@ public struct TasksScreen: View {
                         Button { path.append(t) } label: {
                             TaskRowView(task: t)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.cbPress(scale: 0.985, pressedOpacity: 0.9))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -252,13 +282,23 @@ public struct TasksScreen: View {
                 .foregroundStyle(CBColors.fgSoft)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
-            Button("Try again") { Task { await store.refresh() } }
+            Button(isMissingTaskIntegrationMessage(message) ? "Open integrations" : "Try again") {
+                if isMissingTaskIntegrationMessage(message) {
+                    onSettingsTap()
+                } else {
+                    Task { await store.refresh() }
+                }
+            }
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 20).padding(.vertical, 10)
                 .background(CBColors.accent, in: RoundedRectangle(cornerRadius: 14))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func isMissingTaskIntegrationMessage(_ message: String) -> Bool {
+        message == TasksStore.missingTaskIntegrationMessage
     }
 }
 

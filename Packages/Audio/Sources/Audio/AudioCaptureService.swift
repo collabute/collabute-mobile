@@ -117,11 +117,15 @@ public actor AudioCaptureService {
             captureLog.error("configureAudioSession failed: \(error.localizedDescription, privacy: .public)")
             throw error
         }
-        installObservers()
         do {
             try rebuildTapAndStart()
+            installObservers()
             captureLog.info("engine started running=\(self.engine.isRunning) inputFormat=\(self.engine.inputNode.outputFormat(forBus: 0).debugDescription, privacy: .public)")
         } catch {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+            removeObservers()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             captureLog.error("rebuildTapAndStart failed: \(error.localizedDescription, privacy: .public)")
             throw error
         }
@@ -142,7 +146,7 @@ public actor AudioCaptureService {
     }
 
     public func stop() {
-        guard state != .idle else { return }
+        guard state != .idle || interruptionObserver != nil || routeObserver != nil || configObserver != nil else { return }
         captureLog.info("stop")
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)

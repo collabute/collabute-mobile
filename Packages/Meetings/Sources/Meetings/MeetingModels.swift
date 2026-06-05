@@ -4,6 +4,7 @@ public enum MeetingStatus: String, Codable, Sendable {
     case scheduled   = "SCHEDULED"
     case inProgress  = "IN_PROGRESS"
     case processing  = "PROCESSING"
+    case transcriptReady = "TRANSCRIPT_READY"
     case completed   = "COMPLETED"
     case failed      = "FAILED"
 }
@@ -54,21 +55,32 @@ public struct MeetingListItem: Codable, Sendable, Identifiable, Hashable {
     public let mode: MeetingMode?
     public let participantsPreview: [MeetingParticipantPreview]?
     public let viewerAccess: MeetingViewerAccess?
+    public let search: MeetingSearchMetadata?
 
     public init(
         id: String, title: String?, source: MeetingSource, status: MeetingStatus,
         scheduledStart: Date?, actualStart: Date?, actualEnd: Date?, createdAt: Date,
         participantCount: Int, taskCount: Int, hasTranscription: Bool,
         mode: MeetingMode?, participantsPreview: [MeetingParticipantPreview]?,
-        viewerAccess: MeetingViewerAccess?
+        viewerAccess: MeetingViewerAccess?,
+        search: MeetingSearchMetadata? = nil
     ) {
         self.id = id; self.title = title; self.source = source; self.status = status
         self.scheduledStart = scheduledStart; self.actualStart = actualStart; self.actualEnd = actualEnd
         self.createdAt = createdAt; self.participantCount = participantCount
         self.taskCount = taskCount; self.hasTranscription = hasTranscription
         self.mode = mode; self.participantsPreview = participantsPreview
-        self.viewerAccess = viewerAccess
+        self.viewerAccess = viewerAccess; self.search = search
     }
+}
+
+public struct MeetingSearchMetadata: Codable, Sendable, Hashable {
+    public let snippet: String
+    public let matchType: String
+    public let score: Double
+    public let startTime: Double?
+    public let endTime: Double?
+    public let speakerLabel: String?
 }
 
 public struct MeetingParticipant: Codable, Sendable, Identifiable, Hashable {
@@ -126,6 +138,12 @@ struct MeetingListResponse: Codable, Sendable {
     let totalPages: Int
 }
 
+struct MeetingSearchResponse: Codable, Sendable {
+    let query: String
+    let meetings: [MeetingListItem]
+    let total: Int
+}
+
 // MARK: - Display helpers
 
 public extension MeetingListItem {
@@ -133,8 +151,9 @@ public extension MeetingListItem {
 
     var displayStatus: String {
         switch status {
-        case .completed:  return "Ready"
-        case .processing: return "Transcribing"
+        case .completed:  return "Completed"
+        case .transcriptReady: return "Transcript ready"
+        case .processing: return "Processing"
         case .inProgress: return "Live"
         case .scheduled:  return "Scheduled"
         case .failed:     return "Failed"
@@ -147,7 +166,7 @@ public extension MeetingListItem {
     /// instant they tap stop — before the backend has acknowledged endMeeting
     /// or generated the title/summary. The detail screen renders skeletons
     /// against this and swaps to real content when status flips to
-    /// `.completed` (via the `meeting:status-changed` WS push).
+    /// `.transcriptReady` (via the `meeting:status-changed` WS push).
     static func processingPlaceholder(id: String, startedAt: Date) -> MeetingListItem {
         MeetingListItem(
             id: id,
@@ -164,6 +183,31 @@ public extension MeetingListItem {
             mode: .standard,
             participantsPreview: nil,
             viewerAccess: nil
+        )
+    }
+
+    func replacing(
+        title: String? = nil,
+        status: MeetingStatus? = nil,
+        hasTranscription: Bool? = nil,
+        taskCount: Int? = nil
+    ) -> MeetingListItem {
+        MeetingListItem(
+            id: id,
+            title: title ?? self.title,
+            source: source,
+            status: status ?? self.status,
+            scheduledStart: scheduledStart,
+            actualStart: actualStart,
+            actualEnd: actualEnd,
+            createdAt: createdAt,
+            participantCount: participantCount,
+            taskCount: taskCount ?? self.taskCount,
+            hasTranscription: hasTranscription ?? self.hasTranscription,
+            mode: mode,
+            participantsPreview: participantsPreview,
+            viewerAccess: viewerAccess,
+            search: search
         )
     }
 }
