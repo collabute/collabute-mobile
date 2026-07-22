@@ -7,6 +7,8 @@ import Meetings
 import Tasks
 import Profile
 import Realtime
+import Inbox
+import Audio
 
 @main
 struct CollabuteApp: App {
@@ -15,6 +17,7 @@ struct CollabuteApp: App {
     @State private var auth: AuthService
     @State private var meetingsStore: MeetingsStore
     @State private var tasksStore: TasksStore
+    @State private var inboxStore: InboxStore
     @State private var chatHomeSession: ChatSession
     @State private var notificationCenter: CBNotificationCenter
     @State private var realtime: RealtimeEventsClient
@@ -23,8 +26,11 @@ struct CollabuteApp: App {
     @State private var prefs: SettingsPrefs
     @State private var pendingDeepLink: TapTarget?
     @State private var activeCacheOwner: String?
+    @State private var recoveredAudioOwner: String?
     @State private var signOutTask: Task<Void, Never>?
     private let chatClient: ChatClient
+    private let meetingsAPI: MeetingsAPI
+    private let audioUploadStore: DurableAudioUploadStore
     private let makeRecordingSession: () -> RecordingSession
 
     @Environment(\.scenePhase) private var scenePhase
@@ -47,20 +53,37 @@ struct CollabuteApp: App {
         // Capture a weak ref to avoid a retain cycle: the APIClient lives for the
         // app's lifetime, and its tokenProvider closure would otherwise strongly
         // hold onto AuthService forever.
-        let apiClient = APIClient { [weak auth] in
-            await MainActor.run { auth?.currentAccessToken() }
-        }
+        let apiClient = APIClient(
+            unauthorizedTokenProvider: { [weak auth] rejectedToken in
+                await auth?.refreshAccessToken(afterUnauthorizedToken: rejectedToken)
+            },
+            tokenProvider: { [weak auth] in
+                await auth?.validAccessToken()
+            }
+        )
         let meetingsAPI = MeetingsAPI(client: apiClient)
+        let audioUploadStore = DurableAudioUploadStore(client: apiClient)
         let tasksAPI = TasksAPI(client: apiClient)
-        let chatClient = ChatClient { [weak auth] in
-            await MainActor.run { auth?.currentAccessToken() }
-        }
+        let chatClient = ChatClient(
+            unauthorizedTokenProvider: { [weak auth] rejectedToken in
+                await auth?.refreshAccessToken(afterUnauthorizedToken: rejectedToken)
+            },
+            tokenProvider: { [weak auth] in
+                await auth?.validAccessToken()
+            }
+        )
         let meetingsStore = MeetingsStore(api: meetingsAPI)
         let tasksStore = TasksStore(api: tasksAPI)
+        let inboxStore = InboxStore(repository: InboxAPI(client: apiClient))
         let notificationCenter = CBNotificationCenter()
-        let realtime = RealtimeEventsClient(tokenProvider: { [weak auth] in
-            await MainActor.run { auth?.currentAccessToken() }
-        })
+        let realtime = RealtimeEventsClient(
+            unauthorizedTokenProvider: { [weak auth] rejectedToken in
+                await auth?.refreshAccessToken(afterUnauthorizedToken: rejectedToken)
+            },
+            tokenProvider: { [weak auth] in
+                await auth?.validAccessToken()
+            }
+        )
         // PushService queries the prefs provider on every push, so toggling
         // a notification switch in Settings affects the next delivery without
         // any restart. `[prefs]` captures the class instance by reference.
@@ -71,7 +94,10 @@ struct CollabuteApp: App {
                 NotificationPrefs(
                     upcoming: prefs.notifUpcoming,
                     autojoin: prefs.notifAutojoin,
-                    summary: prefs.notifSummary,
+                    // The canonical MEETING_SUMMARY delivery mode now lives
+                    // on the server. Device push filtering must not override
+                    // an approved server delivery with a stale local toggle.
+                    summary: true,
                     mention: prefs.notifMention,
                     assigned: prefs.notifAssigned,
                     due: prefs.notifDue,
@@ -86,6 +112,7 @@ struct CollabuteApp: App {
         _auth = State(initialValue: auth)
         _meetingsStore = State(initialValue: meetingsStore)
         _tasksStore = State(initialValue: tasksStore)
+        _inboxStore = State(initialValue: inboxStore)
         _chatHomeSession = State(initialValue: ChatSession(
             client: chatClient,
             endpoint: .general,
@@ -98,22 +125,41 @@ struct CollabuteApp: App {
         _teamAPI = State(initialValue: teamAPI)
         _prefs = State(initialValue: prefs)
         self.chatClient = chatClient
+        self.meetingsAPI = meetingsAPI
+        self.audioUploadStore = audioUploadStore
         // RecordingSession snapshots prefs at start-time; the closure here
         // reads the latest values at each new recording.
         self.makeRecordingSession = { [weak auth, prefs] in
             RecordingSession(
                 api: meetingsAPI,
                 tokenProvider: { [weak auth] in
-                    await MainActor.run { auth?.currentAccessToken() }
+                    await auth?.validAccessToken()
                 },
+                unauthorizedTokenProvider: { [weak auth] rejectedToken in
+                    await auth?.refreshAccessToken(afterUnauthorizedToken: rejectedToken)
+                },
+                audioUploadStore: audioUploadStore,
+                storageOwnerID: {
+                    guard let auth else { return nil }
+                    switch auth.state {
+                    case .signedIn(let user), .sessionExpired(let user):
+                        return Self.audioStorageOwner(for: user)
+                    case .signedOut, .signingIn:
+                        return nil
+                    }
+                }(),
                 optionsProvider: { [prefs] in
                     RecordingOptions(
-                        autoTranscribe: prefs.autoTranscribe,
-                        diarize: prefs.diarize,
+                        // Mandatory until the backend exposes selectable
+                        // processing and offline capture has a durable upload
+                        // path. Legacy false values must not create an empty
+                        // meeting.
+                        autoTranscribe: true,
+                        diarize: true,
                         hiFi: prefs.hiFi,
-                        autoSummary: prefs.autoSummary,
-                        extractActions: prefs.extractActions,
-                        pushTasks: prefs.pushTasks
+                        autoSummary: true,
+                        extractActions: true,
+                        pushTasks: true
                     )
                 }
             )
@@ -134,6 +180,9 @@ struct CollabuteApp: App {
         notificationCenter.onTaskExtracted = { [weak tasksStore] _ in
             Task { await tasksStore?.refresh() }
         }
+        notificationCenter.onInboxChanged = { [weak inboxStore] in
+            Task { await inboxStore?.refresh() }
+        }
 
         // Bridge delegate → service so APNs callbacks flow through.
         CollabuteAppDelegate.pushService = pushService
@@ -145,21 +194,19 @@ struct CollabuteApp: App {
                 auth: auth,
                 meetingsStore: meetingsStore,
                 tasksStore: tasksStore,
+                inboxStore: inboxStore,
                 chatHomeSession: chatHomeSession,
                 chatClient: chatClient,
                 teamAPI: teamAPI,
                 notificationCenter: notificationCenter,
                 prefs: prefs,
+                pendingDeepLink: $pendingDeepLink,
                 makeRecordingSession: makeRecordingSession,
                 onSignOut: performSignOut
             )
                 .preferredColorScheme(prefs.preferredColorScheme)
                 .tint(prefs.accentColor)
-                // NOTE: `colorSchemeContrast` is read-only in SwiftUI — it
-                // reflects the iOS Accessibility setting. The `prefs.increaseContrast`
-                // toggle persists the user's preference, but applying
-                // contrast-sensitive rendering is a follow-up in DesignSystem
-                // (heavier borders, higher-opacity muted text).
+                .environment(\.cbIncreaseContrast, prefs.increaseContrast)
                 .dynamicTypeSize(prefs.dynamicType ? .xSmall ... .accessibility3 : .large ... .large)
                 .onOpenURL { url in
                     #if DEBUG
@@ -171,36 +218,33 @@ struct CollabuteApp: App {
                         return
                     }
                     #endif
-                    guard AuthService.isAuthCallbackURL(url) else { return }
-                    guard auth.isAwaitingCallback else { return }
-                    Task { @MainActor in
-                        let wasAwaitingCallback = auth.isAwaitingCallback
-                        do {
-                            try await auth.handleCallback(url: url)
-                        } catch {
-                            // Surface so the login screen can render the error —
-                            // but only while an interactive sign-in is active.
-                            if wasAwaitingCallback {
-                                auth.markCallbackError(error)
+                    if AuthService.isAuthCallbackURL(url) {
+                        guard auth.isAwaitingCallback else { return }
+                        Task { @MainActor in
+                            let wasAwaitingCallback = auth.isAwaitingCallback
+                            do {
+                                try await auth.handleCallback(url: url)
+                            } catch {
+                                // Surface so the login screen can render the error —
+                                // but only while an interactive sign-in is active.
+                                if wasAwaitingCallback {
+                                    auth.markCallbackError(error)
+                                }
                             }
                         }
+                        return
                     }
+                    guard ["collabute-mobile", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+                    pendingDeepLink = .url(url)
                 }
                 .onChange(of: auth.state) { _, newState in handleAuthChange(newState) }
                 .onChange(of: scenePhase) { _, newPhase in handleScenePhase(newPhase) }
                 .task {
                     await auth.restore()
                     handleAuthChange(auth.state)
-                    notificationCenter.onNavigate = { [weak meetingsStore, weak tasksStore] target in
+                    notificationCenter.onNavigate = { target in
                         DispatchQueue.main.async {
-                            switch target {
-                            case .meeting(let id):
-                                meetingsStore?.openMeetingFromDeepLink(id: id)
-                            case .task(let id):
-                                tasksStore?.pendingDeepLinkTaskId = id
-                            case .inbox, .url:
-                                break
-                            }
+                            pendingDeepLink = target
                         }
                     }
                     let stream = realtime.events()
@@ -218,24 +262,30 @@ struct CollabuteApp: App {
         case .signedIn(let user):
             updateCacheOwner(user)
             Task {
+                await recoverPendingAudio(for: Self.audioStorageOwner(for: user))
+                await inboxStore.load()
                 await realtime.connect()
                 await pushService.requestAndRegister()
             }
         case .signedOut:
             activeCacheOwner = nil
+            recoveredAudioOwner = nil
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
+            meetingsStore.setCacheOwner(nil)
+            tasksStore.setCacheOwner(nil)
+            chatHomeSession.resetForAccountTransition()
+            inboxStore.reset()
             Task {
                 realtime.disconnect()
                 notificationCenter.clearAll()
             }
         case .sessionExpired:
-            activeCacheOwner = nil
-            SettingsDataCache.clearAll()
-            clearFeatureSnapshots()
+            // Keep the current account's visible data while the blocking
+            // re-auth sheet is shown. RootView prevents new interactions and
+            // API requests cannot obtain a valid bearer until re-auth succeeds.
             Task {
                 realtime.disconnect()
-                notificationCenter.clearAll()
             }
         case .signingIn:
             break
@@ -245,7 +295,13 @@ struct CollabuteApp: App {
     private func handleScenePhase(_ phase: ScenePhase) {
         guard case .signedIn = auth.state else { return }
         if phase == .active {
-            Task { await realtime.connect() }
+            Task {
+                if case .signedIn(let user) = auth.state {
+                    await recoverPendingAudio(for: Self.audioStorageOwner(for: user))
+                }
+                await inboxStore.refreshUnreadCount()
+                await realtime.connect()
+            }
         }
     }
 
@@ -260,6 +316,10 @@ struct CollabuteApp: App {
             }
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
+            meetingsStore.setCacheOwner(nil)
+            tasksStore.setCacheOwner(nil)
+            chatHomeSession.resetForAccountTransition()
+            inboxStore.reset()
             activeCacheOwner = nil
             auth.signOut()
         }
@@ -269,10 +329,13 @@ struct CollabuteApp: App {
     }
 
     private func updateCacheOwner(_ user: AuthUser) {
-        let owner = user.organizationId ?? user.id
+        let owner = user.accountScopedCacheOwner
         if let activeCacheOwner, activeCacheOwner != owner {
+            recoveredAudioOwner = nil
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
+            inboxStore.reset()
+            chatHomeSession.resetForAccountTransition()
         }
         activeCacheOwner = owner
         meetingsStore.setCacheOwner(owner)
@@ -280,7 +343,62 @@ struct CollabuteApp: App {
         tasksStore.currentUserId = user.id
     }
 
+    private func recoverPendingAudio(for ownerID: String) async {
+        guard recoveredAudioOwner != ownerID else { return }
+        let sessions = await audioUploadStore.recoverySessions(ownerID: ownerID)
+        guard !sessions.isEmpty else {
+            recoveredAudioOwner = ownerID
+            return
+        }
+
+        var allRecovered = true
+        for session in sessions {
+            do {
+                if session.state == .discarding {
+                    try await audioUploadStore.deleteRemoteAudio(
+                        ownerID: ownerID,
+                        meetingID: session.meetingID
+                    )
+                    try await meetingsAPI.deleteIfPresent(id: session.meetingID)
+                    try await audioUploadStore.clearSession(
+                        ownerID: ownerID,
+                        meetingID: session.meetingID
+                    )
+                    continue
+                }
+
+                await audioUploadStore.resumePendingUploads(ownerID: ownerID)
+                let status = await audioUploadStore.flush(
+                    ownerID: ownerID,
+                    meetingID: session.meetingID
+                )
+                guard status.pendingChunks == 0 else {
+                    allRecovered = false
+                    continue
+                }
+                if session.state != .finalized {
+                    _ = try await meetingsAPI.endMeeting(id: session.meetingID)
+                }
+                try await audioUploadStore.markFinalized(
+                    ownerID: ownerID,
+                    meetingID: session.meetingID
+                )
+            } catch {
+                allRecovered = false
+            }
+        }
+
+        if allRecovered {
+            recoveredAudioOwner = ownerID
+            await meetingsStore.refresh()
+        }
+    }
+
     private func clearFeatureSnapshots() {
         LocalSnapshotCache.clear(keys: [MeetingsStore.cacheKey, TasksStore.cacheKey])
+    }
+
+    private static func audioStorageOwner(for user: AuthUser) -> String {
+        user.accountScopedCacheOwner
     }
 }

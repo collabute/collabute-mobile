@@ -51,6 +51,8 @@ packages:
     path: Packages/Profile
   Realtime:
     path: Packages/Realtime
+  Inbox:
+    path: Packages/Inbox
 
 targets:
   CollabuteMobile:
@@ -79,10 +81,6 @@ targets:
           - audio
           - remote-notification
         NSMicrophoneUsageDescription: Collabute captures your meeting audio so it can transcribe, summarize, and extract tasks.
-        NSCameraUsageDescription: Collabute uses the camera only if you attach a photo to a chat.
-        NSCalendarsUsageDescription: Collabute matches recordings to calendar events.
-        NSContactsUsageDescription: Collabute suggests attendees and assignees from your contacts.
-        NSSpeechRecognitionUsageDescription: Collabute can transcribe audio on-device when enabled in Settings.
         CFBundleURLTypes:
           - CFBundleURLName: com.collabute.mobile.oauth
             CFBundleURLSchemes:
@@ -120,6 +118,7 @@ targets:
       - package: Chat
       - package: Profile
       - package: Realtime
+      - package: Inbox
     preBuildScripts:
       - name: Guard Release URLs are HTTPS
         runOnlyWhenInstalling: false

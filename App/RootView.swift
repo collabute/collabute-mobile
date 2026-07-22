@@ -7,6 +7,8 @@ import Meetings
 import Tasks
 import Profile
 import Realtime
+import Inbox
+import InboxUI
 
 struct RootView: View {
     private enum AppTab: Int, Hashable {
@@ -20,15 +22,19 @@ struct RootView: View {
     @Bindable var auth: AuthService
     var meetingsStore: MeetingsStore
     var tasksStore: TasksStore
+    @Bindable var inboxStore: InboxStore
     var chatHomeSession: ChatSession
     var chatClient: ChatClient
     var teamAPI: TeamAPI
     @Bindable var notificationCenter: CBNotificationCenter
     @Bindable var prefs: SettingsPrefs
+    @Binding var pendingDeepLink: TapTarget?
     var makeRecordingSession: () -> RecordingSession
     var onSignOut: @MainActor () async -> Void
     @State private var selection: AppTab = Self.initialSelection()
     @State private var recordingSession: RecordingSession?
+    @State private var showInbox = false
+    @Environment(\.openURL) private var openURL
 
     private static func initialSelection() -> AppTab {
         #if DEBUG
@@ -69,16 +75,30 @@ struct RootView: View {
             }
         }
         .animation(CBMotion.settle, value: stateKey)
+        .onAppear(perform: routePendingDeepLinkIfPossible)
+        .onChange(of: pendingDeepLink) { _, _ in
+            routePendingDeepLinkIfPossible()
+        }
+        .onChange(of: stateKey) { _, _ in
+            routePendingDeepLinkIfPossible()
+        }
     }
 
     private var mainTabs: some View {
         TabView(selection: $selection) {
-            // No badge on Collabute — inbox notifications belong on a (future)
-            // Inbox tab, not on the AI assistant tab. A badge here would
-            // only make sense if Collabute had an unread reply from the AI while
-            // the tab was in the background; that flow doesn't exist yet.
+            // Inbox lives beside the profile avatar in the Collabute header so
+            // the system tab bar remains the native five-destination Liquid
+            // Glass layout approved for Option A.
             Tab("Collabute", systemImage: "sparkles", value: AppTab.chat) {
-                ChatHomeScreen(session: chatHomeSession)
+                ChatHomeScreen(
+                    session: chatHomeSession,
+                    inboxUnread: inboxStore.unreadCount ?? notificationCenter.unreadInbox,
+                    profileName: currentProfileName,
+                    onInboxTap: { showInbox = true },
+                    onProfileTap: { selection = .profile },
+                    onTaskTap: { id in route(.task(id: id)) },
+                    onMeetingTap: { id in route(.meeting(id: id)) }
+                )
             }
 
             Tab("Meetings", systemImage: "waveform", value: AppTab.meetings) {
@@ -108,7 +128,8 @@ struct RootView: View {
                 TasksScreen(
                     store: tasksStore,
                     chatClient: chatClient,
-                    onSettingsTap: { selection = .profile }
+                    onSettingsTap: { selection = .profile },
+                    onExtractFromMeeting: { selection = .meetings }
                 )
             }
             .badge(notificationCenter.unseenTaskEvents)
@@ -118,6 +139,7 @@ struct RootView: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .sensoryFeedback(.selection, trigger: selection)
         .onChange(of: selection) { old, newTab in
             if newTab == .record {
                 recordingSession = makeRecordingSession()
@@ -136,6 +158,12 @@ struct RootView: View {
                     recordingSession = nil
                     Task { await meetingsStore.refresh() }
                 }
+        }
+        .sheet(isPresented: $showInbox) {
+            InboxScreen(store: inboxStore, onNavigate: routeFromInbox)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(.ultraThinMaterial)
         }
         .onAppear(perform: updateChatHomeSuggestions)
         .onChange(of: currentOrganizationName) { _, _ in
@@ -162,6 +190,87 @@ struct RootView: View {
         }
     }
 
+    private var currentProfileName: String {
+        switch auth.state {
+        case .signedIn(let user), .sessionExpired(let user):
+            return user.name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                ?? user.email
+        case .signedOut, .signingIn:
+            return "Profile"
+        }
+    }
+
+    private func routePendingDeepLinkIfPossible() {
+        guard stateKey == 2 || stateKey == 3, let target = pendingDeepLink else { return }
+        pendingDeepLink = nil
+        route(target)
+    }
+
+    private func route(_ target: TapTarget) {
+        switch target {
+        case .meeting(let id):
+            showInbox = false
+            selection = .meetings
+            meetingsStore.openMeetingFromDeepLink(id: id)
+        case .task(let id):
+            showInbox = false
+            selection = .tasks
+            tasksStore.pendingDeepLinkTaskId = id
+        case .inbox:
+            selection = .chat
+            showInbox = true
+        case .url(let url):
+            route(url: url)
+        }
+    }
+
+    private func routeFromInbox(_ target: InboxNavigationTarget) {
+        switch target {
+        case .meeting(let id):
+            route(.meeting(id: id))
+        case .task(let id):
+            route(.task(id: id))
+        case .suggestion(let id):
+            showInbox = false
+            selection = .tasks
+            tasksStore.pendingDeepLinkSuggestionId = id
+        case .externalURL(let url):
+            guard url.scheme?.lowercased() == "https" else { return }
+            openURL(url)
+        case .appPath(let path):
+            route(appPath: path)
+        }
+    }
+
+    private func route(url: URL) {
+        if url.scheme?.lowercased() == "https" {
+            openURL(url)
+            return
+        }
+        guard url.scheme?.lowercased() == "collabute-mobile" else { return }
+        let host = url.host.map { "/\($0)" } ?? ""
+        route(appPath: host + url.path)
+    }
+
+    private func route(appPath: String) {
+        let segments = appPath.split(separator: "/").map(String.init)
+        guard let first = segments.first else { return }
+        switch first.lowercased() {
+        case "meeting", "meetings":
+            if segments.count > 1 { route(.meeting(id: segments[1])) }
+        case "task", "tasks":
+            if segments.count > 1 { route(.task(id: segments[1])) }
+        case "suggestion", "suggestions":
+            if segments.count > 1 {
+                routeFromInbox(.suggestion(id: segments[1]))
+            }
+        case "inbox":
+            route(.inbox)
+        default:
+            break
+        }
+    }
+
     private func updateChatHomeSuggestions() {
         chatHomeSession.updateSuggestions(
             ChatSession.homeSuggestions(organizationName: currentOrganizationName)
@@ -179,13 +288,19 @@ struct RootView: View {
         auth: auth,
         meetingsStore: MeetingsStore(api: meetingsAPI),
         tasksStore: TasksStore(api: tasksAPI),
+        inboxStore: InboxStore(repository: InboxAPI(client: client)),
         chatHomeSession: ChatSession(client: chatClient, endpoint: .general, suggestions: ChatSession.homeSuggestions),
         chatClient: chatClient,
         teamAPI: TeamAPI(client: client),
         notificationCenter: CBNotificationCenter(),
         prefs: SettingsPrefs(),
+        pendingDeepLink: .constant(nil),
         makeRecordingSession: { RecordingSession(api: meetingsAPI, tokenProvider: { nil }) },
         onSignOut: {}
     )
     .preferredColorScheme(.dark)
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

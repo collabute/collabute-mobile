@@ -1,6 +1,6 @@
 # Collabute Mobile — Design System
 
-**Platform target:** SwiftUI iOS 17+. Mockups are HTML for review only — they will be re-implemented as SwiftUI views. Design at iPhone 15/17 Pro width (393pt). Dark mode is the only supported mode.
+**Platform target:** SwiftUI iOS 26+, iPhone portrait. Mockups are HTML for review only and approved designs are implemented as native SwiftUI. Design at iPhone Pro width (393pt). The current visual tokens render dark; the app exposes light/system settings, so improvement drafts must make the palette semantic without inventing a different brand.
 
 ## Frame
 
@@ -46,13 +46,14 @@
 
 ## Recurring components
 
+- **Non-negotiable native navigation:** All production navigation is SwiftUI/iOS 26 native Apple Liquid Glass. The bottom `TabView`, top navigation actions, sheets, docked assistant controls, and any Inbox entry point must use system `Tab`, `ToolbarItem`, material, and `.glassEffect` behavior. Never replace navigation with a flat opaque custom bar. HTML drafts must visibly approximate translucent, refractive, edge-highlighted Liquid Glass while remaining only a review proxy for the native implementation.
 - **Top bar:** glass pill buttons (44px circles, `bgElev` fill, `hairStrong` 0.5px border) with chevron-left on the left, share + ellipsis on the right.
 - **Status row:** small dot (success/warning) + 11/700 caps label + tracking.
 - **Avatar:** 32px circle with initial letter, deterministic color seeded from name. Stroke-less.
 - **Tab bar:** flat text tabs, active tab gets a 2px `accent` underline.
 - **Glass surface:** `card` fill, 0.5px `hair` border, radius m/l, no shadow.
 - **AI dock pill (bottom):** glass surface containing `Ask about this meeting…` placeholder + 30px circular accent send button. Sits above the bottom tab bar with a soft drop shadow.
-- **Bottom tab bar (icons + label):** 4 tabs — Meetings (waveform), Chat (sparkles), Tasks (check-circle), Profile (person-circle). Active tab is `accent` color with the icon inside a soft accent-tinted pill.
+- **Bottom tab bar (icons + label):** Current shell has Collabute (sparkles), Meetings (waveform), a center Record action, Tasks (check-circle), and Profile (person-circle). Preserve these destinations in a floating/translucent native Liquid Glass tab surface. Inbox should prefer a badged top glass action beside the profile/avatar or an embedded glass notification stack rather than flattening/replacing the native tab treatment.
 
 ## Visual language
 
