@@ -39,6 +39,8 @@
 	<false/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Collabute captures your meeting audio so it can transcribe, summarize, and extract tasks.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

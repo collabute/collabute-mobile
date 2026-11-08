@@ -1,10 +1,10 @@
+import Flow
 import SwiftUI
 import DesignSystem
 import Auth
 import Networking
 import Chat
 import Meetings
-import Tasks
 import Profile
 import Realtime
 
@@ -14,7 +14,6 @@ struct CollabuteApp: App {
 
     @State private var auth: AuthService
     @State private var meetingsStore: MeetingsStore
-    @State private var tasksStore: TasksStore
     @State private var chatHomeSession: ChatSession
     @State private var notificationCenter: CBNotificationCenter
     @State private var realtime: RealtimeEventsClient
@@ -24,6 +23,7 @@ struct CollabuteApp: App {
     @State private var pendingDeepLink: TapTarget?
     @State private var activeCacheOwner: String?
     @State private var signOutTask: Task<Void, Never>?
+    @State private var flow: FlowController
     private let chatClient: ChatClient
     private let makeRecordingSession: () -> RecordingSession
 
@@ -51,12 +51,10 @@ struct CollabuteApp: App {
             await MainActor.run { auth?.currentAccessToken() }
         }
         let meetingsAPI = MeetingsAPI(client: apiClient)
-        let tasksAPI = TasksAPI(client: apiClient)
         let chatClient = ChatClient { [weak auth] in
             await MainActor.run { auth?.currentAccessToken() }
         }
         let meetingsStore = MeetingsStore(api: meetingsAPI)
-        let tasksStore = TasksStore(api: tasksAPI)
         let notificationCenter = CBNotificationCenter()
         let realtime = RealtimeEventsClient(tokenProvider: { [weak auth] in
             await MainActor.run { auth?.currentAccessToken() }
@@ -82,10 +80,19 @@ struct CollabuteApp: App {
             }
         )
         let teamAPI = TeamAPI(client: apiClient)
+        let flow = FlowController(api: FlowAPI(client: apiClient))
+        FlowDiagnostics.note("app launched, state \(UIApplication.shared.applicationState.rawValue)")
+        // The Action Button, Control Center and Siri reach Flow through these.
+        // Launched in the background, the app hasn't restored its session yet.
+        FlowIntentBridge.toggle = { [weak auth, flow] in
+            FlowDiagnostics.note("intent: toggle, phase \(flow.phase)")
+            if let auth, case .signedOut = auth.state { await auth.restore() }
+            await flow.toggle()
+        }
+        FlowIntentBridge.stop = { [flow] in await flow.stop() }
 
         _auth = State(initialValue: auth)
         _meetingsStore = State(initialValue: meetingsStore)
-        _tasksStore = State(initialValue: tasksStore)
         _chatHomeSession = State(initialValue: ChatSession(
             client: chatClient,
             endpoint: .general,
@@ -97,6 +104,7 @@ struct CollabuteApp: App {
         _pushService = State(initialValue: pushService)
         _teamAPI = State(initialValue: teamAPI)
         _prefs = State(initialValue: prefs)
+        _flow = State(initialValue: flow)
         self.chatClient = chatClient
         // RecordingSession snapshots prefs at start-time; the closure here
         // reads the latest values at each new recording.
@@ -128,12 +136,6 @@ struct CollabuteApp: App {
             meetingsStore?.applyOverviewCompleted(overview)
             Task { await meetingsStore?.refresh() }
         }
-        notificationCenter.onTaskUpdated = { [weak tasksStore] _ in
-            Task { await tasksStore?.refresh() }
-        }
-        notificationCenter.onTaskExtracted = { [weak tasksStore] _ in
-            Task { await tasksStore?.refresh() }
-        }
 
         // Bridge delegate → service so APNs callbacks flow through.
         CollabuteAppDelegate.pushService = pushService
@@ -144,12 +146,12 @@ struct CollabuteApp: App {
             RootView(
                 auth: auth,
                 meetingsStore: meetingsStore,
-                tasksStore: tasksStore,
                 chatHomeSession: chatHomeSession,
                 chatClient: chatClient,
                 teamAPI: teamAPI,
                 notificationCenter: notificationCenter,
                 prefs: prefs,
+                flow: flow,
                 makeRecordingSession: makeRecordingSession,
                 onSignOut: performSignOut
             )
@@ -191,14 +193,13 @@ struct CollabuteApp: App {
                 .task {
                     await auth.restore()
                     handleAuthChange(auth.state)
-                    notificationCenter.onNavigate = { [weak meetingsStore, weak tasksStore] target in
+                    notificationCenter.onNavigate = { [weak meetingsStore] target in
                         DispatchQueue.main.async {
                             switch target {
                             case .meeting(let id):
                                 meetingsStore?.openMeetingFromDeepLink(id: id)
-                            case .task(let id):
-                                tasksStore?.pendingDeepLinkTaskId = id
-                            case .inbox, .url:
+                            case .task, .inbox, .url:
+                                // Tasks were removed from the app (as on desktop).
                                 break
                             }
                         }
@@ -221,6 +222,7 @@ struct CollabuteApp: App {
             // The fake preview session has no tokens: skip sockets and the push prompt.
             if ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] == "1" { return }
             #endif
+            flow.warmUp()
             Task {
                 await realtime.connect()
                 await pushService.requestAndRegister()
@@ -250,6 +252,7 @@ struct CollabuteApp: App {
         guard case .signedIn = auth.state else { return }
         if phase == .active {
             Task { await realtime.connect() }
+            flow.warmUp()
         }
     }
 
@@ -265,6 +268,7 @@ struct CollabuteApp: App {
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
             activeCacheOwner = nil
+            flow.reset()
             auth.signOut()
         }
         signOutTask = task
@@ -280,11 +284,9 @@ struct CollabuteApp: App {
         }
         activeCacheOwner = owner
         meetingsStore.setCacheOwner(owner)
-        tasksStore.setCacheOwner(owner)
-        tasksStore.currentUserId = user.id
     }
 
     private func clearFeatureSnapshots() {
-        LocalSnapshotCache.clear(keys: [MeetingsStore.cacheKey, TasksStore.cacheKey])
+        LocalSnapshotCache.clear(keys: [MeetingsStore.cacheKey, "tasks.list"])
     }
 }

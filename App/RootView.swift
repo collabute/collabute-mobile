@@ -1,10 +1,10 @@
+import Flow
 import SwiftUI
 import DesignSystem
 import Auth
 import Networking
 import Chat
 import Meetings
-import Tasks
 import Profile
 import Realtime
 
@@ -12,22 +12,25 @@ struct RootView: View {
     private enum AppTab: Int, Hashable {
         case chat = 0
         case meetings = 1
-        case tasks = 2
+        case flow = 2
         case profile = 3
         case record = 4
     }
 
     @Bindable var auth: AuthService
     var meetingsStore: MeetingsStore
-    var tasksStore: TasksStore
     var chatHomeSession: ChatSession
     var chatClient: ChatClient
     var teamAPI: TeamAPI
     @Bindable var notificationCenter: CBNotificationCenter
     @Bindable var prefs: SettingsPrefs
+    var flow: FlowController
     var makeRecordingSession: () -> RecordingSession
     var onSignOut: @MainActor () async -> Void
     @State private var selection: AppTab = Self.initialSelection()
+    #if DEBUG
+    private static var devFlowRan = false
+    #endif
     @State private var recordingSession: RecordingSession?
 
     private static func initialSelection() -> AppTab {
@@ -104,14 +107,9 @@ struct RootView: View {
                 .foregroundStyle(CBColors.record)
             }
 
-            Tab("Tasks", systemImage: "checkmark.circle", value: AppTab.tasks) {
-                TasksScreen(
-                    store: tasksStore,
-                    chatClient: chatClient,
-                    onSettingsTap: { selection = .profile }
-                )
+            Tab("Flow", systemImage: "mic", value: AppTab.flow) {
+                FlowScreen(flow: flow)
             }
-            .badge(notificationCenter.unseenTaskEvents)
 
             Tab("Profile", systemImage: "person.circle", value: AppTab.profile) {
                 ProfileScreen(auth: auth, teamAPI: teamAPI, prefs: prefs, onSignOut: onSignOut)
@@ -126,7 +124,6 @@ struct RootView: View {
             }
             switch newTab {
             case .meetings: notificationCenter.clearMeetingBadge()
-            case .tasks: notificationCenter.clearTaskBadge()
             default: break
             }
         }
@@ -138,6 +135,21 @@ struct RootView: View {
                 }
         }
         .onAppear(perform: updateChatHomeSuggestions)
+        #if DEBUG
+        // CB_DEV_FLOW_SECONDS=N opens Flow, records N seconds and stops, for
+        // testing the whole pipeline in the simulator.
+        .task {
+            guard !Self.devFlowRan,
+                  let raw = ProcessInfo.processInfo.environment["CB_DEV_FLOW_SECONDS"],
+                  let seconds = Double(raw) else { return }
+            Self.devFlowRan = true
+            try? await Task.sleep(for: .seconds(1.5))
+            selection = .flow
+            await flow.start()
+            try? await Task.sleep(for: .seconds(seconds))
+            await flow.stop()
+        }
+        #endif
         .onChange(of: currentOrganizationName) { _, _ in
             updateChatHomeSuggestions()
         }
@@ -174,16 +186,15 @@ struct RootView: View {
     let client = APIClient { nil }
     let chatClient = ChatClient { nil }
     let meetingsAPI = MeetingsAPI(client: client)
-    let tasksAPI = TasksAPI(client: client)
     return RootView(
         auth: auth,
         meetingsStore: MeetingsStore(api: meetingsAPI),
-        tasksStore: TasksStore(api: tasksAPI),
         chatHomeSession: ChatSession(client: chatClient, endpoint: .general, suggestions: ChatSession.homeSuggestions),
         chatClient: chatClient,
         teamAPI: TeamAPI(client: client),
         notificationCenter: CBNotificationCenter(),
         prefs: SettingsPrefs(),
+        flow: FlowController(api: FlowAPI(client: client)),
         makeRecordingSession: { RecordingSession(api: meetingsAPI, tokenProvider: { nil }) },
         onSignOut: {}
     )
