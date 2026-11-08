@@ -42,7 +42,7 @@ public struct ScopedChatSheet: View {
             )
             .padding(.horizontal, 12)
             .padding(.top, 6)
-            .padding(.bottom, 14)
+            .padding(.bottom, 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(sheetBackground)
@@ -52,52 +52,52 @@ public struct ScopedChatSheet: View {
 
     private var grabber: some View {
         Capsule()
-            .fill(Color.white.opacity(0.25))
+            .fill(CBColors.fg.opacity(0.25))
             .frame(width: 38, height: 5)
             .frame(maxWidth: .infinity)
-            .padding(.top, 10)
-            .padding(.bottom, 10)
+            .padding(.top, 12)
+            .padding(.bottom, 12)
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Image(systemName: "sparkles")
-                .font(.system(size: 12))
+                .font(.cb(size: 12))
                 .foregroundStyle(CBColors.mutedStrong)
                 .frame(width: 28, height: 28)
                 .background(
                     Circle()
-                        .fill(Color.white.opacity(0.06))
+                        .fill(CBColors.fg.opacity(0.06))
                         .overlay(Circle().strokeBorder(CBColors.hair, lineWidth: 0.5))
                 )
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.cb(size: 15, weight: .bold))
                     .tracking(-0.2)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(CBColors.fg)
                 Text(subtitle)
-                    .font(.system(size: 11))
+                    .font(.cb(size: 11))
                     .foregroundStyle(CBColors.muted)
                     .lineLimit(1)
             }
             Spacer()
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .font(.cb(size: 13, weight: .semibold))
+                    .foregroundStyle(CBColors.fg)
                     .frame(width: 30, height: 30)
-                    .background(Color.white.opacity(0.08), in: Circle())
+                    .background(CBColors.fg.opacity(0.08), in: Circle())
             }
             .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
         }
-        .padding(.horizontal, 18)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 12)
     }
 
     private var messages: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(spacing: 14) {
+                VStack(spacing: 16) {
                     ForEach(session.messages) { m in
                         MessageBubble(message: m).id(m.id)
                     }
@@ -128,14 +128,14 @@ public struct ScopedChatSheet: View {
                         HStack(spacing: 8) {
                             Image(systemName: s.icon)
                                 .foregroundStyle(CBColors.accent)
-                            Text(s.label).foregroundStyle(.white)
+                            Text(s.label).foregroundStyle(CBColors.fg)
                         }
-                        .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
+                        .font(.cb(size: 13, weight: .medium))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
                     }
                     .buttonStyle(.cbPress(scale: 0.965, pressedOpacity: 0.86))
-                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
+                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
                 }
             }
             .padding(.horizontal, 12)
@@ -144,29 +144,29 @@ public struct ScopedChatSheet: View {
     }
 
     private func errorBanner(_ message: String) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(Color(hex: 0xfca5a5))
+                .font(.cb(size: 12))
+                .foregroundStyle(CBColors.destructive)
             Text(message)
-                .font(.system(size: 12))
-                .foregroundStyle(Color(hex: 0xfca5a5))
+                .font(.cb(size: 12))
+                .foregroundStyle(CBColors.destructive)
                 .lineLimit(2)
             Spacer()
             Button("Retry") { session.retry() }
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
+                .font(.cb(size: 12, weight: .semibold))
+                .foregroundStyle(CBColors.onAccent)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(CBColors.accent, in: Capsule())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .background(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: 10)
                 .fill(CBColors.record.opacity(0.12))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12)
+                    RoundedRectangle(cornerRadius: 10)
                         .strokeBorder(CBColors.record.opacity(0.3), lineWidth: 0.5)
                 )
         )
@@ -178,13 +178,13 @@ public struct ScopedChatSheet: View {
             topLeadingRadius: 28, bottomLeadingRadius: 0,
             bottomTrailingRadius: 0, topTrailingRadius: 28
         )
-        .fill(Color(white: 0.07))
+        .fill(CBColors.cardElev)
         .overlay(
             UnevenRoundedRectangle(
                 topLeadingRadius: 28, bottomLeadingRadius: 0,
                 bottomTrailingRadius: 0, topTrailingRadius: 28
             )
-            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+            .strokeBorder(CBColors.fg.opacity(0.14), lineWidth: 0.5)
         )
         .ignoresSafeArea(edges: .bottom)
     }

@@ -34,8 +34,8 @@ public struct StatusPuck: View {
             switch status {
             case .done:
                 Image(systemName: "checkmark")
-                    .font(.system(size: size * 0.55, weight: .heavy))
-                    .foregroundStyle(.white)
+                    .font(.cb(size: size * 0.55, weight: .heavy))
+                    .foregroundStyle(CBColors.fg)
             case .inProgress:
                 RoundedRectangle(cornerRadius: 1)
                     .fill(ring)
@@ -70,7 +70,7 @@ public struct StatusPuck: View {
                 VStack(spacing: 8) {
                     StatusPuck(status: s, size: 32)
                     Text(s.label)
-                        .font(.system(size: 11))
+                        .font(.cb(size: 11))
                         .foregroundStyle(CBColors.muted)
                 }
             }

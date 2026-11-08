@@ -57,7 +57,7 @@ public struct TasksScreen: View {
 
     private var list: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 16) {
                 BigHeader(
                     "Tasks",
                     subtitle: "\(store.activeCount) active · \(store.dueThisWeekCount) due this week"
@@ -100,22 +100,22 @@ public struct TasksScreen: View {
                 .controlSize(.small)
                 .tint(CBColors.muted)
             Text("Refreshing tasks")
-                .font(.system(size: 12))
+                .font(.cb(size: 12))
                 .foregroundStyle(CBColors.muted)
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 20)
     }
 
     private func refreshErrorLine(_ message: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.cb(size: 12, weight: .semibold))
             Text(message)
-                .font(.system(size: 12))
+                .font(.cb(size: 12))
                 .lineLimit(2)
         }
         .foregroundStyle(CBColors.warning)
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 20)
     }
 
     private var filteredActive: [ExternalTask] {
@@ -143,15 +143,15 @@ public struct TasksScreen: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 17))
+                            .font(.cb(size: 17))
                             .foregroundStyle(CBColors.muted)
                         TextField("Search tasks…", text: $searchQuery)
-                            .font(.system(size: 17))
-                            .foregroundStyle(.white)
+                            .font(.cb(size: 17))
+                            .foregroundStyle(CBColors.fg)
                         if !searchQuery.isEmpty {
                             Button { searchQuery = "" } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 20))
+                                    .font(.cb(size: 20))
                                     .foregroundStyle(CBColors.muted)
                             }
                         }
@@ -164,12 +164,12 @@ public struct TasksScreen: View {
                     .padding(.top, 8)
 
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 16) {
                             group("Active", items: filteredActive)
                             group("Recently completed", items: filteredDone)
                             if filteredActive.isEmpty && filteredDone.isEmpty {
                                 Text("No tasks found")
-                                    .font(.system(size: 15))
+                                    .font(.cb(size: 15))
                                     .foregroundStyle(CBColors.muted)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     .padding(.top, 60)
@@ -192,18 +192,18 @@ public struct TasksScreen: View {
                         store.filter = f
                     } label: {
                         Text(f.rawValue)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(store.filter == f ? .white : CBColors.mutedStrong)
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 7)
+                            .font(.cb(size: 12, weight: .medium))
+                            .foregroundStyle(store.filter == f ? CBColors.fg : CBColors.mutedStrong)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
                             .background(
                                 RoundedRectangle(cornerRadius: 14)
-                                    .fill(store.filter == f ? Color.white.opacity(0.08) : .clear)
+                                    .fill(store.filter == f ? CBColors.fg.opacity(0.08) : .clear)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 14)
                                             .strokeBorder(
                                                 store.filter == f
-                                                    ? Color.white.opacity(0.12)
+                                                    ? CBColors.fg.opacity(0.12)
                                                     : CBColors.hair,
                                                 lineWidth: 0.5
                                             )
@@ -223,11 +223,11 @@ public struct TasksScreen: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Text(title.uppercased())
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.cb(size: 12, weight: .bold))
                         .tracking(0.4)
                         .foregroundStyle(CBColors.mutedStrong)
                     Text("· \(items.count)")
-                        .font(.system(size: 12))
+                        .font(.cb(size: 12))
                         .foregroundStyle(CBColors.muted)
                 }
                 .padding(.horizontal, 20)
@@ -248,37 +248,37 @@ public struct TasksScreen: View {
     // MARK: - State views
 
     private var loadingPlaceholder: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             ProgressView().controlSize(.regular).tint(CBColors.accent)
             Text("Loading tasks…")
-                .font(.system(size: 13))
+                .font(.cb(size: 13))
                 .foregroundStyle(CBColors.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Image(systemName: "checkmark.circle")
-                .font(.system(size: 32))
+                .font(.cb(size: 32))
                 .foregroundStyle(CBColors.muted)
             Text("All clear")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.cb(size: 15, weight: .semibold))
                 .foregroundStyle(CBColors.fg)
             Text("New tasks from meetings land here automatically.")
-                .font(.system(size: 13))
+                .font(.cb(size: 13))
                 .foregroundStyle(CBColors.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func errorState(_ message: String) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 32))
+                .font(.cb(size: 32))
                 .foregroundStyle(CBColors.warning)
             Text(message)
-                .font(.system(size: 14))
+                .font(.cb(size: 14))
                 .foregroundStyle(CBColors.fgSoft)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
@@ -289,10 +289,10 @@ public struct TasksScreen: View {
                     Task { await store.refresh() }
                 }
             }
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 20).padding(.vertical, 10)
-                .background(CBColors.accent, in: RoundedRectangle(cornerRadius: 14))
+                .font(.cb(size: 14, weight: .semibold))
+                .foregroundStyle(CBColors.onAccent)
+                .padding(.horizontal, 20).padding(.vertical, 12)
+                .background(CBColors.accent, in: RoundedRectangle(cornerRadius: CBRadius.s))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -314,13 +314,13 @@ struct TaskRowView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text(task.externalKey)
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.cb(size: 10, weight: .bold))
                         .tracking(0.4)
                         .foregroundStyle(CBColors.muted)
                     priorityChip
                 }
                 Text(task.title)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.cb(size: 14, weight: .medium))
                     .foregroundStyle(CBColors.fg)
                     .multilineTextAlignment(.leading)
                     .strikethrough(task.isComplete)
@@ -330,10 +330,10 @@ struct TaskRowView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(14)
+        .padding(16)
         .background(
             RoundedRectangle(cornerRadius: 14)
-                .fill(Color.white.opacity(0.02))
+                .fill(CBColors.fg.opacity(0.02))
                 .overlay(
                     RoundedRectangle(cornerRadius: 14)
                         .strokeBorder(CBColors.hair, lineWidth: 0.5)
@@ -348,22 +348,22 @@ struct TaskRowView: View {
             if let assignee = task.assigneeName, !assignee.isEmpty {
                 Avatar(name: assignee, size: 18, seed: assignee.unicodeScalars.first.map { Int($0.value) % 6 } ?? 0)
                 Text(assignee)
-                    .font(.system(size: 11))
+                    .font(.cb(size: 11))
                     .foregroundStyle(CBColors.mutedStrong)
             }
             if task.dueDate != nil {
                 Text("·").foregroundStyle(CBColors.muted)
                 Text(dueLabel)
-                    .font(.system(size: 11))
-                    .foregroundStyle(task.isOverdue ? Color(hex: 0xfca5a5) : CBColors.muted)
+                    .font(.cb(size: 11))
+                    .foregroundStyle(task.isOverdue ? CBColors.destructive : CBColors.muted)
             }
             if let meeting = task.sourceMeetingTitle {
                 Text("·").foregroundStyle(CBColors.muted)
                 HStack(spacing: 3) {
                     Image(systemName: "video")
-                        .font(.system(size: 9))
+                        .font(.cb(size: 9))
                     Text(meeting.count > 18 ? String(meeting.prefix(18)) + "…" : meeting)
-                        .font(.system(size: 11))
+                        .font(.cb(size: 11))
                 }
                 .foregroundStyle(CBColors.muted)
             }

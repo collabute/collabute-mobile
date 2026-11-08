@@ -1,13 +1,6 @@
 import SwiftUI
 
-private let avatarPalette: [Color] = [
-    Color(hex: 0x3a3a3a),
-    Color(hex: 0x4a4a4a),
-    Color(hex: 0x5a5a5a),
-    Color(hex: 0x2e2e2e),
-    Color(hex: 0x6a6a6a),
-    Color(hex: 0x444444),
-]
+private let avatarPalette: [Color] = CBTones.speakers
 
 public struct Avatar: View {
     let name: String
@@ -31,10 +24,11 @@ public struct Avatar: View {
         // can land on a negative index and trap. Use unsigned magnitude.
         let idx = Int(seed.magnitude % UInt(avatarPalette.count))
         return Text(initials)
-            .font(.system(size: size * 0.38, weight: .semibold))
-            .foregroundStyle(CBColors.fg)
+            .font(.cb(size: size * 0.38, weight: .semibold))
+            .foregroundStyle(avatarPalette[idx])
             .frame(width: size, height: size)
-            .background(avatarPalette[idx], in: Circle())
+            .background(avatarPalette[idx].opacity(0.18), in: Circle())
+            .background(CBColors.cardElev, in: Circle())
             .overlay(Circle().strokeBorder(CBColors.bg, lineWidth: 1.5))
     }
 }
@@ -60,7 +54,7 @@ public struct AvatarStack: View {
             }
             if extra > 0 {
                 Text("+\(extra)")
-                    .font(.system(size: size * 0.34, weight: .semibold))
+                    .font(.cb(size: size * 0.34, weight: .semibold))
                     .foregroundStyle(CBColors.mutedStrong)
                     .frame(width: size, height: size)
                     .background(CBColors.cardElev, in: Circle())

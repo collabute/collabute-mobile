@@ -38,7 +38,7 @@ public struct RecordingScreen: View {
 
     private var backgroundGradient: some View {
         RadialGradient(
-            colors: [Color(white: 0.15), .black],
+            colors: [CBColors.cardElev, CBColors.bg],
             center: .center, startRadius: 10, endRadius: 520
         )
         .ignoresSafeArea()
@@ -62,10 +62,10 @@ public struct RecordingScreen: View {
         VStack(spacing: 16) {
             ProgressView().controlSize(.large).tint(.white)
             Text("Finishing up…")
-                .font(.system(size: 14))
+                .font(.cb(size: 14))
                 .foregroundStyle(CBColors.muted)
             Text("Saving meeting and transcript")
-                .font(.system(size: 12))
+                .font(.cb(size: 12))
                 .foregroundStyle(CBColors.mutedStrong)
         }
     }
@@ -76,22 +76,22 @@ public struct RecordingScreen: View {
         VStack(spacing: 16) {
             ProgressView().controlSize(.large).tint(.white)
             Text("Getting ready…")
-                .font(.system(size: 14))
+                .font(.cb(size: 14))
                 .foregroundStyle(CBColors.muted)
         }
     }
 
     private func failureView(_ message: String) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             if session.permissionDenied {
                 Image(systemName: "mic.slash")
-                    .font(.system(size: 36))
+                    .font(.cb(size: 36))
                     .foregroundStyle(CBColors.warning)
                 Text("Microphone access required")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .font(.cb(size: 17, weight: .semibold))
+                    .foregroundStyle(CBColors.fg)
                 Text("Enable microphone access in Settings to capture meetings.")
-                    .font(.system(size: 13))
+                    .font(.cb(size: 13))
                     .foregroundStyle(CBColors.muted)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 36)
@@ -101,18 +101,18 @@ public struct RecordingScreen: View {
                     }
                 } label: {
                     Text("Open Settings")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .font(.cb(size: 14, weight: .semibold))
+                        .foregroundStyle(CBColors.onAccent)
                         .padding(.horizontal, 20)
-                        .padding(.vertical, 10)
-                        .background(CBColors.accent, in: RoundedRectangle(cornerRadius: 14))
+                        .padding(.vertical, 12)
+                        .background(CBColors.accent, in: RoundedRectangle(cornerRadius: CBRadius.s))
                 }
             } else {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 32))
+                    .font(.cb(size: 32))
                     .foregroundStyle(CBColors.warning)
                 Text(message)
-                    .font(.system(size: 14))
+                    .font(.cb(size: 14))
                     .foregroundStyle(CBColors.fgSoft)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 32)
@@ -121,16 +121,16 @@ public struct RecordingScreen: View {
                         Task { await session.retryFinalize() }
                     } label: {
                         Text("Try Again")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .font(.cb(size: 14, weight: .semibold))
+                            .foregroundStyle(CBColors.onAccent)
                             .padding(.horizontal, 20)
-                            .padding(.vertical, 10)
-                            .background(CBColors.accent, in: RoundedRectangle(cornerRadius: 14))
+                            .padding(.vertical, 12)
+                            .background(CBColors.accent, in: RoundedRectangle(cornerRadius: CBRadius.s))
                     }
                 }
             }
             Button("Close") { dismiss() }
-                .font(.system(size: 14, weight: .semibold))
+                .font(.cb(size: 14, weight: .semibold))
                 .foregroundStyle(CBColors.muted)
                 .padding(.top, 8)
         }
@@ -144,7 +144,7 @@ public struct RecordingScreen: View {
             visualization
             Spacer(minLength: 0)
             liveTranscriptStrip
-                .padding(.bottom, 10)
+                .padding(.bottom, 12)
             controls
                 .padding(.bottom, 40)
         }
@@ -192,16 +192,16 @@ public struct RecordingScreen: View {
     private var titleSection: some View {
         VStack(spacing: 4) {
             Text("NEW MEETING")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.cb(size: 14, weight: .semibold))
                 .tracking(0.4)
                 .foregroundStyle(CBColors.mutedStrong)
             Text(timerText)
-                .font(.system(size: 56, weight: .light))
+                .font(.cbMono(size: 52))
                 .tracking(-1.5)
-                .foregroundStyle(.white)
+                .foregroundStyle(CBColors.fg)
                 .monospacedDigit()
         }
-        .padding(.top, 18)
+        .padding(.top, 20)
     }
 
     private var timerText: String {
@@ -221,17 +221,17 @@ public struct RecordingScreen: View {
     }
 
     private var liveTranscriptStrip: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(session.latestTranscripts.enumerated()), id: \.element.id) { idx, line in
                 let isLast = idx == session.latestTranscripts.count - 1
-                HStack(alignment: .top, spacing: 10) {
+                HStack(alignment: .top, spacing: 12) {
                     Text(line.speaker.uppercased())
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.cb(size: 11, weight: .bold))
                         .tracking(0.4)
                         .foregroundStyle(CBColors.muted)
                         .frame(minWidth: 60, alignment: .leading)
                     Text(line.text)
-                        .font(.system(size: 14))
+                        .font(.cb(size: 14))
                         .foregroundStyle(CBColors.fg)
                         .lineSpacing(3)
                 }
@@ -239,9 +239,9 @@ public struct RecordingScreen: View {
             }
             if session.latestTranscripts.isEmpty {
                 Text("Listening for speech…")
-                    .font(.system(size: 12))
+                    .font(.cb(size: 12))
                     .foregroundStyle(CBColors.muted)
-                    .padding(.vertical, 14)
+                    .padding(.vertical, 16)
             }
         }
         .padding(.horizontal, 24)
@@ -249,7 +249,7 @@ public struct RecordingScreen: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 24) {
             glassCircleButton(icon: "xmark", size: 56) {
                 if case .recording = session.state {
                     showingDiscardConfirm = true
@@ -293,8 +293,8 @@ public struct RecordingScreen: View {
     private func glassCircleButton(icon: String, size: CGFloat, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 22, weight: .medium))
-                .foregroundStyle(.white)
+                .font(.cb(size: 22, weight: .medium))
+                .foregroundStyle(CBColors.fg)
                 .frame(width: size, height: size)
         }
         .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))

@@ -48,6 +48,14 @@ public final class AuthService: NSObject {
     /// user to `.signedOut` on a `/session` hiccup when valid tokens are
     /// present. Refreshes proactively if the access token is near/past expiry.
     public func restore() async {
+        #if DEBUG
+        // Debug builds only: CB_DEV_FAKE_SESSION=1 shows the signed-in UI with a
+        // placeholder user and no tokens, for looking at screens in the simulator.
+        if ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] == "1" {
+            state = .signedIn(AuthUser(id: "dev", email: "dev@collabute.ai", name: "Dev Preview"))
+            return
+        }
+        #endif
         guard let tokens = store.loadTokens() else {
             authLog.info("restore: no tokens → signedOut")
             state = .signedOut

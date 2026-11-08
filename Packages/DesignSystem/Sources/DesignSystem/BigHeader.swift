@@ -3,11 +3,22 @@ import SwiftUI
 public struct BigHeader<Trailing: View>: View {
     let title: String
     let subtitle: String?
+    let ink: Color
+    let inkMuted: Color
     let trailing: Trailing
 
-    public init(_ title: String, subtitle: String? = nil, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
+    /// `ink` and `inkMuted` let the header sit on a landscape (see `CBDayPhase.ink`).
+    public init(
+        _ title: String,
+        subtitle: String? = nil,
+        ink: Color = CBColors.fg,
+        inkMuted: Color = CBColors.muted,
+        @ViewBuilder trailing: () -> Trailing = { EmptyView() }
+    ) {
         self.title = title
         self.subtitle = subtitle
+        self.ink = ink
+        self.inkMuted = inkMuted
         self.trailing = trailing()
     }
 
@@ -15,21 +26,21 @@ public struct BigHeader<Trailing: View>: View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.system(size: 32, weight: .bold))
-                    .tracking(-0.6)
-                    .foregroundStyle(CBColors.fg)
+                    .font(CBTypography.largeTitle)
+                    .tracking(-0.5)
+                    .foregroundStyle(ink)
                 if let subtitle {
                     Text(subtitle)
-                        .font(.system(size: 13))
-                        .foregroundStyle(CBColors.muted)
+                        .font(CBTypography.subhead)
+                        .foregroundStyle(inkMuted)
                 }
             }
             Spacer(minLength: 8)
             HStack(spacing: 8) { trailing }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, CBSpacing.page)
         .padding(.top, 4)
-        .padding(.bottom, 10)
+        .padding(.bottom, 12)
     }
 }
 

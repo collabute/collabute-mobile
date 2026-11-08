@@ -17,11 +17,11 @@ public struct Chip: View {
         HStack(spacing: 4) {
             if let systemImage {
                 Image(systemName: systemImage)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.cb(size: 10, weight: .semibold))
             }
             Text(label)
         }
-        .font(.system(size: 11, weight: .semibold))
+        .font(.cb(size: 11, weight: .semibold))
         .foregroundStyle(colors.fg)
         .padding(.horizontal, 8)
         .frame(height: 22)
@@ -36,17 +36,17 @@ public struct Chip: View {
     private var colors: Palette {
         switch tint {
         case .muted:
-            return Palette(bg: .white.opacity(0.06), fg: CBColors.mutedStrong, border: .white.opacity(0.08))
+            return Palette(bg: CBColors.fg.opacity(0.06), fg: CBColors.mutedStrong, border: CBColors.fg.opacity(0.08))
         case .accent:
-            return Palette(bg: CBColors.accent.opacity(0.14), fg: Color(hex: 0x7fb3f2), border: CBColors.accent.opacity(0.3))
+            return Palette(bg: CBColors.accent.opacity(0.14), fg: CBTones.sky, border: CBColors.accent.opacity(0.3))
         case .success:
-            return Palette(bg: CBColors.success.opacity(0.12), fg: Color(hex: 0x4ade80), border: CBColors.success.opacity(0.3))
+            return Palette(bg: CBColors.success.opacity(0.12), fg: CBColors.success, border: CBColors.success.opacity(0.3))
         case .warning:
-            return Palette(bg: CBColors.warning.opacity(0.12), fg: Color(hex: 0xfbbf24), border: CBColors.warning.opacity(0.3))
+            return Palette(bg: CBColors.warning.opacity(0.12), fg: CBColors.warning, border: CBColors.warning.opacity(0.3))
         case .record:
-            return Palette(bg: CBColors.record.opacity(0.14), fg: Color(hex: 0xfca5a5), border: CBColors.record.opacity(0.3))
+            return Palette(bg: CBColors.record.opacity(0.14), fg: CBColors.destructive, border: CBColors.record.opacity(0.3))
         case .purple:
-            return Palette(bg: CBColors.purple.opacity(0.14), fg: Color(hex: 0xc4b5fd), border: CBColors.purple.opacity(0.3))
+            return Palette(bg: CBColors.purple.opacity(0.14), fg: CBTones.lavender, border: CBColors.purple.opacity(0.3))
         }
     }
 }

@@ -78,10 +78,10 @@ public final class SettingsPrefs {
     public var quietEndMinutes: Int   { didSet { set(quietEndMinutes,   for: .quietEndMinutes) } }
 
     // MARK: - Derived helpers
-    /// Accent color, parsed from `accentHex`. Falls back to the default blue
+    /// Accent color, parsed from `accentHex`. Falls back to the default lavender
     /// if the stored value is malformed. Used by the app root's `.tint`.
     public var accentColor: Color {
-        Color(hex: UInt32(accentHex, radix: 16) ?? 0x217CE5)
+        Color(hex: UInt32(accentHex, radix: 16) ?? 0xB4A5F5)
     }
 
     /// `nil` means "let iOS decide" (the `.system` theme); explicit schemes
@@ -112,7 +112,7 @@ public final class SettingsPrefs {
         let d = UserDefaults.standard
         // Appearance
         self.theme = AppTheme(rawValue: d.string(forKey: Key.theme.rawValue) ?? "") ?? .dark
-        self.accentHex = d.string(forKey: Key.accentHex.rawValue) ?? "217CE5"
+        self.accentHex = d.string(forKey: Key.accentHex.rawValue) ?? "B4A5F5"
         self.dynamicType = d.object(forKey: Key.dynamicType.rawValue) as? Bool ?? true
         self.increaseContrast = d.bool(forKey: Key.increaseContrast.rawValue)
 

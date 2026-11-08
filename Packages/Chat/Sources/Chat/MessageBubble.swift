@@ -24,10 +24,10 @@ struct MessageBubble: View {
     private var assistantLabel: some View {
         HStack(spacing: 6) {
             Image(systemName: "sparkles")
-                .font(.system(size: 11))
+                .font(.cb(size: 11))
                 .foregroundStyle(CBColors.muted)
             Text("Collabute")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.cb(size: 11, weight: .semibold))
                 .foregroundStyle(CBColors.muted)
             if message.isStreaming {
                 streamingIndicator
@@ -40,10 +40,10 @@ struct MessageBubble: View {
     private var bubble: some View {
         if isUser {
             Text(message.text)
-                .font(.system(size: 14.5))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .font(.cb(size: 14.5))
+                .foregroundStyle(CBColors.onAccent)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
                 .background(
                     UnevenRoundedRectangle(
                         topLeadingRadius: 20, bottomLeadingRadius: 20,
@@ -59,7 +59,7 @@ struct MessageBubble: View {
                         MDText(message.text)
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
         }
@@ -94,17 +94,17 @@ struct MessageBubble: View {
     private func sourceChip(_ source: String) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "video")
-                .font(.system(size: 10))
+                .font(.cb(size: 10))
                 .foregroundStyle(CBColors.muted)
             Text(source)
-                .font(.system(size: 11))
+                .font(.cb(size: 11))
                 .foregroundStyle(CBColors.mutedStrong)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
         .background(
             RoundedRectangle(cornerRadius: 8)
-                .fill(Color.white.opacity(0.06))
+                .fill(CBColors.fg.opacity(0.06))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(CBColors.hair, lineWidth: 0.5)

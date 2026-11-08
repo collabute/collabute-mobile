@@ -17,8 +17,8 @@ public struct SkeletonBlock: View {
 
     public var body: some View {
         GeometryReader { geo in
-            let baseFill = Color.white.opacity(0.06)
-            let stroke = Color.white.opacity(0.04)
+            let baseFill = CBColors.fg.opacity(0.06)
+            let stroke = CBColors.fg.opacity(0.04)
             ZStack {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(baseFill)
@@ -29,9 +29,9 @@ public struct SkeletonBlock: View {
 
                 LinearGradient(
                     colors: [
-                        Color.white.opacity(0),
-                        Color.white.opacity(0.10),
-                        Color.white.opacity(0),
+                        CBColors.fg.opacity(0),
+                        CBColors.fg.opacity(0.10),
+                        CBColors.fg.opacity(0),
                     ],
                     startPoint: .leading,
                     endPoint: .trailing

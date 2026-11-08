@@ -15,7 +15,7 @@ struct AppearanceScreen: View {
     @Bindable var prefs: SettingsPrefs
     @Environment(\.dismiss) private var dismiss
 
-    private let accentSwatches: [String] = ["217CE5", "8B5CF6", "10B981", "F97316", "EC4899", "EAB308"]
+    private let accentSwatches: [String] = ["B4A5F5", "9CC4EE", "86D6A8", "F3B88A", "F0A3BF", "E6CF8F"]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -38,7 +38,7 @@ struct AppearanceScreen: View {
     }
 
     private var themeSwatches: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             ForEach(AppTheme.allCases, id: \.self) { mode in
                 Button {
                     prefs.theme = mode
@@ -49,7 +49,7 @@ struct AppearanceScreen: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.bottom, 22)
+        .padding(.bottom, 24)
     }
 
     private func themeCard(_ mode: AppTheme) -> some View {
@@ -60,29 +60,29 @@ struct AppearanceScreen: View {
                 .frame(height: 68)
                 .overlay(
                     RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5)
+                        .strokeBorder(CBColors.fg.opacity(0.1), lineWidth: 0.5)
                 )
                 .overlay(alignment: .top) {
                     VStack(spacing: 4) {
-                        Capsule().fill(Color.white.opacity(0.4)).frame(height: 6).padding(.horizontal, 8)
-                        Capsule().fill(Color.white.opacity(0.2)).frame(height: 4).padding(.horizontal, 20)
+                        Capsule().fill(CBColors.fg.opacity(0.4)).frame(height: 6).padding(.horizontal, 8)
+                        Capsule().fill(CBColors.fg.opacity(0.2)).frame(height: 4).padding(.horizontal, 20)
                     }.padding(.top, 8)
                 }
                 .padding(8)
             Text(mode.label)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.cb(size: 12, weight: .semibold))
                 .foregroundStyle(CBColors.fg)
             Text(mode.description)
-                .font(.system(size: 10))
+                .font(.cb(size: 10))
                 .foregroundStyle(CBColors.muted)
-                .padding(.bottom, 10)
+                .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(active ? CBColors.accent.opacity(0.1) : Color.white.opacity(0.03))
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(active ? CBColors.accent.opacity(0.1) : CBColors.fg.opacity(0.03))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16)
+                    RoundedRectangle(cornerRadius: 14)
                         .strokeBorder(active ? CBColors.accent : CBColors.hair, lineWidth: active ? 1.5 : 0.5)
                 )
         )
@@ -98,18 +98,18 @@ struct AppearanceScreen: View {
 
     private var accentGroup: some View {
         SettingsGroup(label: "Accent") {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 ForEach(accentSwatches, id: \.self) { hex in
                     let selected = hex == prefs.accentHex
                     Button { prefs.accentHex = hex } label: {
                         Circle()
-                            .fill(Color(hex: UInt32(hex, radix: 16) ?? 0x217CE5))
+                            .fill(Color(hex: UInt32(hex, radix: 16) ?? 0xB4A5F5))
                             .frame(width: 34, height: 34)
                             .overlay(
                                 Circle().strokeBorder(.white, lineWidth: selected ? 2 : 0)
                             )
                             .shadow(
-                                color: selected ? Color(hex: UInt32(hex, radix: 16) ?? 0x217CE5).opacity(0.6) : .clear,
+                                color: selected ? Color(hex: UInt32(hex, radix: 16) ?? 0xB4A5F5).opacity(0.6) : .clear,
                                 radius: 6
                             )
                     }
@@ -117,7 +117,7 @@ struct AppearanceScreen: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
+            .padding(.vertical, 16)
             .padding(.horizontal, 16)
         }
     }
@@ -245,7 +245,7 @@ private struct QuietHoursTimeRow: View {
                 action: { withAnimation(CBMotion.fast) { expanded.toggle() } }
             ) {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.cb(size: 12, weight: .semibold))
                     .foregroundStyle(CBColors.muted)
             }
             if expanded {
@@ -350,9 +350,9 @@ struct IntegrationsSettingsScreen: View {
                     }
                     if let loadError {
                         Text(loadError)
-                            .font(.system(size: 12))
+                            .font(.cb(size: 12))
                             .foregroundStyle(CBColors.warning)
-                            .padding(.horizontal, 22)
+                            .padding(.horizontal, 24)
                             .padding(.top, 8)
                     }
 
@@ -374,11 +374,11 @@ struct IntegrationsSettingsScreen: View {
                 .controlSize(.small)
                 .tint(CBColors.muted)
             Text(hasLoadedOnce ? "Refreshing connection status" : "Checking connection status")
-                .font(.system(size: 12))
+                .font(.cb(size: 12))
                 .foregroundStyle(CBColors.muted)
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 10)
+        .padding(.horizontal, 24)
+        .padding(.top, 12)
     }
 
     private func providerSection(_ provider: IntegrationProvider) -> some View {
@@ -414,11 +414,11 @@ struct IntegrationsSettingsScreen: View {
             action: action,
             leading: {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.white)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 9)
-                                .strokeBorder(Color.white.opacity(0.85), lineWidth: 0.5)
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(CBColors.fg.opacity(0.85), lineWidth: 0.5)
                         )
                     Image(provider.assetName)
                         .resizable()
@@ -503,11 +503,11 @@ struct IntegrationsSettingsScreen: View {
                 if disconnectingProvider == provider {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(Color(hex: 0xfca5a5))
+                        .tint(CBColors.destructive)
                 } else {
                     Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(Color(hex: 0xfca5a5))
+                        .font(.cb(size: 12, weight: .bold))
+                        .foregroundStyle(CBColors.destructive)
                 }
             }
             .frame(width: 32, height: 32)
@@ -542,7 +542,7 @@ struct IntegrationsSettingsScreen: View {
                 trailing: {
                     if canConfigureProviderControls {
                         Image(systemName: enabled ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 18))
+                            .font(.cb(size: 18))
                             .foregroundStyle(enabled ? CBColors.accent : CBColors.muted)
                     } else if enabled {
                         SettingsCheckmark(selected: true)
@@ -654,7 +654,7 @@ struct IntegrationsSettingsScreen: View {
                         if canConfigureProviderControls {
                             Button { deleteSlackMonitor(monitor) } label: {
                                 Image(systemName: "trash")
-                                    .font(.system(size: 14))
+                                    .font(.cb(size: 14))
                                     .foregroundStyle(CBColors.record)
                             }
                             .buttonStyle(.cbPress(scale: 0.9, pressedOpacity: 0.82))
@@ -1068,17 +1068,17 @@ struct PermissionsScreen: View {
 func pageHeader(_ title: String, subtitle: String?) -> some View {
     VStack(alignment: .leading, spacing: 6) {
         Text(title)
-            .font(.system(size: 28, weight: .bold))
+            .font(.cb(size: 28, weight: .bold))
             .tracking(-0.6)
             .foregroundStyle(CBColors.fg)
         if let subtitle {
             Text(subtitle)
-                .font(.system(size: 13))
+                .font(.cb(size: 13))
                 .foregroundStyle(CBColors.muted)
                 .lineSpacing(3)
         }
     }
-    .padding(.horizontal, 22)
+    .padding(.horizontal, 24)
     .padding(.top, 12)
     .padding(.bottom, 20)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1164,7 +1164,7 @@ struct BillingScreen: View {
     /// bars showing meetings and AI actions usage against the free quota.
     private func usageGroup(_ e: BillingEntitlementResponse) -> some View {
         SettingsGroup(label: "Current usage") {
-            VStack(spacing: 14) {
+            VStack(spacing: 16) {
                 usageBar(
                     title: "Meetings",
                     used: e.usage.meetingsUsed,
@@ -1177,7 +1177,7 @@ struct BillingScreen: View {
                 )
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(.vertical, 16)
         }
     }
 
@@ -1186,17 +1186,17 @@ struct BillingScreen: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.cb(size: 12, weight: .medium))
                     .foregroundStyle(CBColors.fg)
                 Spacer()
                 Text("\(used) / \(limit)")
-                    .font(.system(size: 12).monospacedDigit())
+                    .font(.cbMono(size: 12))
                     .foregroundStyle(CBColors.muted)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color.white.opacity(0.06))
+                        .fill(CBColors.fg.opacity(0.06))
                     Capsule()
                         .fill(CBColors.accent)
                         .frame(width: max(2, geo.size.width * pct))
@@ -1213,7 +1213,7 @@ struct BillingScreen: View {
         return SettingsGroup(label: "Recommended") {
             HStack(spacing: 12) {
                 Image(systemName: "person.3.fill")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.cb(size: 15, weight: .semibold))
                     .foregroundStyle(CBColors.accent)
                     .frame(width: 30, height: 30)
                     .background(
@@ -1226,10 +1226,10 @@ struct BillingScreen: View {
                     )
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Your team size requires \(displayTierLabel(target))")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.cb(size: 13, weight: .semibold))
                         .foregroundStyle(CBColors.fg)
                     Text("\(e.acceptedMemberCount) active · \(e.pendingInviteCount) pending")
-                        .font(.system(size: 11))
+                        .font(.cb(size: 11))
                         .foregroundStyle(CBColors.muted)
                 }
                 Spacer()
@@ -1243,7 +1243,7 @@ struct BillingScreen: View {
         SettingsGroup(label: "Current plan") {
             HStack(spacing: 12) {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.cb(size: 18, weight: .semibold))
                     .foregroundStyle(CBColors.accent)
                     .frame(width: 38, height: 38)
                     .background(
@@ -1256,10 +1256,10 @@ struct BillingScreen: View {
                     )
                 VStack(alignment: .leading, spacing: 2) {
                     Text(s.displayTier)
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.cb(size: 16, weight: .bold))
                         .foregroundStyle(CBColors.fg)
                     Text(planSubtitle(s))
-                        .font(.system(size: 12))
+                        .font(.cb(size: 12))
                         .foregroundStyle(CBColors.muted)
                 }
                 Spacer()
@@ -1270,7 +1270,7 @@ struct BillingScreen: View {
                 )
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(.vertical, 16)
         }
     }
 

@@ -217,6 +217,10 @@ struct CollabuteApp: App {
         switch newState {
         case .signedIn(let user):
             updateCacheOwner(user)
+            #if DEBUG
+            // The fake preview session has no tokens: skip sockets and the push prompt.
+            if ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] == "1" { return }
+            #endif
             Task {
                 await realtime.connect()
                 await pushService.requestAndRegister()

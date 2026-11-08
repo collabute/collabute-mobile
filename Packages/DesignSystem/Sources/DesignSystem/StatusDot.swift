@@ -33,7 +33,7 @@ public struct StatusDot: View {
     }
 
     public var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Circle()
                 .fill(status.color)
                 .frame(width: 6, height: 6)
@@ -47,7 +47,7 @@ public struct StatusDot: View {
                 )
                 .onAppear { if status == .processing { pulse = true } }
             Text(status.label)
-                .font(.system(size: 11))
+                .font(.cb(size: 11))
                 .foregroundStyle(CBColors.muted)
         }
     }

@@ -11,23 +11,27 @@ public struct ChatHomeScreen: View {
     }
 
     public var body: some View {
+        let phase = CBDayPhase.current()
+        let onField = session.messages.isEmpty
         NavigationStack {
             VStack(spacing: 0) {
                 BigHeader(
-                    "Collabute",
-                    subtitle: "Ask across every meeting, transcript and task"
+                    onField ? Self.greeting(for: phase) : "Collabute",
+                    subtitle: onField
+                        ? (session.emptyStateHeadline ?? "Ask across every meeting, transcript and task")
+                        : "Ask across every meeting, transcript and task",
+                    ink: onField ? phase.ink : CBColors.fg,
+                    inkMuted: onField ? phase.inkMuted : CBColors.muted
                 ) {
                     GlassPillButton(systemImage: "ellipsis") { showOptions = true }
                 }
+                .padding(.top, onField ? CBSpacing.l : 0)
 
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(spacing: 14) {
+                        VStack(spacing: 16) {
                             ForEach(session.messages) { m in
                                 MessageBubble(message: m).id(m.id)
-                            }
-                            if session.messages.isEmpty, let headline = session.emptyStateHeadline {
-                                emptyState(headline)
                             }
                             Color.clear.frame(height: 8).id(Self.bottomAnchor)
                         }
@@ -65,7 +69,19 @@ public struct ChatHomeScreen: View {
                 .padding(.top, 6)
                 .padding(.bottom, 8)
             }
-            .background(CBColors.bg.ignoresSafeArea())
+            .background(alignment: .top) {
+                ZStack(alignment: .top) {
+                    CBColors.bg
+                    // The field greets you on an empty conversation, like desktop Home.
+                    if onField {
+                        CBLandscape(phase: phase)
+                            .frame(height: 520)
+                            .transition(.opacity)
+                    }
+                }
+                .ignoresSafeArea()
+                .animation(CBMotion.fast, value: onField)
+            }
             .toolbar(.hidden, for: .navigationBar)
             .confirmationDialog("Options", isPresented: $showOptions, titleVisibility: .visible) {
                 Button("Clear conversation", role: .destructive) {
@@ -83,26 +99,19 @@ public struct ChatHomeScreen: View {
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .presentationBackground(Color(white: 0.07))
+                .presentationBackground(CBColors.cardElev)
             }
         }
     }
 
     private static let bottomAnchor = "chat-bottom"
 
-    private func emptyState(_ headline: String) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 28))
-                .foregroundStyle(CBColors.accent)
-            Text(headline)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(CBColors.fg)
-                .multilineTextAlignment(.center)
+    private static func greeting(for phase: CBDayPhase) -> String {
+        switch phase {
+        case .dawn, .morning: return "Good morning"
+        case .afternoon:      return "Good afternoon"
+        case .evening, .night: return "Good evening"
         }
-        .padding(.top, 40)
-        .padding(.horizontal, 36)
-        .frame(maxWidth: .infinity)
     }
 
     private var suggestionRail: some View {
@@ -114,14 +123,14 @@ public struct ChatHomeScreen: View {
                             Image(systemName: s.icon)
                                 .foregroundStyle(CBColors.accent)
                             Text(s.label)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(CBColors.fg)
                         }
-                        .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
+                        .font(.cb(size: 13, weight: .medium))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
                     }
                     .buttonStyle(.cbPress(scale: 0.965, pressedOpacity: 0.86))
-                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
+                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
                 }
             }
             .padding(.horizontal, 12)
@@ -130,29 +139,29 @@ public struct ChatHomeScreen: View {
     }
 
     private func errorBanner(_ message: String) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(Color(hex: 0xfca5a5))
+                .font(.cb(size: 12))
+                .foregroundStyle(CBColors.destructive)
             Text(message)
-                .font(.system(size: 12))
-                .foregroundStyle(Color(hex: 0xfca5a5))
+                .font(.cb(size: 12))
+                .foregroundStyle(CBColors.destructive)
                 .lineLimit(2)
             Spacer()
             Button("Retry") { session.retry() }
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
+                .font(.cb(size: 12, weight: .semibold))
+                .foregroundStyle(CBColors.onAccent)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(CBColors.accent, in: Capsule())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .background(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: 10)
                 .fill(CBColors.record.opacity(0.12))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12)
+                    RoundedRectangle(cornerRadius: 10)
                         .strokeBorder(CBColors.record.opacity(0.3), lineWidth: 0.5)
                 )
         )
@@ -177,7 +186,7 @@ private struct ChatHistorySheet: View {
                         VStack(alignment: .leading, spacing: 12) {
                             if let conversationId {
                                 Text("Conversation \(conversationId)")
-                                    .font(.system(size: 11, weight: .medium))
+                                    .font(.cb(size: 11, weight: .medium))
                                     .foregroundStyle(CBColors.muted)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
@@ -189,7 +198,7 @@ private struct ChatHistorySheet: View {
                             }
                         }
                         .padding(.horizontal, 16)
-                        .padding(.top, 18)
+                        .padding(.top, 20)
                         .padding(.bottom, 28)
                     }
                     .scrollDismissesKeyboard(.interactively)
@@ -206,38 +215,38 @@ private struct ChatHistorySheet: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("History")
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(.white)
+                    .font(.cb(size: 20, weight: .bold))
+                    .foregroundStyle(CBColors.fg)
                 Text("\(messages.count) message\(messages.count == 1 ? "" : "s")")
-                    .font(.system(size: 12))
+                    .font(.cb(size: 12))
                     .foregroundStyle(CBColors.muted)
             }
             Spacer()
             Button { dismiss() } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .font(.cb(size: 13, weight: .semibold))
+                    .foregroundStyle(CBColors.fg)
                     .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(0.08), in: Circle())
+                    .background(CBColors.fg.opacity(0.08), in: Circle())
             }
             .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
         }
         .padding(.horizontal, 16)
-        .padding(.top, 10)
+        .padding(.top, 12)
         .padding(.bottom, 12)
         .background(CBColors.bg)
     }
 
     private var emptyHistory: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Image(systemName: "clock")
-                .font(.system(size: 28))
+                .font(.cb(size: 28))
                 .foregroundStyle(CBColors.muted)
             Text("No conversation history")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.cb(size: 15, weight: .semibold))
                 .foregroundStyle(CBColors.fg)
             Text("Messages from this chat will appear here.")
-                .font(.system(size: 12))
+                .font(.cb(size: 12))
                 .foregroundStyle(CBColors.muted)
         }
         .multilineTextAlignment(.center)
@@ -249,29 +258,29 @@ private struct ChatHistorySheet: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(message.role == .user ? "You" : "Collabute")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.cb(size: 12, weight: .semibold))
                     .foregroundStyle(message.role == .user ? CBColors.accent : CBColors.mutedStrong)
                 Text(message.createdAt.formatted(date: .omitted, time: .shortened))
-                    .font(.system(size: 11))
+                    .font(.cb(size: 11))
                     .foregroundStyle(CBColors.muted)
                 if message.isStreaming {
                     Text("Streaming")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.cb(size: 10, weight: .medium))
                         .foregroundStyle(CBColors.warning)
                 }
             }
             Text(message.text.isEmpty ? "No content yet." : message.text)
-                .font(.system(size: 13.5))
+                .font(.cb(size: 13.5))
                 .foregroundStyle(CBColors.fgSoft)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 14)
-                .fill(Color.white.opacity(0.045))
+                .fill(CBColors.fg.opacity(0.045))
                 .overlay(
                     RoundedRectangle(cornerRadius: 14)
                         .strokeBorder(CBColors.hair, lineWidth: 0.5)

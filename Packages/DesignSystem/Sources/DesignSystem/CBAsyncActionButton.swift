@@ -44,21 +44,20 @@ public struct CBAsyncActionButton: View {
             HStack(spacing: compact ? 6 : 8) {
                 icon
                 Text(currentTitle)
-                    .font(.system(size: compact ? 12 : 15, weight: .semibold))
+                    .font(.cb(size: compact ? 12 : 15, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(CBColors.bg)
             .frame(maxWidth: compact ? nil : .infinity)
             .padding(.horizontal, compact ? 12 : 16)
             .padding(.vertical, compact ? 6 : 14)
-            .background(tint, in: RoundedRectangle(cornerRadius: compact ? 999 : 16, style: .continuous))
+            .background(tint, in: RoundedRectangle(cornerRadius: compact ? CBRadius.pill : CBRadius.s, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: compact ? 999 : 16, style: .continuous)
+                RoundedRectangle(cornerRadius: compact ? CBRadius.pill : CBRadius.s, style: .continuous)
                     .strokeBorder(tint.opacity(phase == .idle ? 0.35 : 0.5), lineWidth: 0.5)
                     .allowsHitTesting(false)
             }
-            .shadow(color: tint.opacity(compact ? 0 : 0.28), radius: compact ? 0 : 14, y: compact ? 0 : 8)
             .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
             .animation(reduceMotion ? .linear(duration: 0.01) : CBMotion.fast, value: phase)
         }
@@ -73,17 +72,17 @@ public struct CBAsyncActionButton: View {
         case .loading:
             ProgressView()
                 .controlSize(.small)
-                .tint(.white)
+                .tint(CBColors.bg)
         case .success:
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: compact ? 13 : 15, weight: .semibold))
+                .font(.cb(size: compact ? 13 : 15, weight: .semibold))
         case .failure:
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: compact ? 13 : 15, weight: .semibold))
+                .font(.cb(size: compact ? 13 : 15, weight: .semibold))
         case .idle:
             if let systemImage {
                 Image(systemName: systemImage)
-                    .font(.system(size: compact ? 13 : 15, weight: .semibold))
+                    .font(.cb(size: compact ? 13 : 15, weight: .semibold))
             }
         }
     }
@@ -99,7 +98,7 @@ public struct CBAsyncActionButton: View {
 
     private var tint: Color {
         switch phase {
-        case .idle, .loading: return CBColors.accent
+        case .idle, .loading: return CBColors.fg
         case .success: return CBColors.success
         case .failure: return CBColors.warning
         }

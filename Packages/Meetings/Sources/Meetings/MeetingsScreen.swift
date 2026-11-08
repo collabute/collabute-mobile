@@ -89,19 +89,23 @@ public struct MeetingsScreen: View {
             case .failed(let msg):
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 32))
+                        .font(.cb(size: 32))
                         .foregroundStyle(CBColors.warning)
                     Text(msg)
-                        .font(.system(size: 14))
+                        .font(.cb(size: 14))
                         .foregroundStyle(CBColors.muted)
                         .multilineTextAlignment(.center)
+                    #if DEBUG
                     Text("API: \(CBEnvironment.apiURL.absoluteString)")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.cbMono(size: 11))
                         .foregroundStyle(CBColors.mutedStrong)
                         .padding(.horizontal, 20)
+                    #endif
                     Button("Try again") { Task { await store.refresh() } }
-                        .buttonStyle(.borderedProminent)
-                        .tint(CBColors.accent)
+                        .font(.cb(size: 14, weight: .semibold))
+                        .foregroundStyle(CBColors.onAccent)
+                        .padding(.horizontal, 20).padding(.vertical, 12)
+                        .background(CBColors.accent, in: RoundedRectangle(cornerRadius: CBRadius.s))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .loaded:
@@ -146,22 +150,22 @@ public struct MeetingsScreen: View {
                 .controlSize(.small)
                 .tint(CBColors.muted)
             Text("Refreshing meetings")
-                .font(.system(size: 12))
+                .font(.cb(size: 12))
                 .foregroundStyle(CBColors.muted)
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 20)
     }
 
     private func refreshErrorLine(_ message: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.cb(size: 12, weight: .semibold))
             Text(message)
-                .font(.system(size: 12))
+                .font(.cb(size: 12))
                 .lineLimit(2)
         }
         .foregroundStyle(CBColors.warning)
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 20)
     }
 
     private var filteredGroups: [MeetingGroup] {
@@ -180,11 +184,11 @@ public struct MeetingsScreen: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 17))
+                            .font(.cb(size: 17))
                             .foregroundStyle(CBColors.muted)
                         TextField("Search meetings…", text: $searchQuery)
-                            .font(.system(size: 17))
-                            .foregroundStyle(.white)
+                            .font(.cb(size: 17))
+                            .foregroundStyle(CBColors.fg)
                         if !searchQuery.isEmpty {
                             Button {
                                 searchQuery = ""
@@ -192,7 +196,7 @@ public struct MeetingsScreen: View {
                                 searchError = nil
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 20))
+                                    .font(.cb(size: 20))
                                     .foregroundStyle(CBColors.muted)
                             }
                         }
@@ -218,7 +222,7 @@ public struct MeetingsScreen: View {
                                     .padding(.top, 60)
                             } else if let searchError {
                                 Text(searchError)
-                                    .font(.system(size: 15))
+                                    .font(.cb(size: 15))
                                     .foregroundStyle(CBColors.muted)
                                     .multilineTextAlignment(.center)
                                     .frame(maxWidth: .infinity)
@@ -230,7 +234,7 @@ public struct MeetingsScreen: View {
                                 )
                             } else {
                                 Text("No meetings found")
-                                    .font(.system(size: 15))
+                                    .font(.cb(size: 15))
                                     .foregroundStyle(CBColors.muted)
                                     .frame(maxWidth: .infinity)
                                     .padding(.top, 60)
@@ -296,9 +300,9 @@ public struct MeetingsScreen: View {
 
     private var recordCTA: some View {
         Button(action: { recordingSession = makeRecordingSession() }) {
-            HStack(spacing: 14) {
+            HStack(spacing: 16) {
                 ZStack {
-                    Circle().fill(Color.white.opacity(0.04))
+                    Circle().fill(CBColors.fg.opacity(0.04))
                         .frame(width: 44, height: 44)
                         .overlay(Circle().strokeBorder(CBColors.hair, lineWidth: 0.5))
                     Circle()
@@ -308,18 +312,18 @@ public struct MeetingsScreen: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Capture a meeting")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .font(.cb(size: 15, weight: .semibold))
+                        .foregroundStyle(CBColors.fg)
                     Text("Tap to start recording")
-                        .font(.system(size: 12))
+                        .font(.cb(size: 12))
                         .foregroundStyle(CBColors.muted)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.cb(size: 12, weight: .semibold))
                     .foregroundStyle(CBColors.muted)
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 20)
             .padding(.vertical, 16)
             .background(
                 RoundedRectangle(cornerRadius: CBRadius.l)
@@ -347,16 +351,16 @@ public struct MeetingsScreen: View {
             } label: {
                 HStack(spacing: 8) {
                     Text(group.label.uppercased())
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.cb(size: 13, weight: .bold))
                         .tracking(0.4)
                         .foregroundStyle(CBColors.mutedStrong)
                     Text("\(group.items.count)")
-                        .font(.system(size: 11))
+                        .font(.cb(size: 11))
                         .foregroundStyle(CBColors.muted)
                     Spacer(minLength: 8)
                     if allowsCollapse {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.cb(size: 11, weight: .bold))
                             .foregroundStyle(CBColors.muted)
                             .rotationEffect(.degrees(isCollapsed ? -90 : 0))
                     }
@@ -377,7 +381,7 @@ public struct MeetingsScreen: View {
                         .buttonStyle(.cbPress(scale: 0.99, pressedOpacity: 0.92))
                         if idx < group.items.count - 1 {
                             Rectangle().fill(CBColors.hair).frame(height: 0.5)
-                                .padding(.leading, 66)
+                                .padding(.leading, 64)
                         }
                     }
                 }
@@ -398,30 +402,30 @@ public struct MeetingsScreen: View {
     // MARK: - State views
 
     private var loadingPlaceholder: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             ProgressView().controlSize(.regular).tint(CBColors.accent)
             Text("Loading meetings…")
-                .font(.system(size: 13))
+                .font(.cb(size: 13))
                 .foregroundStyle(CBColors.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func errorState(_ message: String) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 32))
+                .font(.cb(size: 32))
                 .foregroundStyle(CBColors.warning)
             Text(message)
-                .font(.system(size: 14))
+                .font(.cb(size: 14))
                 .foregroundStyle(CBColors.fgSoft)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
             Button("Try again") { Task { await store.refresh() } }
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 20).padding(.vertical, 10)
-                .background(CBColors.accent, in: RoundedRectangle(cornerRadius: 14))
+                .font(.cb(size: 14, weight: .semibold))
+                .foregroundStyle(CBColors.onAccent)
+                .padding(.horizontal, 20).padding(.vertical, 12)
+                .background(CBColors.accent, in: RoundedRectangle(cornerRadius: CBRadius.s))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -436,7 +440,7 @@ struct MeetingRowView: View {
             DateBadge(date: meeting.startDateForGrouping)
             VStack(alignment: .leading, spacing: 6) {
                 Text(meeting.displayTitle)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.cb(size: 15, weight: .semibold))
                     .foregroundStyle(CBColors.fg)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -444,18 +448,18 @@ struct MeetingRowView: View {
                     StatusDot(status: statusDotFor(meeting.status))
                     Text("·").foregroundStyle(CBColors.muted)
                     Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened))
-                        .font(.system(size: 11))
+                        .font(.cb(size: 11))
                         .foregroundStyle(CBColors.muted)
                     if meeting.taskCount > 0 {
                         Text("·").foregroundStyle(CBColors.muted)
                         Text("\(meeting.taskCount) task\(meeting.taskCount == 1 ? "" : "s")")
-                            .font(.system(size: 11))
+                            .font(.cb(size: 11))
                             .foregroundStyle(CBColors.mutedStrong)
                     }
                 }
                 if let snippet = meeting.search?.snippet, !snippet.isEmpty {
                     Text(snippet)
-                        .font(.system(size: 12))
+                        .font(.cb(size: 12))
                         .foregroundStyle(CBColors.muted)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
@@ -464,8 +468,8 @@ struct MeetingRowView: View {
             Spacer(minLength: 4)
             AvatarStack(names: (meeting.participantsPreview ?? []).compactMap(\.displayName))
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 11)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
         .contentShape(Rectangle())
     }
 

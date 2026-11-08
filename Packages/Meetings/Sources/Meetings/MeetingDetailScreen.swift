@@ -227,7 +227,7 @@ public struct MeetingDetailScreen: View {
                 GlassPillButton(systemImage: "ellipsis") { showMoreMenu = true }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .confirmationDialog("Options", isPresented: $showMoreMenu, titleVisibility: .visible) {
             Button("Regenerate overview") { Task { await regenerateSummary() } }
             Button("Rename") {
@@ -257,13 +257,13 @@ public struct MeetingDetailScreen: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(headerStatusColor)
                     .frame(width: 6, height: 6)
                 Text(headerStatusLabel)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.cb(size: 11, weight: .semibold))
                     .tracking(0.3)
                     .foregroundStyle(CBColors.muted)
             }
@@ -272,9 +272,9 @@ public struct MeetingDetailScreen: View {
             Group {
                 if let title = meeting.title, !title.isEmpty {
                     Text(title)
-                        .font(.system(size: 24, weight: .bold))
+                        .font(.cb(size: 24, weight: .bold))
                         .tracking(-0.5)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(CBColors.fg)
                         .lineLimit(3)
                         .transition(.opacity)
                 } else {
@@ -292,12 +292,12 @@ public struct MeetingDetailScreen: View {
                 )
                 Text("·").foregroundStyle(CBColors.muted)
                 Text("\(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)) · \(durationLabel)")
-                    .font(.system(size: 12))
+                    .font(.cb(size: 12))
                     .foregroundStyle(CBColors.muted)
             }
         }
         .padding(.horizontal, detailContentInset)
-        .padding(.top, 14)
+        .padding(.top, 16)
     }
 
     private var headerStatusLabel: String {
@@ -335,7 +335,7 @@ public struct MeetingDetailScreen: View {
             Spacer()
         }
         .padding(.horizontal, detailContentInset)
-        .padding(.top, 14)
+        .padding(.top, 16)
         .overlay(alignment: .bottom) {
             Rectangle().fill(CBColors.hair).frame(height: 0.5)
         }
@@ -348,20 +348,20 @@ public struct MeetingDetailScreen: View {
         } label: {
             HStack(spacing: 6) {
                 Text(t.label)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(tab == t ? .white : CBColors.muted)
+                    .font(.cb(size: 13, weight: .semibold))
+                    .foregroundStyle(tab == t ? CBColors.fg : CBColors.muted)
                 if t == .tasks && meeting.taskCount > 0 {
                     Text("\(meeting.taskCount)")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(tab == t ? .white : CBColors.mutedStrong)
+                        .font(.cb(size: 10, weight: .bold))
+                        .foregroundStyle(tab == t ? CBColors.onAccent : CBColors.mutedStrong)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
                         .background(
-                            Capsule().fill(tab == t ? CBColors.accent : Color.white.opacity(0.08))
+                            Capsule().fill(tab == t ? CBColors.accent : CBColors.fg.opacity(0.08))
                         )
                 }
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, 12)
             .overlay(alignment: .bottom) {
                 if tab == t {
                     Rectangle()
@@ -377,11 +377,11 @@ public struct MeetingDetailScreen: View {
     @ViewBuilder
     private var bodyView: some View {
         ScrollView {
-            VStack(spacing: 14) {
+            VStack(spacing: 16) {
                 switch tab {
-                case .summary:    summaryView.padding(.top, 14)
-                case .transcript: transcriptView.padding(.top, 14)
-                case .tasks:      tasksView.padding(.top, 14)
+                case .summary:    summaryView.padding(.top, 16)
+                case .transcript: transcriptView.padding(.top, 16)
+                case .tasks:      tasksView.padding(.top, 16)
                 }
                 Color.clear.frame(height: 120)
             }
@@ -391,30 +391,30 @@ public struct MeetingDetailScreen: View {
     // MARK: - Body sections
 
     private var summaryView: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             GlassSurface(radius: CBRadius.l) {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 8) {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 12))
+                            .font(.cb(size: 12))
                             .foregroundStyle(CBColors.muted)
                         Text("OVERVIEW")
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.cb(size: 11, weight: .bold))
                             .tracking(0.5)
                             .foregroundStyle(CBColors.muted)
                         Spacer()
                         if isOverviewStreaming {
-                            HStack(spacing: 5) {
+                            HStack(spacing: 4) {
                                 ProgressView()
                                     .tint(CBColors.accent)
                                     .controlSize(.small)
                                 Text("Streaming…")
-                                    .font(.system(size: 11, weight: .medium))
+                                    .font(.cb(size: 11, weight: .medium))
                                     .foregroundStyle(CBColors.accent)
                             }
                         } else if (isProcessing || isTranscriptReady) && displayBrief == nil {
                             Text("Generating…")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.cb(size: 11, weight: .medium))
                                 .foregroundStyle(CBColors.warning)
                         }
                     }
@@ -425,7 +425,7 @@ public struct MeetingDetailScreen: View {
                             // bullet lists, and links render properly.
                             // Fallback to plain text on malformed input.
                             Text(briefAttributed(brief))
-                                .font(.system(size: 14.5))
+                                .font(.cb(size: 14.5))
                                 .foregroundStyle(CBColors.fg)
                                 .lineSpacing(4)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -445,13 +445,13 @@ public struct MeetingDetailScreen: View {
             }
             if let overviewError = overviewState?.errorMessage {
                 Text(overviewError)
-                    .font(.system(size: 12))
+                    .font(.cb(size: 12))
                     .foregroundStyle(CBColors.warning)
                     .padding(.horizontal, 4)
             }
             if let error = errorMessage {
                 Text(error)
-                    .font(.system(size: 12))
+                    .font(.cb(size: 12))
                     .foregroundStyle(CBColors.warning)
                     .padding(.horizontal, 4)
             }
@@ -463,7 +463,7 @@ public struct MeetingDetailScreen: View {
     private var transcriptView: some View {
         if let transcript, !transcript.segments.isEmpty {
             let turns = Self.sentenceTurns(from: Self.groupTurns(transcript.segments))
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 20) {
                 ForEach(turns) { turn in
                     transcriptTurnBubble(turn)
                 }
@@ -477,7 +477,7 @@ public struct MeetingDetailScreen: View {
             // back into turns so the bubble layout still works; if the format
             // doesn't match, fall back to plain paragraphs.
             if let turns = Self.parseFullTextTurns(transcript.fullText) {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 20) {
                     ForEach(Self.sentenceTurns(from: turns)) { turn in
                         transcriptTurnBubble(turn)
                     }
@@ -491,15 +491,15 @@ public struct MeetingDetailScreen: View {
             // Completed meeting that genuinely has no speech segments
             // (short/silent recording, mic muted, etc). Distinct from the
             // still-processing state below.
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 Image(systemName: "mic.slash")
-                    .font(.system(size: 26))
+                    .font(.cb(size: 26))
                     .foregroundStyle(CBColors.muted)
                 Text("No speech detected")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.cb(size: 14, weight: .medium))
                     .foregroundStyle(CBColors.fg)
                 Text("The meeting finished without any transcribed audio.")
-                    .font(.system(size: 12))
+                    .font(.cb(size: 12))
                     .foregroundStyle(CBColors.muted)
                     .multilineTextAlignment(.center)
             }
@@ -508,12 +508,12 @@ public struct MeetingDetailScreen: View {
             .transition(.opacity)
         } else {
             // Skeleton rows while we wait for the backend to flush segments.
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 16) {
                 ForEach(0..<3, id: \.self) { _ in transcriptSkeletonRow }
                 HStack(spacing: 6) {
                     ProgressView().tint(CBColors.muted).controlSize(.small)
                     Text(isTranscriptReady ? "Loading transcript…" : "Listening for the latest segments…")
-                        .font(.system(size: 11))
+                        .font(.cb(size: 11))
                         .foregroundStyle(CBColors.muted)
                 }
                 .padding(.top, 4)
@@ -531,7 +531,7 @@ public struct MeetingDetailScreen: View {
         return VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, line in
                 Text(line)
-                    .font(.system(size: 14))
+                    .font(.cb(size: 14))
                     .foregroundStyle(CBColors.fgSoft)
                     .lineSpacing(4)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -544,7 +544,7 @@ public struct MeetingDetailScreen: View {
     private var transcriptSkeletonRow: some View {
         HStack(alignment: .top, spacing: 12) {
             Circle()
-                .fill(Color.white.opacity(0.06))
+                .fill(CBColors.fg.opacity(0.06))
                 .frame(width: 32, height: 32)
             VStack(alignment: .leading, spacing: 6) {
                 SkeletonBlock(height: 12, cornerRadius: 3).frame(maxWidth: 90)
@@ -735,7 +735,7 @@ public struct MeetingDetailScreen: View {
 
     private func transcriptTurnBubble(_ turn: TranscriptTurn) -> some View {
         let duration = max(0, turn.endTime - turn.startTime)
-        return HStack(alignment: .top, spacing: 10) {
+        return HStack(alignment: .top, spacing: 12) {
             Avatar(
                 name: turn.speakerLabel ?? "?",
                 size: 32,
@@ -745,28 +745,28 @@ public struct MeetingDetailScreen: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Text(turn.speakerLabel ?? "Unknown")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .font(.cb(size: 13, weight: .semibold))
+                            .foregroundStyle(CBColors.fg)
                         Text(timestamp(turn.startTime))
-                            .font(.system(size: 10))
+                            .font(.cbMono(size: 11))
                             .foregroundStyle(CBColors.muted)
                             .monospacedDigit()
                         Spacer(minLength: 8)
                         if duration >= 1 {
                             Text(durationLabel(duration))
-                                .font(.system(size: 10, weight: .medium))
+                                .font(.cbMono(size: 11))
                                 .foregroundStyle(CBColors.muted)
                                 .monospacedDigit()
                         }
                     }
                     Text(turn.text)
-                        .font(.system(size: 14))
+                        .font(.cb(size: 14))
                         .foregroundStyle(CBColors.fgSoft)
                         .lineSpacing(4)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
         }
@@ -798,19 +798,19 @@ public struct MeetingDetailScreen: View {
     }
 
     private var tasksView: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             if meeting.taskCount == 0 {
                 Text("No tasks captured from this meeting.")
-                    .font(.system(size: 13))
+                    .font(.cb(size: 13))
                     .foregroundStyle(CBColors.muted)
                     .padding(.top, 20)
             } else {
                 Text("\(meeting.taskCount) task\(meeting.taskCount == 1 ? "" : "s") extracted")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.cb(size: 13, weight: .medium))
                     .foregroundStyle(CBColors.mutedStrong)
                     .padding(.top, 20)
                 Text("Tasks are managed in your connected task tracker (Linear, Jira, etc). Open the desktop app to review and assign them.")
-                    .font(.system(size: 12))
+                    .font(.cb(size: 12))
                     .foregroundStyle(CBColors.muted)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 20)
@@ -828,20 +828,20 @@ public struct MeetingDetailScreen: View {
                 GlassSurface(radius: CBRadius.xl) {
                     HStack(spacing: 12) {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 14))
+                            .font(.cb(size: 14))
                             .foregroundStyle(CBColors.mutedStrong)
                         Text("Ask about this meeting…")
-                            .font(.system(size: 13.5))
+                            .font(.cb(size: 13.5))
                             .foregroundStyle(CBColors.muted)
                         Spacer()
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .font(.cb(size: 13, weight: .semibold))
+                            .foregroundStyle(CBColors.onAccent)
                             .frame(width: 30, height: 30)
                             .background(CBColors.accent, in: Circle())
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 }
             }
             .buttonStyle(.cbPress(scale: 0.985, pressedOpacity: 0.9))
@@ -854,29 +854,29 @@ public struct MeetingDetailScreen: View {
     // MARK: - Loading
 
     private func actionNoticeBanner(_ notice: MeetingActionNotice) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             if notice.kind == .progress {
                 ProgressView()
                     .controlSize(.small)
                     .tint(CBColors.accent)
             } else {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.cb(size: 14, weight: .semibold))
                     .foregroundStyle(CBColors.success)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(notice.title)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.cb(size: 12, weight: .semibold))
                     .foregroundStyle(CBColors.fg)
                 Text(notice.message)
-                    .font(.system(size: 12))
+                    .font(.cb(size: 12))
                     .foregroundStyle(CBColors.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .background(CBColors.card.opacity(0.7), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)

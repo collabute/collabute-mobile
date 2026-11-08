@@ -24,7 +24,7 @@ public struct GlassSurface<Content: View>: View {
             .glassEffect(.regular, in: .rect(cornerRadius: radius))
             .overlay {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5)
+                    .strokeBorder(CBColors.fg.opacity(0.06), lineWidth: 0.5)
             }
     }
 
@@ -32,7 +32,7 @@ public struct GlassSurface<Content: View>: View {
         switch tint {
         case .neutral: return CBColors.card.opacity(0.55)
         case .accent:  return CBColors.accent.opacity(0.10)
-        case .warm:    return Color(hex: 0x503c37).opacity(0.3)
+        case .warm:    return CBTones.peach.opacity(0.10)
         }
     }
 }

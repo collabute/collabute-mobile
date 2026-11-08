@@ -46,12 +46,12 @@ struct SettingsRow<Trailing: View, Leading: View>: View {
         HStack(spacing: 12) {
             if let systemImage {
                 Image(systemName: systemImage)
-                    .font(.system(size: 15))
-                    .foregroundStyle(danger ? Color(hex: 0xfca5a5) : CBColors.fgSoft)
+                    .font(.cb(size: 15))
+                    .foregroundStyle(danger ? CBColors.destructive : CBColors.fgSoft)
                     .frame(width: 30, height: 30)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(danger ? CBColors.record.opacity(0.12) : Color.white.opacity(0.05))
+                            .fill(danger ? CBColors.record.opacity(0.12) : CBColors.fg.opacity(0.05))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .strokeBorder(CBColors.hair, lineWidth: 0.5)
@@ -63,11 +63,11 @@ struct SettingsRow<Trailing: View, Leading: View>: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(danger ? Color(hex: 0xfca5a5) : CBColors.fg)
+                    .font(.cb(size: 15, weight: .medium))
+                    .foregroundStyle(danger ? CBColors.destructive : CBColors.fg)
                 if let detail {
                     Text(detail)
-                        .font(.system(size: 12))
+                        .font(.cb(size: 12))
                         .foregroundStyle(CBColors.muted)
                         .lineLimit(1)
                 }
@@ -76,7 +76,7 @@ struct SettingsRow<Trailing: View, Leading: View>: View {
             trailing
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.vertical, 16)
         .contentShape(Rectangle())
     }
 }
@@ -101,10 +101,10 @@ struct SettingsGroup<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if let label {
                 Text(label.uppercased())
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.cb(size: 11, weight: .bold))
                     .tracking(0.4)
                     .foregroundStyle(CBColors.mutedStrong)
-                    .padding(.horizontal, 22)
+                    .padding(.horizontal, 24)
             }
             // Plain rounded container. We previously wrapped this in
             // GlassSurface — `.glassEffect` on iOS 26 silently ate the
@@ -123,20 +123,20 @@ struct SettingsGroup<Content: View>: View {
                     // card and absorbs every tap inside, making Buttons
                     // visually present but completely non-interactive.
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5)
+                        .strokeBorder(CBColors.fg.opacity(0.06), lineWidth: 0.5)
                         .allowsHitTesting(false)
                 )
                 .padding(.horizontal, 16)
             if let footer {
                 Text(footer)
-                    .font(.system(size: 11))
+                    .font(.cb(size: 11))
                     .foregroundStyle(CBColors.muted)
                     .lineSpacing(3)
-                    .padding(.horizontal, 22)
+                    .padding(.horizontal, 24)
                     .padding(.top, 4)
             }
         }
-        .padding(.bottom, 22)
+        .padding(.bottom, 24)
     }
 }
 
@@ -145,7 +145,7 @@ struct SettingsCheckmark: View {
     let selected: Bool
     var body: some View {
         Image(systemName: "checkmark")
-            .font(.system(size: 14, weight: .semibold))
+            .font(.cb(size: 14, weight: .semibold))
             .foregroundStyle(selected ? CBColors.accent : .clear)
     }
 }
@@ -154,7 +154,7 @@ struct SettingsCheckmark: View {
 struct SettingsChevron: View {
     var body: some View {
         Image(systemName: "chevron.right")
-            .font(.system(size: 12, weight: .semibold))
+            .font(.cb(size: 12, weight: .semibold))
             .foregroundStyle(CBColors.muted)
     }
 }
@@ -179,12 +179,12 @@ struct SettingsToggleRow: View {
         HStack(spacing: 12) {
             if let systemImage {
                 Image(systemName: systemImage)
-                    .font(.system(size: 15))
+                    .font(.cb(size: 15))
                     .foregroundStyle(CBColors.fgSoft)
                     .frame(width: 30, height: 30)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.white.opacity(0.05))
+                            .fill(CBColors.fg.opacity(0.05))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .strokeBorder(CBColors.hair, lineWidth: 0.5)
@@ -193,11 +193,11 @@ struct SettingsToggleRow: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.cb(size: 15, weight: .medium))
                     .foregroundStyle(CBColors.fg)
                 if let detail {
                     Text(detail)
-                        .font(.system(size: 12))
+                        .font(.cb(size: 12))
                         .foregroundStyle(CBColors.muted)
                         .lineLimit(1)
                 }
@@ -210,7 +210,7 @@ struct SettingsToggleRow: View {
                 .fixedSize()
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.vertical, 16)
     }
 }
 
@@ -223,12 +223,12 @@ struct SettingsTopBar: View {
             GlassPillButton(systemImage: "chevron.left", action: onBack)
             Spacer()
             Text(title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.cb(size: 15, weight: .semibold))
                 .foregroundStyle(CBColors.fg)
             Spacer()
             Color.clear.frame(width: 38, height: 38)  // balance
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.top, 4)
     }
 }
@@ -271,15 +271,15 @@ struct SettingsErrorCard: View {
     let retry: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 22))
+                .font(.cb(size: 22))
                 .foregroundStyle(CBColors.warning)
             Text(title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.cb(size: 15, weight: .semibold))
                 .foregroundStyle(CBColors.fg)
             Text(message)
-                .font(.system(size: 12))
+                .font(.cb(size: 12))
                 .foregroundStyle(CBColors.muted)
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)
@@ -287,7 +287,7 @@ struct SettingsErrorCard: View {
                 .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 24)
         .padding(.top, 40)
     }
 }
@@ -307,30 +307,30 @@ struct SettingsNoticeBanner: View {
     let notice: SettingsNotice
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 12) {
             Image(systemName: notice.kind == .success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.cb(size: 14, weight: .semibold))
                 .foregroundStyle(notice.kind == .success ? CBColors.success : CBColors.warning)
             VStack(alignment: .leading, spacing: 2) {
                 Text(notice.title)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.cb(size: 12, weight: .semibold))
                     .foregroundStyle(CBColors.fg)
                 Text(notice.message)
-                    .font(.system(size: 12))
+                    .font(.cb(size: 12))
                     .foregroundStyle(CBColors.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .background(CBColors.card.opacity(0.7), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(CBColors.hair, lineWidth: 0.5)
         )
         .padding(.horizontal, 16)
-        .padding(.bottom, 14)
+        .padding(.bottom, 16)
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
 }

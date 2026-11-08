@@ -51,7 +51,7 @@ struct Composer: View {
                     isFocused = false
                     dismissKeyboard()
                 }
-                .font(.system(size: 15, weight: .semibold))
+                .font(.cb(size: 15, weight: .semibold))
             }
         }
     }
@@ -61,10 +61,10 @@ struct Composer: View {
     private var plusButton: some View {
         Button {} label: {
             Image(systemName: "plus")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
+                .font(.cb(size: 16, weight: .semibold))
+                .foregroundStyle(CBColors.fg)
                 .frame(width: 34, height: 34)
-                .background(Color.white.opacity(0.08), in: Circle())
+                .background(CBColors.fg.opacity(0.08), in: Circle())
         }
         .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
     }
@@ -73,8 +73,8 @@ struct Composer: View {
         TextField(placeholder, text: $draft, axis: .vertical)
             .textFieldStyle(.plain)
             .focused($isFocused)
-            .font(.system(size: 15))
-            .foregroundStyle(.white)
+            .font(.cb(size: 15))
+            .foregroundStyle(CBColors.fg)
             .tint(CBColors.accent)
             .lineLimit(1...6)
             .frame(minHeight: 34)
@@ -92,13 +92,13 @@ struct Composer: View {
             }
         } label: {
             Image(systemName: isStreaming ? "stop.fill" : "arrow.up")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
+                .font(.cb(size: 15, weight: .semibold))
+                .foregroundStyle(CBColors.fg)
                 .frame(width: 34, height: 34)
                 .background(
                     (isStreaming ? AnyShapeStyle(CBColors.record)
                                  : (canSend ? AnyShapeStyle(CBColors.accent)
-                                            : AnyShapeStyle(Color.white.opacity(0.08)))),
+                                            : AnyShapeStyle(CBColors.fg.opacity(0.08)))),
                     in: Circle()
                 )
         }
@@ -110,16 +110,16 @@ struct Composer: View {
     private func attachChip(_ label: String) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "link")
-                .font(.system(size: 11))
+                .font(.cb(size: 11))
             Text(label)
-                .font(.system(size: 12, weight: .medium))
+                .font(.cb(size: 12, weight: .medium))
                 .lineLimit(1)
         }
         .foregroundStyle(CBColors.mutedStrong)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
         .background(
-            Capsule().fill(Color.white.opacity(0.06))
+            Capsule().fill(CBColors.fg.opacity(0.06))
                 .overlay(Capsule().strokeBorder(CBColors.hair, lineWidth: 0.5))
         )
         .frame(maxWidth: .infinity, alignment: .leading)

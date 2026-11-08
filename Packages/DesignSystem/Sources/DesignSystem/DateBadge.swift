@@ -16,19 +16,19 @@ public struct DateBadge: View {
     public var body: some View {
         VStack(spacing: 2) {
             Text(Self.monthFormatter.string(from: date).uppercased())
-                .font(.system(size: 10, weight: .bold))
+                .font(.cb(size: 10, weight: .bold))
                 .tracking(0.4)
                 .foregroundStyle(CBColors.muted)
             Text("\(Calendar.current.component(.day, from: date))")
-                .font(.system(size: 18, weight: .semibold))
+                .font(.cb(size: 18, weight: .semibold))
                 .foregroundStyle(CBColors.fg)
         }
         .frame(width: 44, height: 48)
         .background(
-            RoundedRectangle(cornerRadius: 11)
-                .fill(Color.white.opacity(0.04))
+            RoundedRectangle(cornerRadius: 10)
+                .fill(CBColors.fg.opacity(0.04))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 11)
+                    RoundedRectangle(cornerRadius: 10)
                         .strokeBorder(CBColors.hair, lineWidth: 0.5)
                 )
         )

@@ -111,7 +111,7 @@ public struct TaskDetailScreen: View {
                 GlassPillButton(systemImage: "ellipsis") { showMoreMenu = true }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.top, 4)
         .confirmationDialog("Edit", isPresented: $showEditMenu, titleVisibility: .visible) {
             Button("Status") { showStatusPicker = true }
@@ -144,24 +144,24 @@ public struct TaskDetailScreen: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text(task.externalKey)
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.cb(size: 11, weight: .bold))
                     .tracking(0.5)
                     .foregroundStyle(CBColors.muted)
                 priorityChip
             }
             Text(task.title)
-                .font(.system(size: 22, weight: .bold))
+                .font(.cb(size: 22, weight: .bold))
                 .tracking(-0.4)
-                .foregroundStyle(.white)
+                .foregroundStyle(CBColors.fg)
                 .lineLimit(4)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 20)
-        .padding(.top, 14)
+        .padding(.top, 16)
         .padding(.bottom, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -185,10 +185,10 @@ public struct TaskDetailScreen: View {
                         HStack(spacing: 6) {
                             StatusPuck(status: cbStatusFor(task.status), size: 14)
                             Text(task.status.label)
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.cb(size: 13, weight: .medium))
                                 .foregroundStyle(CBColors.fg)
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.cb(size: 9, weight: .semibold))
                                 .foregroundStyle(CBColors.muted)
                         }
                     }
@@ -200,50 +200,50 @@ public struct TaskDetailScreen: View {
                         HStack(spacing: 6) {
                             Avatar(name: name, size: 18, seed: 2)
                             Text(name)
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.cb(size: 13, weight: .medium))
                                 .foregroundStyle(CBColors.fg)
                         }
                     } else {
                         Text("—")
-                            .font(.system(size: 13))
+                            .font(.cb(size: 13))
                             .foregroundStyle(CBColors.muted)
                     }
                 })
                 divider
                 factRow(label: "Due", trailing: {
                     Text(dueLabel)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(task.isOverdue ? Color(hex: 0xfca5a5) : CBColors.fg)
+                        .font(.cb(size: 13, weight: .medium))
+                        .foregroundStyle(task.isOverdue ? CBColors.destructive : CBColors.fg)
                 })
                 divider
                 factRow(label: "From meeting", trailing: {
                     Text(task.sourceMeetingTitle ?? "—")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.cb(size: 13, weight: .medium))
                         .foregroundStyle(CBColors.fg)
                         .lineLimit(1)
                 })
                 divider
                 factRow(label: "Provider", trailing: {
                     Text(task.providerType.displayName)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.cb(size: 13, weight: .medium))
                         .foregroundStyle(CBColors.fg)
                 })
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 14)
+        .padding(.top, 16)
     }
 
     private func factRow<Trailing: View>(label: String, @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack {
             Text(label)
-                .font(.system(size: 12))
+                .font(.cb(size: 12))
                 .tracking(0.1)
                 .foregroundStyle(CBColors.muted)
             Spacer()
             trailing()
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
 
@@ -262,17 +262,17 @@ public struct TaskDetailScreen: View {
         if let description = task.description, !description.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text("DESCRIPTION")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.cb(size: 12, weight: .bold))
                     .tracking(0.4)
                     .foregroundStyle(CBColors.mutedStrong)
                 Text(description)
-                    .font(.system(size: 14))
+                    .font(.cb(size: 14))
                     .foregroundStyle(CBColors.fgSoft)
                     .lineSpacing(4)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20)
-            .padding(.top, 18)
+            .padding(.top, 20)
         }
     }
 
@@ -281,10 +281,10 @@ public struct TaskDetailScreen: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles")
-                        .font(.system(size: 11))
+                        .font(.cb(size: 11))
                         .foregroundStyle(CBColors.muted)
                     Text("INSIGHT")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.cb(size: 11, weight: .bold))
                         .tracking(0.4)
                         .foregroundStyle(CBColors.muted)
                 }
@@ -294,15 +294,15 @@ public struct TaskDetailScreen: View {
                         .scaleEffect(0.8)
                 } else {
                     Text(insight ?? fallbackInsight)
-                        .font(.system(size: 13.5))
+                        .font(.cb(size: 13.5))
                         .foregroundStyle(CBColors.fg)
                         .lineSpacing(4)
                 }
             }
-            .padding(14)
+            .padding(16)
         }
         .padding(.horizontal, 16)
-        .padding(.top, 18)
+        .padding(.top, 20)
     }
 
     private var fallbackInsight: String {
@@ -339,20 +339,20 @@ public struct TaskDetailScreen: View {
                 GlassSurface(radius: CBRadius.xl) {
                     HStack(spacing: 12) {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 14))
+                            .font(.cb(size: 14))
                             .foregroundStyle(CBColors.mutedStrong)
                         Text("Ask about this task…")
-                            .font(.system(size: 13.5))
+                            .font(.cb(size: 13.5))
                             .foregroundStyle(CBColors.muted)
                         Spacer()
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .font(.cb(size: 13, weight: .semibold))
+                            .foregroundStyle(CBColors.onAccent)
                             .frame(width: 30, height: 30)
                             .background(CBColors.accent, in: Circle())
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 }
             }
             .buttonStyle(.cbPress(scale: 0.985, pressedOpacity: 0.9))

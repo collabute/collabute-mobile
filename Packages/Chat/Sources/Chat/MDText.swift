@@ -34,7 +34,7 @@ struct MDText: View {
                 }
             }
         }
-        .font(.system(size: 14.5))
+        .font(.cb(size: 14.5))
         .foregroundStyle(CBColors.fg)
         .lineSpacing(3)
     }

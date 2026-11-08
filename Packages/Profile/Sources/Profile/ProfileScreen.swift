@@ -112,7 +112,7 @@ public struct ProfileScreen: View {
             Spacer().frame(width: 38, height: 38)
             Spacer()
             Text("Profile")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.cb(size: 15, weight: .semibold))
                 .foregroundStyle(CBColors.fg)
             Spacer()
             // Right-side action slot kept symmetrical for layout. The edit
@@ -121,7 +121,7 @@ public struct ProfileScreen: View {
             // editing is wired up to the backend.
             Spacer().frame(width: 38, height: 38)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.top, 4)
     }
 
@@ -151,15 +151,15 @@ public struct ProfileScreen: View {
                     .frame(width: 74, height: 74)
                     .shadow(color: CBColors.accent.opacity(0.4), radius: 14, y: 8)
                 Text(String(displayName.prefix(1)))
-                    .font(.system(size: 28, weight: .bold))
-                    .foregroundStyle(.white)
+                    .font(.cb(size: 28, weight: .bold))
+                    .foregroundStyle(CBColors.fg)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayName)
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.cb(size: 22, weight: .bold))
                     .foregroundStyle(CBColors.fg)
                 Text(displayEmail)
-                    .font(.system(size: 13))
+                    .font(.cb(size: 13))
                     .foregroundStyle(CBColors.muted)
                 HStack(spacing: 6) {
                     if let displayRole {
@@ -173,9 +173,9 @@ public struct ProfileScreen: View {
             }
             Spacer()
         }
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 24)
         .padding(.top, 16)
-        .padding(.bottom, 22)
+        .padding(.bottom, 24)
     }
 
     private var groups: some View {
@@ -321,7 +321,7 @@ public struct ProfileScreen: View {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
         return Text("Collabute for iOS · \(version) (\(build))")
-            .font(.system(size: 11))
+            .font(.cb(size: 11))
             .foregroundStyle(CBColors.muted)
             .frame(maxWidth: .infinity)
             .padding(.top, 4)
@@ -451,7 +451,7 @@ private struct TeamMembersScreen: View {
                         )
                     } else if members.isEmpty {
                         Text("No members found.")
-                            .font(.system(size: 13))
+                            .font(.cb(size: 13))
                             .foregroundStyle(CBColors.muted)
                             .frame(maxWidth: .infinity)
                             .padding(.top, 40)

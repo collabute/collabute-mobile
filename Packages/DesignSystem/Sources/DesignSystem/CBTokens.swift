@@ -1,52 +1,92 @@
 import SwiftUI
 
+/// Colours from the desktop app's night theme (`src/renderer/index.css` in
+/// collabute-desktop), which matches collabute.ai: a near-black canvas, pearl
+/// ink and a lavender accent.
 public enum CBColors {
-    public static let bg       = Color(hex: 0x1a1a1a)
-    public static let bgElev   = Color(hex: 0x202020)
-    public static let card     = Color(hex: 0x232323)
-    public static let cardElev = Color(hex: 0x262626)
-    public static let fg       = Color(hex: 0xe7e7e7)
-    public static let fgSoft   = Color(hex: 0xc8c8c8)
-    public static let muted    = Color(hex: 0x8a8a8e)
-    public static let mutedStrong = Color(hex: 0xa8a8a8)
-    public static let hair       = Color.white.opacity(0.06)
-    public static let hairStrong = Color.white.opacity(0.10)
-    public static let accent     = Color(hex: 0x217ce5)
-    public static let accentSoft = Color(hex: 0x217ce5).opacity(0.12)
-    public static let record     = Color(hex: 0xef4444)
-    public static let success    = Color(hex: 0x22c55e)
-    public static let warning    = Color(hex: 0xf59e0b)
-    public static let purple     = Color(hex: 0xa78bfa)
+    // Surfaces
+    public static let bg       = Color(hex: 0x0d0d0d)
+    public static let bgElev   = Color(hex: 0x111111)
+    public static let card     = Color(hex: 0x141414)
+    public static let cardElev = Color(hex: 0x1a191d)
+    public static let secondary = Color(hex: 0x1c1b20)
+
+    // Ink
+    public static let fg          = Color(hex: 0xefe8f2)
+    public static let fgSoft      = Color(hex: 0xefe8f2, opacity: 0.86)
+    public static let muted       = Color(hex: 0xa39ea6)
+    public static let mutedStrong = Color(hex: 0xc4bec8)
+
+    // Lines
+    public static let hair       = Color(hex: 0xefe8f2, opacity: 0.07)
+    public static let hairStrong = Color(hex: 0x26252a)
+
+    // Accent: lavender, with dark ink for text on a lavender fill.
+    public static let accent     = Color(hex: 0xb4a5f5)
+    public static let accentSoft = Color(hex: 0xb4a5f5, opacity: 0.14)
+    public static let onAccent   = Color(hex: 0x17122a)
+
+    // Status
+    public static let record      = Color(hex: 0xef4444)
+    public static let destructive = Color(hex: 0xf07872)
+    public static let success     = CBTones.mint
+    public static let warning     = CBTones.sand
+    public static let purple      = CBTones.lilac
+
+    // Brand ink used on the landscapes (collabute.ai plum and pearl).
+    public static let plum  = Color(hex: 0x3d3446)
+    public static let pearl = Color(hex: 0xf6efe6)
 }
 
+/// Desktop's speaker and intent tones: pastel, all readable on the night canvas.
+public enum CBTones {
+    public static let lavender = Color(hex: 0xb4a5f5)
+    public static let mint     = Color(hex: 0x86d6a8)
+    public static let peach    = Color(hex: 0xf3b88a)
+    public static let sky      = Color(hex: 0x9cc4ee)
+    public static let rose     = Color(hex: 0xf0a3bf)
+    public static let sand     = Color(hex: 0xe6cf8f)
+    public static let lilac    = Color(hex: 0xd6a8f0)
+    public static let teal     = Color(hex: 0x8fd3cf)
+
+    /// Transcript speaker colours in desktop order; "me" uses `CBColors.pearl`.
+    public static let speakers: [Color] = [lavender, mint, peach, sky, rose, sand, lilac, teal]
+}
+
+/// Desktop radii: small 8, control 10, panel 14, dialog 18.
 public enum CBRadius {
     public static let xs: CGFloat = 8
-    public static let s:  CGFloat = 14
-    public static let m:  CGFloat = 18
-    public static let l:  CGFloat = 22
-    public static let xl: CGFloat = 28
+    public static let s:  CGFloat = 10
+    public static let m:  CGFloat = 14
+    public static let l:  CGFloat = 18
+    public static let xl: CGFloat = 22
     public static let pill: CGFloat = 999
 }
 
+/// One 4-point grid. `page` is the horizontal gutter every screen shares.
 public enum CBSpacing {
     public static let xs: CGFloat = 4
     public static let s:  CGFloat = 8
-    public static let m:  CGFloat = 14
-    public static let l:  CGFloat = 20
-    public static let xl: CGFloat = 28
+    public static let m:  CGFloat = 12
+    public static let l:  CGFloat = 16
+    public static let xl: CGFloat = 24
+    public static let xxl: CGFloat = 32
+    public static let page: CGFloat = 20
 }
 
+/// Geist for UI, Fraunces for display moments, Geist Mono for times and IDs.
 public enum CBTypography {
-    public static let largeTitle = Font.system(size: 32, weight: .bold).width(.standard)
-    public static let title      = Font.system(size: 24, weight: .bold)
-    public static let title3     = Font.system(size: 22, weight: .bold)
-    public static let headline   = Font.system(size: 17, weight: .semibold)
-    public static let body       = Font.system(size: 15)
-    public static let callout    = Font.system(size: 14)
-    public static let subhead    = Font.system(size: 13)
-    public static let footnote   = Font.system(size: 12)
-    public static let caption    = Font.system(size: 11, weight: .semibold)
-    public static let tag        = Font.system(size: 10, weight: .bold).width(.expanded)
+    public static let largeTitle = Font.cbDisplay(size: 34, weight: .medium)
+    public static let title      = Font.cbDisplay(size: 26, weight: .medium)
+    public static let title3     = Font.cb(size: 20, weight: .semibold)
+    public static let headline   = Font.cb(size: 16, weight: .semibold)
+    public static let body       = Font.cb(size: 15)
+    public static let callout    = Font.cb(size: 14)
+    public static let subhead    = Font.cb(size: 13)
+    public static let footnote   = Font.cb(size: 12)
+    public static let caption    = Font.cb(size: 11, weight: .medium)
+    public static let tag        = Font.cb(size: 10, weight: .semibold)
+    public static let mono       = Font.cbMono(size: 12)
 }
 
 public extension Color {
