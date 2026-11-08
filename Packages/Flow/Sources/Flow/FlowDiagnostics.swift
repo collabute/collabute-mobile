@@ -17,7 +17,6 @@ public enum FlowDiagnostics {
     public static func note(_ message: String) {
         let line = "\(ISO8601DateFormatter().string(from: .now)) [\(ProcessInfo.processInfo.processName)] \(message)\n"
         // Synchronous, so the line survives if the process dies right after.
-        FileHandle.standardError.write(Data("[flow-diagnostics] note: \(message) -> \(url?.path ?? "nil")\n".utf8))
         queue.sync {
             guard let url else {
                 FileHandle.standardError.write(Data("[flow-diagnostics] no container URL\n".utf8))
