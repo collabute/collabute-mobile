@@ -82,6 +82,9 @@ public final class RecordingSession: Identifiable {
     private var tickTask: Task<Void, Never>?
     private var chunkPumpTask: Task<Void, Never>?
     private var transcriptPumpTask: Task<Void, Never>?
+    /// Set before start() to record a calendar meeting: the meeting is linked
+    /// to the event (externalId) instead of being an ad-hoc quick start.
+    public var calendarEvent: CalendarEvent?
     private var levelPumpTask: Task<Void, Never>?
     private var chunksSent: Int = 0
 
@@ -138,7 +141,17 @@ public final class RecordingSession: Identifiable {
         // 2. Create meeting on backend
         let meeting: MeetingListItem
         do {
-            meeting = try await api.quickStart(title: nil)
+            if let event = calendarEvent,
+               let id = try? await api.startMeeting(for: event) {
+                meeting = MeetingListItem(
+                    id: id, title: event.title, source: .manual, status: .inProgress,
+                    scheduledStart: event.startTime, actualStart: Date(), actualEnd: nil, createdAt: Date(),
+                    participantCount: event.attendees.count, taskCount: 0, hasTranscription: false,
+                    mode: .standard, participantsPreview: nil, viewerAccess: nil
+                )
+            } else {
+                meeting = try await api.quickStart(title: calendarEvent?.title)
+            }
         } catch {
             #if DEBUG
             // Dev fallback — still let the user see the recording UI without a live backend.

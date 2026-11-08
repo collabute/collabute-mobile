@@ -6,6 +6,7 @@ import SwiftUI
 public struct ChatHomeScreen: View {
     @Bindable var conversation: ChatConversation
     var onConnect: ((String) -> Void)?
+    var today: AnyView?
     @State private var showHistory = false
 
     private static let starters = [
@@ -14,9 +15,10 @@ public struct ChatHomeScreen: View {
         "Summarize my last meeting",
     ]
 
-    public init(conversation: ChatConversation, onConnect: ((String) -> Void)? = nil) {
+    public init(conversation: ChatConversation, onConnect: ((String) -> Void)? = nil, today: AnyView? = nil) {
         self.conversation = conversation
         self.onConnect = onConnect
+        self.today = today
     }
 
     public var body: some View {
@@ -88,7 +90,10 @@ public struct ChatHomeScreen: View {
 
     private var starters: some View {
         VStack(alignment: .leading, spacing: CBSpacing.s) {
-            Spacer(minLength: 260)
+            Spacer(minLength: 200)
+            if let today {
+                today.padding(.bottom, CBSpacing.m)
+            }
             ForEach(Self.starters, id: \.self) { starter in
                 Button { conversation.send(starter) } label: {
                     Text(starter)

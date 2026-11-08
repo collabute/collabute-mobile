@@ -66,7 +66,8 @@ public struct NotificationPrefs: Sendable {
     /// it's the highest-urgency direct-to-user signal.
     public func isQuietHourSuppressed(type: String?) -> Bool {
         guard isQuietHour() else { return false }
-        return type != "mention"
+        // A meeting on your own calendar about to start still shows.
+        return type != "mention" && type != "meeting_upcoming"
     }
 }
 
@@ -194,7 +195,10 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
         _ notificationCenter: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let payload = SendablePayload(userInfo: response.notification.request.content.userInfo)
+        let payload = SendablePayload(
+            userInfo: response.notification.request.content.userInfo,
+            actionIdentifier: response.actionIdentifier
+        )
         await MainActor.run { [weak self, payload] in
             guard let self, let center = self.center,
                   let target = payload.tapTarget else { return }
@@ -229,9 +233,20 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
         let type: String?
         let tapTarget: TapTarget?
 
-        init(userInfo: [AnyHashable: Any]) {
+        init(userInfo: [AnyHashable: Any], actionIdentifier: String? = nil) {
             self.type = userInfo["type"] as? String
-            if let meetingId = userInfo["meetingId"] as? String {
+            if let eventId = userInfo["recordEventId"] as? String {
+                // A meeting-starting reminder: "Record", or a tap on it, records the event.
+                let start = (userInfo["recordEventStart"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? Date()
+                let end = (userInfo["recordEventEnd"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? start.addingTimeInterval(3600)
+                let url = (userInfo["recordEventUrl"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                self.tapTarget = .recordEvent(
+                    id: eventId,
+                    title: userInfo["recordEventTitle"] as? String ?? "Meeting",
+                    start: start, end: end, meetingUrl: url
+                )
+                _ = actionIdentifier
+            } else if let meetingId = userInfo["meetingId"] as? String {
                 self.tapTarget = .meeting(id: meetingId)
             } else if let taskId = userInfo["taskId"] as? String {
                 self.tapTarget = .task(id: taskId)

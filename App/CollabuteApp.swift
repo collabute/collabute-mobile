@@ -24,6 +24,7 @@ struct CollabuteApp: App {
     @State private var activeCacheOwner: String?
     @State private var signOutTask: Task<Void, Never>?
     @State private var flow: FlowController
+    @State private var upcoming: UpcomingStore
     private let chatClient: ChatClient
     private let chatAPI: ChatAPI
     private let makeRecordingSession: () -> RecordingSession
@@ -56,6 +57,8 @@ struct CollabuteApp: App {
             await MainActor.run { auth?.currentAccessToken() }
         }
         let meetingsStore = MeetingsStore(api: meetingsAPI)
+        let upcoming = UpcomingStore(api: meetingsAPI)
+        UpcomingStore.registerNotificationCategory()
         let notificationCenter = CBNotificationCenter()
         let realtime = RealtimeEventsClient(tokenProvider: { [weak auth] in
             await MainActor.run { auth?.currentAccessToken() }
@@ -102,6 +105,7 @@ struct CollabuteApp: App {
         _teamAPI = State(initialValue: teamAPI)
         _prefs = State(initialValue: prefs)
         _flow = State(initialValue: flow)
+        _upcoming = State(initialValue: upcoming)
         self.chatClient = chatClient
         // RecordingSession snapshots prefs at start-time; the closure here
         // reads the latest values at each new recording.
@@ -150,6 +154,7 @@ struct CollabuteApp: App {
                 notificationCenter: notificationCenter,
                 prefs: prefs,
                 flow: flow,
+                upcoming: upcoming,
                 makeRecordingSession: makeRecordingSession,
                 onSignOut: performSignOut
             )
@@ -191,11 +196,14 @@ struct CollabuteApp: App {
                 .task {
                     await auth.restore()
                     handleAuthChange(auth.state)
-                    notificationCenter.onNavigate = { [weak meetingsStore] target in
+                    notificationCenter.onNavigate = { [weak meetingsStore, weak upcoming] target in
                         DispatchQueue.main.async {
                             switch target {
                             case .meeting(let id):
                                 meetingsStore?.openMeetingFromDeepLink(id: id)
+                            case .recordEvent(let id, let title, let start, let end, let url):
+                                upcoming?.pendingRecordEvent = upcoming?.event(id: id)
+                                    ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url)
                             case .task, .inbox, .url:
                                 // Tasks were removed from the app (as on desktop).
                                 break
@@ -221,6 +229,7 @@ struct CollabuteApp: App {
             if ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] == "1" { return }
             #endif
             flow.warmUp()
+            Task { await upcoming.load() }
             Task {
                 await realtime.connect()
                 await pushService.requestAndRegister()
@@ -250,6 +259,7 @@ struct CollabuteApp: App {
         guard case .signedIn = auth.state else { return }
         if phase == .active {
             Task { await realtime.connect() }
+            Task { await upcoming.load() }
             flow.warmUp()
         }
     }
