@@ -1,3 +1,4 @@
+import AVFoundation
 import DesignSystem
 import SwiftUI
 
@@ -25,6 +26,13 @@ public struct FlowScreen: View {
             }
             .background(CBColors.bg.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            // Ask for the microphone here, in the foreground: a press of the
+            // Action Button starts Flow in the background, where iOS can't ask.
+            .task {
+                if AVAudioApplication.shared.recordPermission == .undetermined {
+                    _ = await AVAudioApplication.requestRecordPermission()
+                }
+            }
         }
     }
 

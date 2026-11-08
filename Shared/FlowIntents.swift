@@ -27,7 +27,12 @@ struct FlowNotReadyError: LocalizedError {
 }
 
 /// Start Flow, or stop it and copy what was said.
-struct ToggleFlowIntent: AudioRecordingIntent {
+///
+/// Also a `LiveActivityIntent`: iOS runs those in the app's process even when
+/// the control lives in the widget extension. As a plain `AudioRecordingIntent`
+/// the Control Center / Action Button press ran in the extension, which has no
+/// Flow controller.
+struct ToggleFlowIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Flow"
     static let description = IntentDescription(
         "Start or stop Flow dictation. The cleaned-up text is copied so you can paste it anywhere."
@@ -38,7 +43,9 @@ struct ToggleFlowIntent: AudioRecordingIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        FlowIntentLog.note("ToggleFlowIntent.perform, bridge ready: \(FlowIntentBridge.toggle != nil)")
         guard await FlowIntentBridge.waitForApp(), let toggle = FlowIntentBridge.toggle else {
+            FlowIntentLog.note("ToggleFlowIntent: no app bridge in this process")
             throw FlowNotReadyError()
         }
         await toggle()
@@ -55,6 +62,7 @@ struct StopFlowIntent: LiveActivityIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        FlowIntentLog.note("StopFlowIntent.perform, bridge ready: \(FlowIntentBridge.stop != nil)")
         guard await FlowIntentBridge.waitForApp(), let stop = FlowIntentBridge.stop else {
             throw FlowNotReadyError()
         }

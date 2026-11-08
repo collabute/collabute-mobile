@@ -156,6 +156,11 @@ targets:
         excludes:
           - "Info.plist"
       - path: Shared
+    entitlements:
+      path: Widgets/CollabuteWidgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.collabute.mobile
     info:
       path: Widgets/Info.plist
       properties:
