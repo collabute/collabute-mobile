@@ -52,6 +52,8 @@ public final class CBNotificationCenter {
 
     /// Deep-link handler: app navigates to the right detail surface.
     public var onNavigate: (@MainActor (TapTarget) -> Void)?
+    /// A live inbox item, for the Inbox screen's store.
+    public var onInboxNotification: (@MainActor (InboxNotification) -> Void)?
 
     public init() {}
 
@@ -61,6 +63,7 @@ public final class CBNotificationCenter {
     public func ingest(_ event: RealtimeEvent) {
         switch event {
         case .inboxNotification(let n):
+            onInboxNotification?(n)
             inbox.insert(n, at: 0)
             if inbox.count > 200 { inbox.removeLast(inbox.count - 200) }
             postNativeNotification(
