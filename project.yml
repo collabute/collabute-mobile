@@ -51,8 +51,6 @@ packages:
     path: Packages/Profile
   Realtime:
     path: Packages/Realtime
-  Inbox:
-    path: Packages/Inbox
 
 targets:
   CollabuteMobile:
@@ -118,7 +116,6 @@ targets:
       - package: Chat
       - package: Profile
       - package: Realtime
-      - package: Inbox
     preBuildScripts:
       - name: Guard Release URLs are HTTPS
         runOnlyWhenInstalling: false

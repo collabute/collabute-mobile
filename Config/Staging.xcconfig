@@ -1,6 +1,6 @@
-// Staging / TestFlight build — production-signed app against dev Railway backends.
-COLLABUTE_API_URL = https:/$()/collabute-gateway-dev.up.railway.app
-COLLABUTE_WS_URL = https:/$()/collabute-meeting-service-dev.up.railway.app
+// Staging / TestFlight build — production-signed app against DEV backend (api-dev.collabute.ai).
+COLLABUTE_API_URL = https:/$()/api-dev.collabute.ai
+COLLABUTE_WS_URL = https:/$()/api-dev.collabute.ai
 
 // APNs production environment for TestFlight builds.
 APS_ENVIRONMENT = production
