@@ -2,23 +2,23 @@
 import PackageDescription
 
 let package = Package(
-    name: "Tasks",
+    name: "Flow",
     platforms: [.iOS(.v26)],
     products: [
-        .library(name: "Tasks", targets: ["Tasks"]),
+        .library(name: "Flow", targets: ["Flow"]),
     ],
     dependencies: [
         .package(path: "../DesignSystem"),
         .package(path: "../Networking"),
-        .package(path: "../Chat"),
+        .package(path: "../FlowShared"),
     ],
     targets: [
         .target(
-            name: "Tasks",
+            name: "Flow",
             dependencies: [
                 .product(name: "DesignSystem", package: "DesignSystem"),
                 .product(name: "Networking", package: "Networking"),
-                .product(name: "Chat", package: "Chat"),
+                .product(name: "FlowShared", package: "FlowShared"),
             ]
         ),
     ]

@@ -1,0 +1,365 @@
+import ActivityKit
+import AVFoundation
+import FlowShared
+import Foundation
+import Networking
+import Observation
+import os
+import UIKit
+
+private let flowLog = Logger(subsystem: "com.collabute.mobile", category: "flow")
+
+/// One finished dictation, kept so it can be copied again.
+public struct FlowEntry: Codable, Identifiable, Hashable, Sendable {
+    public let id: UUID
+    public let text: String
+    public let date: Date
+}
+
+/// Flow on iPhone: press the Action Button (or the Control Center control, or
+/// Siri) to start, press again to stop. What you said is transcribed, cleaned
+/// up like desktop Flow, and copied so you can paste it anywhere.
+@MainActor
+@Observable
+public final class FlowController {
+    public enum Phase: Equatable, Sendable {
+        case idle
+        case starting
+        case listening
+        case finishing
+        case copied(String)
+        case failed(String)
+
+        public var isActive: Bool {
+            switch self {
+            case .starting, .listening, .finishing: return true
+            default: return false
+            }
+        }
+    }
+
+    public private(set) var phase: Phase = .idle
+    /// What has been heard in the current dictation.
+    public private(set) var liveText = ""
+    public private(set) var history: [FlowEntry] = []
+    public var level: Float { capture?.level ?? 0 }
+
+    private let api: FlowAPI
+    private let tokens: FlowSpareToken
+    private var capture: FlowAudioCapture?
+    private var stream: FlowTranscriptionStream?
+    private var pump: Task<Void, Never>?
+    private var listener: Task<Void, Never>?
+    private var activity: Activity<FlowActivityAttributes>?
+    private var startedAt = Date()
+    /// Text from streams the provider ended early, before the user stopped.
+    private var heardBefore = ""
+    private var reopenCount = 0
+    private var lastActivityUpdate = Date.distantPast
+    private var finishWaiter: CheckedContinuation<String?, Never>?
+    private var safetyStop: Task<Void, Never>?
+
+    private static let maxReopens = 3
+    private static let maxDuration: Duration = .seconds(10 * 60)
+    private static let historyKey = "flow.history"
+    private static let historyLimit = 20
+
+    public init(api: FlowAPI) {
+        self.api = api
+        self.tokens = FlowSpareToken(mint: { [api] in try await api.voiceToken() })
+        if let data = UserDefaults.standard.data(forKey: Self.historyKey),
+           let saved = try? JSONDecoder().decode([FlowEntry].self, from: data) {
+            history = saved
+        }
+    }
+
+    // MARK: - Public controls
+
+    public func toggle() async {
+        if phase.isActive {
+            await stop()
+        } else {
+            await start()
+        }
+    }
+
+    public func start() async {
+        guard !phase.isActive else { return }
+        phase = .starting
+        liveText = ""
+        heardBefore = ""
+        reopenCount = 0
+        startedAt = .now
+        // An audio-recording intent must show a Live Activity as recording starts.
+        startActivity()
+
+        guard await microphoneAllowed() else {
+            await fail(FlowError.microphoneDenied.localizedDescription)
+            return
+        }
+
+        let capture = FlowAudioCapture()
+        do {
+            try capture.start()
+        } catch {
+            await fail(FlowError.microphoneUnavailable.localizedDescription)
+            return
+        }
+        self.capture = capture
+        phase = .listening
+        updateActivity(.listening, text: "")
+
+        do {
+            try await openStream()
+        } catch {
+            capture.stop()
+            self.capture = nil
+            await fail(Self.message(for: error))
+            return
+        }
+        pump = Task { [weak self] in
+            for await chunk in capture.chunks {
+                guard let self else { return }
+                await self.stream?.send(chunk)
+            }
+        }
+        safetyStop = Task { [weak self] in
+            try? await Task.sleep(for: Self.maxDuration)
+            guard let self, self.phase == .listening else { return }
+            await self.stop()
+        }
+    }
+
+    public func stop() async {
+        guard phase == .listening || phase == .starting else { return }
+        phase = .finishing
+        safetyStop?.cancel()
+        updateActivity(.finishing, text: liveText)
+
+        capture?.stop()
+        capture = nil
+        await pump?.value
+        pump = nil
+
+        if let sent = await stream?.stats {
+            flowLog.info("flow stop: sent \(sent.bytes, privacy: .public) bytes, \(sent.parts, privacy: .public) parts back")
+            let summary = await stream?.summary ?? ""
+            flowLog.info("flow parts: \(summary, privacy: .public)")
+        }
+        var heard = joined(heardBefore, await stream?.text ?? "")
+        if let stream {
+            await stream.finishAudio()
+            if let finalText = await waitForFinish(timeout: .seconds(8)) {
+                heard = joined(heardBefore, finalText)
+            }
+            await stream.close()
+        }
+        stream = nil
+        listener?.cancel()
+        listener = nil
+
+        let spoken = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !spoken.isEmpty else {
+            await fail("Didn't catch anything. Try again.")
+            return
+        }
+
+        var text = spoken
+        do {
+            text = try await api.clean(spoken)
+        } catch {
+            // The raw transcript is still useful: copy it.
+            flowLog.warning("flow clean failed, copying raw transcript")
+        }
+
+        UIPasteboard.general.string = text
+        remember(text)
+        liveText = text
+        phase = .copied(text)
+        endActivity(.copied, text: text, after: 6)
+    }
+
+    /// Mint a spare token so the next dictation starts at once. Call when the
+    /// app becomes active while signed in.
+    public func warmUp() {
+        Task { await tokens.warm() }
+    }
+
+    /// Drop the spare token (sign-out).
+    public func reset() {
+        Task { await tokens.clear() }
+    }
+
+    public func copy(_ entry: FlowEntry) {
+        UIPasteboard.general.string = entry.text
+    }
+
+    public func clearHistory() {
+        history = []
+        UserDefaults.standard.removeObject(forKey: Self.historyKey)
+    }
+
+    // MARK: - Streaming
+
+    private func openStream() async throws {
+        let began = ContinuousClock.now
+        let token = try await tokens.take()
+        let gotToken = ContinuousClock.now
+        guard let url = token.webSocketURL else { throw URLError(.badURL) }
+        let stream = FlowTranscriptionStream(url: url, token: token.token)
+        try await stream.open()
+        flowLog.info("flow stream open: token \((gotToken - began).ms, privacy: .public)ms, socket \((ContinuousClock.now - gotToken).ms, privacy: .public)ms")
+        self.stream = stream
+        listener = Task { [weak self] in
+            for await event in stream.events {
+                guard let self else { return }
+                await self.handle(event)
+            }
+        }
+    }
+
+    private func handle(_ event: FlowTranscriptionStream.Event) async {
+        switch event {
+        case .heard(let text):
+            liveText = joined(heardBefore, text)
+            if Date.now.timeIntervalSince(lastActivityUpdate) > 1 {
+                updateActivity(.listening, text: liveText)
+            }
+        case .finished(let text):
+            if phase == .finishing {
+                finishWaiter?.resume(returning: text)
+                finishWaiter = nil
+            } else if phase == .listening {
+                // The provider ended the stream before the user stopped: keep
+                // what was heard and carry on in a new stream, as desktop does.
+                heardBefore = joined(heardBefore, text)
+                guard reopenCount < Self.maxReopens else {
+                    await stop()
+                    return
+                }
+                reopenCount += 1
+                do {
+                    try await openStream()
+                } catch {
+                    await stop()
+                }
+            }
+        case .failed(let message):
+            if phase == .finishing {
+                finishWaiter?.resume(returning: nil)
+                finishWaiter = nil
+            } else if phase == .listening {
+                flowLog.error("flow stream failed while listening")
+                if liveText.isEmpty {
+                    capture?.stop()
+                    capture = nil
+                    await fail(message)
+                } else {
+                    await stop()
+                }
+            }
+        }
+    }
+
+    private func waitForFinish(timeout: Duration) async -> String? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            finishWaiter = continuation
+            Task { [weak self] in
+                try? await Task.sleep(for: timeout)
+                guard let self, let waiter = self.finishWaiter else { return }
+                self.finishWaiter = nil
+                waiter.resume(returning: nil)
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func microphoneAllowed() async -> Bool {
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: return true
+        case .denied: return false
+        default:
+            // From the Action Button the app may be in the background and can't
+            // ask; the request then returns false and the user is told why.
+            return await AVAudioApplication.requestRecordPermission()
+        }
+    }
+
+    private func fail(_ message: String) async {
+        safetyStop?.cancel()
+        pump?.cancel()
+        pump = nil
+        await stream?.close()
+        stream = nil
+        listener?.cancel()
+        listener = nil
+        phase = .failed(message)
+        endActivity(.failed, text: message, after: 6)
+    }
+
+    private func remember(_ text: String) {
+        history.insert(FlowEntry(id: UUID(), text: text, date: .now), at: 0)
+        if history.count > Self.historyLimit { history.removeLast(history.count - Self.historyLimit) }
+        if let data = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(data, forKey: Self.historyKey)
+        }
+    }
+
+    private func joined(_ a: String, _ b: String) -> String {
+        [a, b].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    private static func message(for error: Error) -> String {
+        if let api = error as? APIError {
+            if case .unauthorized = api { return FlowError.notSignedIn.localizedDescription }
+            return api.userMessage
+        }
+        return (error as? LocalizedError)?.errorDescription ?? "Flow couldn't start. Try again."
+    }
+
+    // MARK: - Live Activity
+
+    private func startActivity() {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let state = FlowActivityAttributes.ContentState(phase: .listening, text: "", startedAt: startedAt)
+        do {
+            activity = try Activity.request(
+                attributes: FlowActivityAttributes(),
+                content: .init(state: state, staleDate: nil),
+                pushType: nil
+            )
+        } catch {
+            flowLog.error("flow live activity failed to start")
+        }
+    }
+
+    private func updateActivity(_ phase: FlowActivityAttributes.ContentState.Phase, text: String) {
+        guard let activity else { return }
+        lastActivityUpdate = .now
+        let state = FlowActivityAttributes.ContentState(phase: phase, text: String(text.suffix(160)), startedAt: startedAt)
+        let handle = ActivityHandle(activity)
+        Task { await handle.activity.update(.init(state: state, staleDate: nil)) }
+    }
+
+    private func endActivity(_ phase: FlowActivityAttributes.ContentState.Phase, text: String, after seconds: TimeInterval) {
+        guard let activity else { return }
+        self.activity = nil
+        let state = FlowActivityAttributes.ContentState(phase: phase, text: String(text.prefix(160)), startedAt: startedAt)
+        let handle = ActivityHandle(activity)
+        Task {
+            await handle.activity.end(.init(state: state, staleDate: nil), dismissalPolicy: .after(.now + seconds))
+        }
+    }
+}
+
+/// `Activity` is thread-safe (ActivityKit updates it from any thread) but isn't
+/// marked `Sendable`; this carries it into the update task.
+private struct ActivityHandle: @unchecked Sendable {
+    let activity: Activity<FlowActivityAttributes>
+    init(_ activity: Activity<FlowActivityAttributes>) { self.activity = activity }
+}
+
+private extension Duration {
+    var ms: Int { Int(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000) }
+}

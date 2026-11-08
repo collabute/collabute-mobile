@@ -31,6 +31,9 @@ settings:
     CLANG_ENABLE_MODULES: YES
     CLANG_ENABLE_OBJC_ARC: YES
     ENABLE_BITCODE: NO
+    # The widget extension must carry the same version as the app.
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "18"
 
 packages:
   DesignSystem:
@@ -43,14 +46,16 @@ packages:
     path: Packages/Auth
   Meetings:
     path: Packages/Meetings
-  Tasks:
-    path: Packages/Tasks
   Chat:
     path: Packages/Chat
   Profile:
     path: Packages/Profile
   Realtime:
     path: Packages/Realtime
+  Flow:
+    path: Packages/Flow
+  FlowShared:
+    path: Packages/FlowShared
 
 targets:
   CollabuteMobile:
@@ -61,6 +66,7 @@ targets:
         excludes:
           - "Resources/**/*.xcassets"
       - path: App/Resources/Assets.xcassets
+      - path: Shared
     info:
       path: App/Resources/Info.plist
       properties:
@@ -84,6 +90,7 @@ targets:
             CFBundleURLSchemes:
               - collabute-mobile
         ITSAppUsesNonExemptEncryption: false
+        NSSupportsLiveActivities: true
     entitlements:
       path: App/Resources/CollabuteMobile.entitlements
       properties:
@@ -95,8 +102,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.collabute.mobile
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "18"
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
         SUPPORTS_MACCATALYST: NO
@@ -112,10 +117,12 @@ targets:
       - package: Audio
       - package: Auth
       - package: Meetings
-      - package: Tasks
       - package: Chat
       - package: Profile
       - package: Realtime
+      - package: Flow
+      - package: FlowShared
+      - target: CollabuteWidgets
     preBuildScripts:
       - name: Guard Release URLs are HTTPS
         runOnlyWhenInstalling: false
@@ -141,6 +148,42 @@ targets:
               exit 1
             fi
           fi
+  CollabuteWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+        excludes:
+          - "Info.plist"
+      - path: Shared
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Collabute
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.collabute.mobile.widgets
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGNING_ALLOWED: YES
+        CODE_SIGN_IDENTITY: "Apple Development"
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+        "CODE_SIGNING_REQUIRED[sdk=iphonesimulator*]": NO
+        "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES
+    dependencies:
+      - package: FlowShared
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: ActivityKit.framework
+
 schemes:
   CollabuteMobile:
     build:
