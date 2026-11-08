@@ -17,6 +17,10 @@ open CollabuteMobile.xcodeproj
 
 If you change `project.yml`, re-run `xcodegen generate`.
 
+Don't build with `CODE_SIGNING_ALLOWED=NO`. Simulator builds are ad-hoc signed, and that signature carries the entitlements. Without it, saving the session fails with Keychain error -34018.
+
+Debug builds only: launch with `CB_DEV_FAKE_SESSION=1` (and `CB_DEV_INITIAL_TAB=0…3`) to see the signed-in screens without logging in.
+
 ## Repository layout
 
 | Path                       | Purpose                                                    |
