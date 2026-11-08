@@ -6,6 +6,8 @@ public enum TapTarget: Sendable, Equatable {
     case task(id: String)
     case inbox
     case url(URL)
+    /// "Record" on a meeting-starting notification.
+    case recordEvent(id: String, title: String, start: Date, end: Date, meetingUrl: String?)
 
     var notificationUserInfo: [String: String] {
         switch self {
@@ -13,6 +15,7 @@ public enum TapTarget: Sendable, Equatable {
         case .task(let id): return ["taskId": id]
         case .inbox: return ["target": "inbox"]
         case .url(let url): return ["url": url.absoluteString]
+        case .recordEvent(let id, _, _, _, _): return ["recordEventId": id]
         }
     }
 }

@@ -26,6 +26,7 @@ struct RootView: View {
     @Bindable var notificationCenter: CBNotificationCenter
     @Bindable var prefs: SettingsPrefs
     var flow: FlowController
+    var upcoming: UpcomingStore
     var makeRecordingSession: () -> RecordingSession
     var onSignOut: @MainActor () async -> Void
     @State private var selection: AppTab = Self.initialSelection()
@@ -82,7 +83,11 @@ struct RootView: View {
             // only make sense if Collabute had an unread reply from the AI while
             // the tab was in the background; that flow doesn't exist yet.
             Tab("Collabute", systemImage: "sparkles", value: AppTab.chat) {
-                ChatHomeScreen(conversation: chatHome, onConnect: { _ in selection = .profile })
+                ChatHomeScreen(
+                    conversation: chatHome,
+                    onConnect: { _ in selection = .profile },
+                    today: AnyView(TodayMeetingsView(store: upcoming, onRecord: record))
+                )
             }
 
             Tab("Meetings", systemImage: "waveform", value: AppTab.meetings) {
@@ -129,6 +134,11 @@ struct RootView: View {
             default: break
             }
         }
+        .onChange(of: upcoming.pendingRecordEvent) { _, event in
+            guard let event else { return }
+            upcoming.pendingRecordEvent = nil
+            record(event)
+        }
         .fullScreenCover(item: $recordingSession) { session in
             RecordingScreen(session: session)
                 .onDisappear {
@@ -151,6 +161,13 @@ struct RootView: View {
             await flow.stop()
         }
         #endif
+    }
+
+    /// Record a calendar meeting: linked to its event, like desktop.
+    private func record(_ event: CalendarEvent) {
+        let session = makeRecordingSession()
+        session.calendarEvent = event
+        recordingSession = session
     }
 
     /// Stable animation key — collapses `AuthState` to a tag that SwiftUI can diff.
@@ -188,6 +205,7 @@ struct RootView: View {
         notificationCenter: CBNotificationCenter(),
         prefs: SettingsPrefs(),
         flow: FlowController(api: FlowAPI(client: client)),
+        upcoming: UpcomingStore(api: meetingsAPI),
         makeRecordingSession: { RecordingSession(api: meetingsAPI, tokenProvider: { nil }) },
         onSignOut: {}
     )
