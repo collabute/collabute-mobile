@@ -20,6 +20,9 @@ final class FlowAudioCapture: @unchecked Sendable {
     #if DEBUG
     private var fileFeeder: Task<Void, Never>?
     #endif
+    private var observers: [NSObjectProtocol] = []
+    private let stateLock = NSLock()
+    private var stopped = false
     private let levelLock = NSLock()
     private var _level: Float = 0
 
@@ -59,17 +62,54 @@ final class FlowAudioCapture: @unchecked Sendable {
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
         try session.setActive(true)
 
+        observers = [
+            NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] note in
+                let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ?? 99
+                FlowDiagnostics.note("audio interruption type \(type)")
+                // Interruption ended: pick the microphone back up.
+                if type == AVAudioSession.InterruptionType.ended.rawValue { self?.restart(reason: "interruption ended") }
+            },
+            NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { note in
+                let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 99
+                FlowDiagnostics.note("audio route change reason \(reason)")
+            },
+            // A route change (AirPods switching to their microphone, a headset
+            // plugged in) stops the engine and changes the input format.
+            NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+                self?.restart(reason: "configuration change")
+            },
+        ]
+        try startEngine()
+    }
+
+    /// Taps the current input, converting to 24 kHz mono 16-bit.
+    private func startEngine() throws {
         let input = engine.inputNode
         let inFormat = input.outputFormat(forBus: 0)
-        guard inFormat.sampleRate > 0, let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
+        guard inFormat.sampleRate > 0, inFormat.channelCount > 0,
+              let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
             throw FlowError.microphoneUnavailable
         }
+        input.removeTap(onBus: 0)
         self.converter = converter
         input.installTap(onBus: 0, bufferSize: 2_048, format: inFormat) { [weak self] buffer, _ in
             self?.convert(buffer)
         }
         engine.prepare()
         try engine.start()
+        FlowDiagnostics.note("capture started: input \(Int(inFormat.sampleRate)) Hz, \(inFormat.channelCount) ch")
+    }
+
+    private func restart(reason: String) {
+        stateLock.lock(); defer { stateLock.unlock() }
+        guard !stopped else { return }
+        FlowDiagnostics.note("audio restart: \(reason)")
+        engine.stop()
+        do {
+            try startEngine()
+        } catch {
+            FlowDiagnostics.note("audio restart failed: \((error as NSError).domain) \((error as NSError).code)")
+        }
     }
 
     func stop() {
@@ -80,6 +120,11 @@ final class FlowAudioCapture: @unchecked Sendable {
             return
         }
         #endif
+        stateLock.lock()
+        stopped = true
+        stateLock.unlock()
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         continuation.finish()

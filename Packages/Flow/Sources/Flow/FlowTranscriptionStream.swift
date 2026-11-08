@@ -78,6 +78,8 @@ actor FlowTranscriptionStream {
             do {
                 try await task.send(.data(pcm.subdata(in: offset..<end)))
             } catch {
+                let ns = error as NSError
+                FlowDiagnostics.note("stream send failed: \(ns.domain) \(ns.code), close \(task.closeCode.rawValue), sent \(bytesSent) bytes")
                 fail("Lost the connection while listening.")
                 return
             }
@@ -108,7 +110,11 @@ actor FlowTranscriptionStream {
             do {
                 message = try await task.receive()
             } catch {
-                if !done { fail("The transcription stream closed early.") }
+                if !done {
+                    let ns = error as NSError
+                    FlowDiagnostics.note("stream receive failed: \(ns.domain) \(ns.code), close \(task.closeCode.rawValue) \(String(decoding: task.closeReason ?? Data(), as: UTF8.self).prefix(200)), sent \(bytesSent) bytes, \(partsReceived) parts")
+                    fail("The transcription stream closed early.")
+                }
                 return
             }
             switch message {
@@ -138,6 +144,7 @@ actor FlowTranscriptionStream {
             transcript.final(value, id: part["id"] as? String)
             continuation.yield(.heard(text))
         case "finish":
+            FlowDiagnostics.note("stream finish after \(bytesSent) bytes, \(partsReceived) parts")
             let finalText = (part["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             done = true
             continuation.yield(.finished(finalText.isEmpty ? text : finalText))
@@ -147,6 +154,7 @@ actor FlowTranscriptionStream {
             let error = part["error"] as? [String: Any]
             let message = error?["message"] as? String ?? "Transcription failed."
             streamLog.error("flow stream error type=\(error?["type"] as? String ?? "?", privacy: .public)")
+            FlowDiagnostics.note("stream error part: \(error?["type"] as? String ?? "?") \(message.prefix(200))")
             fail(message)
         default:
             return

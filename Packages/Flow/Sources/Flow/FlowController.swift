@@ -86,6 +86,7 @@ public final class FlowController {
     public func start() async {
         guard !phase.isActive else { return }
         phase = .starting
+        FlowDiagnostics.note("start: app state \(UIApplication.shared.applicationState.rawValue), mic \(AVAudioApplication.shared.recordPermission.rawValue)")
         liveText = ""
         heardBefore = ""
         reopenCount = 0
@@ -102,6 +103,7 @@ public final class FlowController {
         do {
             try capture.start()
         } catch {
+            FlowDiagnostics.note("capture start failed: \((error as NSError).domain) \((error as NSError).code)")
             await fail(FlowError.microphoneUnavailable.localizedDescription)
             return
         }
@@ -112,6 +114,7 @@ public final class FlowController {
         do {
             try await openStream()
         } catch {
+            FlowDiagnostics.note("open stream failed: \(String(describing: error).prefix(200))")
             capture.stop()
             self.capture = nil
             await fail(Self.message(for: error))
@@ -142,6 +145,7 @@ public final class FlowController {
         pump = nil
 
         if let sent = await stream?.stats {
+            FlowDiagnostics.note("stop: sent \(sent.bytes) bytes, \(sent.parts) parts")
             flowLog.info("flow stop: sent \(sent.bytes, privacy: .public) bytes, \(sent.parts, privacy: .public) parts back")
             let summary = await stream?.summary ?? ""
             flowLog.info("flow parts: \(summary, privacy: .public)")
@@ -173,6 +177,7 @@ public final class FlowController {
         }
 
         UIPasteboard.general.string = text
+        FlowDiagnostics.note("copied \(text.count) chars")
         remember(text)
         liveText = text
         phase = .copied(text)
@@ -208,6 +213,7 @@ public final class FlowController {
         guard let url = token.webSocketURL else { throw URLError(.badURL) }
         let stream = FlowTranscriptionStream(url: url, token: token.token)
         try await stream.open()
+        FlowDiagnostics.note("stream open: token \((gotToken - began).ms)ms, socket \((ContinuousClock.now - gotToken).ms)ms")
         flowLog.info("flow stream open: token \((gotToken - began).ms, privacy: .public)ms, socket \((ContinuousClock.now - gotToken).ms, privacy: .public)ms")
         self.stream = stream
         listener = Task { [weak self] in
@@ -230,6 +236,7 @@ public final class FlowController {
                 finishWaiter?.resume(returning: text)
                 finishWaiter = nil
             } else if phase == .listening {
+                FlowDiagnostics.note("stream ended early, reopen \(reopenCount + 1)")
                 // The provider ended the stream before the user stopped: keep
                 // what was heard and carry on in a new stream, as desktop does.
                 heardBefore = joined(heardBefore, text)
@@ -287,6 +294,7 @@ public final class FlowController {
     }
 
     private func fail(_ message: String) async {
+        FlowDiagnostics.note("failed: \(message)")
         safetyStop?.cancel()
         pump?.cancel()
         pump = nil

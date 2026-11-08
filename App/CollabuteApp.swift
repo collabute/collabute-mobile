@@ -84,6 +84,7 @@ struct CollabuteApp: App {
         // The Action Button, Control Center and Siri reach Flow through these.
         // Launched in the background, the app hasn't restored its session yet.
         FlowIntentBridge.toggle = { [weak auth, flow] in
+            FlowDiagnostics.note("intent: toggle, phase \(flow.phase)")
             if let auth, case .signedOut = auth.state { await auth.restore() }
             await flow.toggle()
         }
