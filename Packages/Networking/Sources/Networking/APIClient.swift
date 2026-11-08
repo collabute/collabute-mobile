@@ -157,7 +157,23 @@ public actor APIClient {
         do {
             return try decoder.decode(T.self, from: data)
         } catch {
+            apiLog.error("Decoding failed for \(logPath, privacy: .public): \(Self.decodingSummary(error), privacy: .public)")
             throw APIError.decoding(String(describing: error))
+        }
+    }
+
+    /// Which field failed and how, without any response values.
+    private static func decodingSummary(_ error: Error) -> String {
+        guard let error = error as? DecodingError else { return "not a DecodingError" }
+        func path(_ context: DecodingError.Context) -> String {
+            context.codingPath.map { $0.intValue.map { "[\($0)]" } ?? $0.stringValue }.joined(separator: ".")
+        }
+        switch error {
+        case .keyNotFound(let key, let context): return "missing key \(key.stringValue) at \(path(context))"
+        case .typeMismatch(let type, let context): return "expected \(type) at \(path(context))"
+        case .valueNotFound(let type, let context): return "null \(type) at \(path(context))"
+        case .dataCorrupted(let context): return "bad value at \(path(context))"
+        @unknown default: return "unknown decoding error"
         }
     }
 

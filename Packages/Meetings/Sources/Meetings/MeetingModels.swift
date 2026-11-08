@@ -22,7 +22,14 @@ public enum MeetingMode: String, Codable, Sendable {
 
 public enum MeetingParticipantAvatarSource: String, Codable, Sendable {
     case google   = "google"
+    case profile  = "profile"
     case fallback = "fallback"
+
+    /// A value added on the server later shouldn't break the meeting list.
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = MeetingParticipantAvatarSource(rawValue: raw) ?? .fallback
+    }
 }
 
 public struct MeetingParticipantPreview: Codable, Sendable, Hashable {
