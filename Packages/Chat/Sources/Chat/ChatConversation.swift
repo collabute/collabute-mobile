@@ -1,6 +1,9 @@
 import Foundation
 import Networking
 import Observation
+import os
+
+private let chatLog = Logger(subsystem: "com.collabute.mobile", category: "chat")
 
 /// One chat thread, Home or a meeting's Q&A, speaking desktop's protocol:
 /// stream a turn, fold the events into the last assistant message, resolve
@@ -21,6 +24,8 @@ public final class ChatConversation {
     private let client: ChatClient
     private let api: ChatAPI
     private var streamTask: Task<Void, Never>?
+    private var turnStarted = ContinuousClock.now
+    private var sawFirstText = false
 
     public init(scope: ChatScope, client: ChatClient, api: ChatAPI) {
         self.scope = scope
@@ -76,6 +81,8 @@ public final class ChatConversation {
         case .meeting(let request): stream = client.stream(path: path, body: request)
         }
 
+        turnStarted = .now
+        sawFirstText = false
         streamTask = Task { [weak self] in
             do {
                 for try await event in stream {
@@ -103,6 +110,18 @@ public final class ChatConversation {
     // MARK: - Events
 
     private func apply(_ event: ChatStreamEvent) {
+        let ms = (ContinuousClock.now - turnStarted).components
+        let elapsed = Int(ms.seconds * 1000 + ms.attoseconds / 1_000_000_000_000_000)
+        switch event.type {
+        case "step": chatLog.info("chat timing +\(elapsed, privacy: .public)ms step \(event.step?.status ?? "", privacy: .public): \(event.step?.label ?? "", privacy: .public)")
+        case "tool_call": chatLog.info("chat timing +\(elapsed, privacy: .public)ms tool_call \(event.toolCall?.name ?? "", privacy: .public)")
+        case "tool_result": chatLog.info("chat timing +\(elapsed, privacy: .public)ms tool_result \(event.toolResult?.name ?? "", privacy: .public)")
+        case "chunk" where !sawFirstText:
+            sawFirstText = true
+            chatLog.info("chat timing +\(elapsed, privacy: .public)ms first text")
+        case "done", "error", "conversation_id": chatLog.info("chat timing +\(elapsed, privacy: .public)ms \(event.type, privacy: .public)")
+        default: break
+        }
         switch event.type {
         case "conversation_id":
             if let id = event.conversationId ?? event.content { conversationId = id }
