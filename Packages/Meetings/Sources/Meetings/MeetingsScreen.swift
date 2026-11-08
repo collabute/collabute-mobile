@@ -18,6 +18,7 @@ public struct MeetingsScreen: View {
 
     let makeRecordingSession: () -> RecordingSession
     let chatClient: ChatClient?
+    let chatAPI: ChatAPI?
     let notificationCenter: CBNotificationCenter?
     let onSettingsTap: () -> Void
 
@@ -25,12 +26,14 @@ public struct MeetingsScreen: View {
         store: MeetingsStore,
         makeRecordingSession: @escaping () -> RecordingSession,
         chatClient: ChatClient? = nil,
+        chatAPI: ChatAPI? = nil,
         notificationCenter: CBNotificationCenter? = nil,
         onSettingsTap: @escaping () -> Void = {}
     ) {
         _store = State(initialValue: store)
         self.makeRecordingSession = makeRecordingSession
         self.chatClient = chatClient
+        self.chatAPI = chatAPI
         self.notificationCenter = notificationCenter
         self.onSettingsTap = onSettingsTap
     }
@@ -43,7 +46,7 @@ public struct MeetingsScreen: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: MeetingListItem.self) { meeting in
-                MeetingDetailScreen(meeting: meeting, store: store, chatClient: chatClient, notificationCenter: notificationCenter)
+                MeetingDetailScreen(meeting: meeting, store: store, chatClient: chatClient, chatAPI: chatAPI, notificationCenter: notificationCenter)
             }
         }
         .fullScreenCover(item: $recordingSession) { session in

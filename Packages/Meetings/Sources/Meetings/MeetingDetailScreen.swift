@@ -13,11 +13,13 @@ public struct MeetingDetailScreen: View {
     private let notificationCenter: CBNotificationCenter?
     private let currentUserFirstName: String?
     @State private var detailStore: MeetingDetailStore
+    @State private var chat: ChatConversation?
     @Environment(\.dismiss) private var dismiss
 
     enum Tab: String, CaseIterable, Identifiable {
         case overview = "Overview"
         case notes = "Notes"
+        case chat = "Chat"
         case transcript = "Transcript"
         var id: String { rawValue }
     }
@@ -33,6 +35,7 @@ public struct MeetingDetailScreen: View {
         meeting: MeetingListItem,
         store: MeetingsStore,
         chatClient: ChatClient? = nil,
+        chatAPI: ChatAPI? = nil,
         notificationCenter: CBNotificationCenter? = nil,
         currentUserFirstName: String? = nil
     ) {
@@ -41,6 +44,9 @@ public struct MeetingDetailScreen: View {
         self.notificationCenter = notificationCenter
         self.currentUserFirstName = currentUserFirstName
         _detailStore = State(initialValue: MeetingDetailStore(meetingId: meeting.id, api: store.api))
+        if let chatClient, let chatAPI {
+            _chat = State(initialValue: ChatConversation(scope: .meeting(id: meeting.id), client: chatClient, api: chatAPI))
+        }
         // Straight from a recording, the transcript is what exists first.
         var initialTab: Tab = meeting.status == .processing ? .transcript : (meeting.status == .scheduled ? .notes : .overview)
         #if DEBUG
@@ -64,7 +70,10 @@ public struct MeetingDetailScreen: View {
         return detail?.brief
     }
 
-    private var tabs: [Tab] { status == .scheduled ? [.notes, .transcript] : Tab.allCases }
+    private var tabs: [Tab] {
+        let all = status == .scheduled ? [Tab.notes, .chat, .transcript] : Tab.allCases
+        return chat == nil ? all.filter { $0 != .chat } : all
+    }
 
     private var blocks: [TranscriptBlock] {
         TranscriptSpeakers(participants: detail?.participants ?? [], currentUserFirstName: currentUserFirstName)
@@ -80,15 +89,25 @@ public struct MeetingDetailScreen: View {
     public var body: some View {
         VStack(spacing: 0) {
             topBar
-            ScrollView {
-                VStack(alignment: .leading, spacing: CBSpacing.xl) {
+            if tab == .chat, let chat {
+                // The chat scrolls on its own, with the composer pinned below it.
+                VStack(alignment: .leading, spacing: CBSpacing.m) {
                     header
                     tabBar
-                    content
                 }
-                .padding(.bottom, CBSpacing.xxl * 2)
+                MeetingChatView(conversation: chat)
+                    .onAppear { chat.meetingContext = brief }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: CBSpacing.xl) {
+                        header
+                        tabBar
+                        content
+                    }
+                    .padding(.bottom, CBSpacing.xxl * 2)
+                }
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollDismissesKeyboard(.interactively)
         }
         .background(CBColors.bg.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
@@ -237,7 +256,7 @@ public struct MeetingDetailScreen: View {
     // MARK: - Tabs
 
     private var tabBar: some View {
-        HStack(spacing: CBSpacing.l) {
+        HStack(spacing: CBSpacing.l - 2) {
             ForEach(tabs) { t in
                 Button { withAnimation(CBMotion.fast) { tab = t } } label: {
                     VStack(spacing: 6) {
@@ -253,6 +272,8 @@ public struct MeetingDetailScreen: View {
                         }
                         .font(.cb(size: 14, weight: tab == t ? .semibold : .medium))
                         .foregroundStyle(tab == t ? CBColors.fg : CBColors.muted)
+                        .lineLimit(1)
+                        .fixedSize()
                         Rectangle()
                             .fill(tab == t ? CBColors.fg : Color.clear)
                             .frame(height: 1.5)
@@ -301,6 +322,8 @@ public struct MeetingDetailScreen: View {
                 )
             case .notes:
                 MeetingNotesView(store: detailStore)
+            case .chat:
+                EmptyView()
             case .transcript:
                 MeetingTranscriptView(
                     blocks: blocks,
