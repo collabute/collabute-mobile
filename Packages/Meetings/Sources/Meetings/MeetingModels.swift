@@ -39,10 +39,27 @@ public struct MeetingParticipantPreview: Codable, Sendable, Hashable {
     public let avatarSource: MeetingParticipantAvatarSource?
 }
 
+public struct MeetingUserSummary: Codable, Sendable, Hashable {
+    public let userId: String
+    public let name: String?
+    public let email: String?
+    public let image: String?
+
+    public var label: String { name ?? email ?? "Someone" }
+}
+
 public struct MeetingViewerAccess: Codable, Sendable, Hashable {
+    /// "participant", "shared_direct" or "shared_org".
     public let kind: String
+    public let sharedBy: MeetingUserSummary?
     public let canShare: Bool?
     public let canRegenerateSummary: Bool?
+    public let canDelete: Bool?
+}
+
+public struct MeetingPrepFlag: Codable, Sendable, Hashable {
+    /// "question" or "report".
+    public let mode: String
 }
 
 public struct MeetingListItem: Codable, Sendable, Identifiable, Hashable {
@@ -63,6 +80,7 @@ public struct MeetingListItem: Codable, Sendable, Identifiable, Hashable {
     public let participantsPreview: [MeetingParticipantPreview]?
     public let viewerAccess: MeetingViewerAccess?
     public let search: MeetingSearchMetadata?
+    public var prep: MeetingPrepFlag? = nil
 
     public init(
         id: String, title: String?, source: MeetingSource, status: MeetingStatus,
@@ -98,6 +116,19 @@ public struct MeetingParticipant: Codable, Sendable, Identifiable, Hashable {
     public let avatarUrl: String?
 }
 
+public struct MeetingQualitySignal: Codable, Sendable, Hashable {
+    public let type: String
+    public let message: String
+    /// "positive", "neutral" or "warning".
+    public let severity: String
+}
+
+public struct MeetingTopic: Codable, Sendable, Hashable, Identifiable {
+    public let id: String
+    public let name: String
+    public let description: String
+}
+
 public struct MeetingDetail: Codable, Sendable, Identifiable, Hashable {
     // MeetingListItem fields
     public let id: String
@@ -115,9 +146,15 @@ public struct MeetingDetail: Codable, Sendable, Identifiable, Hashable {
     // Treat missing as .standard at the call site.
     public let mode: MeetingMode?
     public let participantsPreview: [MeetingParticipantPreview]?
+    public let viewerAccess: MeetingViewerAccess?
     // MeetingDetail-only
     public let brief: String?
     public let participants: [MeetingParticipant]
+    /// "productive", "moderate" or "needs-attention".
+    public let qualityScore: String?
+    public let qualitySignals: [MeetingQualitySignal]?
+    public let topics: [MeetingTopic]?
+    public let shareUrl: String?
 }
 
 public struct TranscriptSegmentResponse: Codable, Sendable, Identifiable, Hashable {
@@ -127,6 +164,24 @@ public struct TranscriptSegmentResponse: Codable, Sendable, Identifiable, Hashab
     public let endTime: Double
     public let speakerLabel: String?
     public let speakerId: String?
+    public let speakerDisplayName: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, text, startTime, endTime, speakerLabel, speakerId, speakerDisplayName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        startTime = try c.decodeIfPresent(Double.self, forKey: .startTime) ?? 0
+        endTime = try c.decodeIfPresent(Double.self, forKey: .endTime) ?? startTime
+        speakerLabel = try c.decodeIfPresent(String.self, forKey: .speakerLabel)
+        speakerId = try c.decodeIfPresent(String.self, forKey: .speakerId)
+        speakerDisplayName = try c.decodeIfPresent(String.self, forKey: .speakerDisplayName)
+        // Some segments (older or merged transcripts) come without an id.
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+            ?? "seg-\(Int(startTime * 1000))-\(Int(endTime * 1000))-\(speakerLabel ?? "")"
+    }
 }
 
 public struct MeetingTranscriptResponse: Codable, Sendable, Hashable {

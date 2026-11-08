@@ -64,9 +64,12 @@ public struct MeetingsScreen: View {
         .task {
             if store.state == .idle { await store.load() }
             #if DEBUG
-            if let openId = ProcessInfo.processInfo.environment["CB_DEV_OPEN_MEETING"],
-               let m = store.meetingById(openId) {
-                path.append(m)
+            // CB_DEV_OPEN_MEETING=<id>, or "first" for the newest meeting with a transcript.
+            if let openId = ProcessInfo.processInfo.environment["CB_DEV_OPEN_MEETING"] {
+                let m = openId == "first"
+                    ? store.groups.flatMap(\.items).first { $0.hasTranscription && $0.status == .completed }
+                    : store.meetingById(openId)
+                if let m { path.append(m) }
             }
             if ProcessInfo.processInfo.environment["CB_DEV_OPEN_RECORDING"] == "1" {
                 recordingSession = makeRecordingSession()
@@ -379,6 +382,16 @@ public struct MeetingsScreen: View {
                             MeetingRowView(meeting: m)
                         }
                         .buttonStyle(.cbPress(scale: 0.99, pressedOpacity: 0.92))
+                        .contextMenu {
+                            if m.viewerAccess?.canDelete ?? (m.viewerAccess?.kind ?? "participant" == "participant") {
+                                Button(role: .destructive) {
+                                    Task {
+                                        try? await store.api.delete(id: m.id)
+                                        await store.refresh()
+                                    }
+                                } label: { Label("Delete", systemImage: "trash") }
+                            }
+                        }
                         if idx < group.items.count - 1 {
                             Rectangle().fill(CBColors.hair).frame(height: 0.5)
                                 .padding(.leading, 64)
@@ -444,19 +457,7 @@ struct MeetingRowView: View {
                     .foregroundStyle(CBColors.fg)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-                HStack(spacing: 8) {
-                    StatusDot(status: statusDotFor(meeting.status))
-                    Text("·").foregroundStyle(CBColors.muted)
-                    Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened))
-                        .font(.cb(size: 11))
-                        .foregroundStyle(CBColors.muted)
-                    if meeting.taskCount > 0 {
-                        Text("·").foregroundStyle(CBColors.muted)
-                        Text("\(meeting.taskCount) task\(meeting.taskCount == 1 ? "" : "s")")
-                            .font(.cb(size: 11))
-                            .foregroundStyle(CBColors.mutedStrong)
-                    }
-                }
+                statusLine
                 if let snippet = meeting.search?.snippet, !snippet.isEmpty {
                     Text(snippet)
                         .font(.cb(size: 12))
@@ -466,19 +467,57 @@ struct MeetingRowView: View {
                 }
             }
             Spacer(minLength: 4)
-            AvatarStack(names: (meeting.participantsPreview ?? []).compactMap(\.displayName))
+            AvatarStack(names: (meeting.participantsPreview ?? []).compactMap { $0.displayName ?? $0.email })
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 12)
         .contentShape(Rectangle())
     }
 
-    private func statusDotFor(_ status: MeetingStatus) -> CBMeetingStatus {
-        switch status {
-        case .completed:  return .completed
-        case .transcriptReady: return .transcriptReady
-        case .processing, .inProgress, .scheduled: return .processing
-        case .failed:     return .failed
+    /// Desktop's status line (`meeting-library-row.tsx`).
+    @ViewBuilder
+    private var statusLine: some View {
+        HStack(spacing: 6) {
+            switch meeting.status {
+            case .inProgress:
+                Circle().fill(CBColors.record).frame(width: 6, height: 6)
+                Text("Live now").foregroundStyle(CBColors.record)
+            case .processing:
+                ProgressView().controlSize(.mini).tint(CBColors.muted)
+                Text("Writing up the notes").foregroundStyle(CBColors.muted)
+            case .failed:
+                Text("Couldn't process").foregroundStyle(CBColors.destructive)
+            case .scheduled:
+                Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)).foregroundStyle(CBColors.muted)
+                if let until = Self.relative(to: meeting.scheduledStart ?? meeting.startDateForGrouping) {
+                    Text("· \(until)").foregroundStyle(CBColors.accent)
+                }
+            default:
+                Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)).foregroundStyle(CBColors.muted)
+                if let length = Self.length(meeting) {
+                    Text("· \(length)").foregroundStyle(CBColors.muted)
+                }
+            }
+            if meeting.prep != nil {
+                Text("· Prep is ready").foregroundStyle(CBColors.accent)
+            }
+            if let sharedBy = meeting.viewerAccess?.sharedBy, meeting.viewerAccess?.kind != "participant" {
+                Text("· Shared by \(sharedBy.name ?? sharedBy.email ?? "someone")").foregroundStyle(CBColors.muted).lineLimit(1)
+            }
         }
+        .font(.cb(size: 12))
+    }
+
+    static func relative(to date: Date) -> String? {
+        let seconds = date.timeIntervalSinceNow
+        guard seconds > 0, seconds < 24 * 3600 else { return nil }
+        let minutes = Int(seconds / 60)
+        return minutes < 60 ? "in \(max(minutes, 1))m" : "in \(minutes / 60)h"
+    }
+
+    static func length(_ meeting: MeetingListItem) -> String? {
+        guard let start = meeting.actualStart, let end = meeting.actualEnd, end > start else { return nil }
+        let minutes = Int(end.timeIntervalSince(start) / 60)
+        return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(max(minutes, 1)) min"
     }
 }

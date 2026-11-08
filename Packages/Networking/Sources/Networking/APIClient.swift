@@ -90,6 +90,12 @@ public actor APIClient {
         try await request(method: "PATCH", path: path, body: body)
     }
 
+    public func put<Body: Encodable & Sendable, T: Decodable & Sendable>(
+        _ path: String, body: Body, as type: T.Type = T.self
+    ) async throws -> T {
+        try await request(method: "PUT", path: path, body: body)
+    }
+
     // MARK: - Internals
 
     private struct Empty: Encodable {}
