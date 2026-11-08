@@ -1,177 +1,146 @@
 import Foundation
 
-// MARK: - Request
+// The chat model, following desktop and meeting-service `chat.types.ts`.
 
-public struct ChatRequest: Codable, Sendable {
-    public var message: String?
-    public var conversationId: String?
-    public var meetingId: String?
-    public var taskId: String?        // for /api/tasks/:id/ai/stream
-    public var providerType: String?  // "LINEAR" | "JIRA" | …
-    public var parts: [ChatMessagePart]?
-    public var retrieval: RetrievalConfig?
-
-    public init(
-        message: String? = nil,
-        conversationId: String? = nil,
-        meetingId: String? = nil,
-        taskId: String? = nil,
-        providerType: String? = nil,
-        parts: [ChatMessagePart]? = nil,
-        retrieval: RetrievalConfig? = nil
-    ) {
-        self.message = message
-        self.conversationId = conversationId
-        self.meetingId = meetingId
-        self.taskId = taskId
-        self.providerType = providerType
-        self.parts = parts
-        self.retrieval = retrieval
+/// One SSE event from `/api/chat/stream` or `/api/meetings/:id/qa/stream`.
+public struct ChatStreamEvent: Decodable, Sendable {
+    public struct Step: Decodable, Sendable, Hashable {
+        public let id: String
+        public let label: String
+        /// started, complete or error.
+        public let status: String
+        public let toolCallId: String?
     }
 
-    /// Omit null fields so backends that don't expect them don't choke.
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encodeIfPresent(message, forKey: .message)
-        try c.encodeIfPresent(conversationId, forKey: .conversationId)
-        try c.encodeIfPresent(meetingId, forKey: .meetingId)
-        try c.encodeIfPresent(taskId, forKey: .taskId)
-        try c.encodeIfPresent(providerType, forKey: .providerType)
-        try c.encodeIfPresent(parts, forKey: .parts)
-        try c.encodeIfPresent(retrieval, forKey: .retrieval)
+    public struct ToolCall: Decodable, Sendable {
+        public let id: String
+        public let name: String
     }
+
+    public struct ToolResult: Decodable, Sendable {
+        public let id: String
+        public let name: String?
+        public let result: JSONValue?
+    }
+
+    public struct Artifact: Decodable, Sendable {
+        public let toolCallId: String?
+        public let artifactId: String?
+        public let kind: String?
+        public let title: String?
+        public let status: String?
+    }
+
+    public let type: String
+    public let content: String?
+    public let error: String?
+    public let step: Step?
+    public let toolCall: ToolCall?
+    public let toolResult: ToolResult?
+    public let suggestions: [String]?
+    public let conversationId: String?
+    public let artifact: Artifact?
 }
 
-public enum ChatMessagePart: Codable, Sendable, Hashable {
-    case text(String)
-    case file(mediaType: String, url: String, filename: String?)
-
-    enum CodingKeys: String, CodingKey { case type, text, mediaType, url, filename }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let type = try c.decode(String.self, forKey: .type)
-        switch type {
-        case "text":
-            self = .text(try c.decode(String.self, forKey: .text))
-        case "file":
-            self = .file(
-                mediaType: try c.decode(String.self, forKey: .mediaType),
-                url: try c.decode(String.self, forKey: .url),
-                filename: try c.decodeIfPresent(String.self, forKey: .filename)
-            )
-        default:
-            throw DecodingError.dataCorruptedError(
-                forKey: .type, in: c, debugDescription: "Unknown part type \(type)"
-            )
-        }
+/// A tool call and, once it arrives, its result. Rendered as a card.
+public struct ChatToolCard: Identifiable, Hashable, Sendable {
+    public enum Confirmation: Hashable, Sendable {
+        case none
+        case pending
+        case working
+        case done(String)
+        case declined
+        case failed(String)
     }
 
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .text(let t):
-            try c.encode("text", forKey: .type)
-            try c.encode(t, forKey: .text)
-        case .file(let mediaType, let url, let filename):
-            try c.encode("file", forKey: .type)
-            try c.encode(mediaType, forKey: .mediaType)
-            try c.encode(url, forKey: .url)
-            try c.encodeIfPresent(filename, forKey: .filename)
-        }
+    public let id: String
+    public var name: String
+    public var result: JSONValue?
+    public var confirmation: Confirmation = .none
+    /// Live title/status of a generated file (`artifact` events).
+    public var artifactId: String?
+    public var artifactTitle: String?
+    public var artifactStatus: String?
+
+    public var type: String { result?["type"]?.string ?? name }
+    public var isLoading: Bool { result == nil }
+    public var pendingId: String? { result?["pendingId"]?.string }
+    public var needsConfirmation: Bool { result?["requiresConfirmation"]?.bool == true && pendingId != nil }
+    public var error: String? { result?["error"]?.string }
+}
+
+public enum ChatRole: String, Codable, Sendable {
+    case user
+    case assistant
+}
+
+public struct ChatAttachment: Identifiable, Hashable, Sendable {
+    public let id = UUID()
+    public let filename: String
+    public let mediaType: String
+    public let data: Data
+
+    public init(filename: String, mediaType: String, data: Data) {
+        self.filename = filename
+        self.mediaType = mediaType
+        self.data = data
     }
+
+    var dataURL: String { "data:\(mediaType);base64,\(data.base64EncodedString())" }
 }
 
-public struct RetrievalConfig: Codable, Sendable, Hashable {
-    public var enabled: Bool
-    public var maxItems: Int?
-    public init(enabled: Bool = true, maxItems: Int? = nil) {
-        self.enabled = enabled
-        self.maxItems = maxItems
-    }
-    public static let `default` = RetrievalConfig(enabled: true, maxItems: nil)
-}
-
-// MARK: - Streaming events
-
-public enum ChatStreamEvent: Sendable, Equatable {
-    case chunk(String)
-    case toolCall(id: String, name: String)
-    case toolResult(id: String)
-    case step(label: String, status: String)
-    case retrievalSummary(String)
-    /// Backend emits this once at the start of a stream so the client can
-    /// pin the conversation id before any other event arrives. Required so
-    /// follow-up turns can be sent with the same id (server-side history /
-    /// summarization keys off this).
-    case conversationId(String)
-    case done
-    case error(String)
-}
-
-/// Decoder for the wire format emitted by `POST /api/chat/stream` and
-/// `POST /api/tasks/:id/ai/stream`. Line prefix stripping is done by
-/// `ChatClient`; this decodes the JSON body.
-struct ChatStreamWireEvent: Decodable {
-    let type: String
-    let content: String?
-    let error: String?
-    let conversationId: String?
-    let toolCall: ToolCall?
-    let toolResult: ToolResult?
-    let step: Step?
-    let retrievalSummary: RetrievalSummary?
-
-    struct ToolCall: Decodable { let id: String; let name: String }
-    struct ToolResult: Decodable { let id: String }
-    struct Step: Decodable { let id: String; let label: String; let status: String }
-    struct RetrievalSummary: Decodable { let summary: String? }
-
-    func toEvent() -> ChatStreamEvent? {
-        switch type {
-        case "chunk":
-            return .chunk(content ?? "")
-        case "tool_call":
-            guard let t = toolCall else { return nil }
-            return .toolCall(id: t.id, name: t.name)
-        case "tool_result":
-            guard let t = toolResult else { return nil }
-            return .toolResult(id: t.id)
-        case "step":
-            guard let s = step else { return nil }
-            return .step(label: s.label, status: s.status)
-        case "retrieval_summary":
-            return .retrievalSummary(retrievalSummary?.summary ?? "")
-        case "conversation_id":
-            guard let id = conversationId, !id.isEmpty else { return nil }
-            return .conversationId(id)
-        case "done":
-            return .done
-        case "error":
-            return .error(error ?? "Stream error")
-        default:
-            return nil
-        }
-    }
-}
-
-// MARK: - UI message
-
-public struct ChatMessage: Identifiable, Sendable, Hashable {
-    public enum Role: Sendable, Hashable { case user, assistant }
-
-    public let id: UUID
-    public var role: Role
+public struct ChatMessage: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let role: ChatRole
     public var text: String
-    public var source: String?
-    public var createdAt: Date
-    public var isStreaming: Bool
+    public var reasoning: String = ""
+    public var steps: [ChatStreamEvent.Step] = []
+    public var cards: [ChatToolCard] = []
+    public var attachmentNames: [String] = []
+    public var isStreaming = false
+    public var error: String?
+    /// A system note after an approval ("Event created").
+    public var isReceipt = false
 
-    public init(
-        id: UUID = UUID(), role: Role, text: String,
-        source: String? = nil, createdAt: Date = .now, isStreaming: Bool = false
-    ) {
-        self.id = id; self.role = role; self.text = text
-        self.source = source; self.createdAt = createdAt; self.isStreaming = isStreaming
+    public init(id: String = UUID().uuidString, role: ChatRole, text: String) {
+        self.id = id
+        self.role = role
+        self.text = text
     }
+}
+
+// MARK: - Sessions
+
+public struct ChatSessionSummary: Decodable, Sendable, Hashable, Identifiable {
+    public let id: String
+    public let title: String?
+    public let preview: String?
+    public let updatedAt: Date?
+}
+
+public struct ChatMeetingChatSummary: Decodable, Sendable, Hashable {
+    public let meetingId: String
+    public let title: String?
+    public let updatedAt: Date?
+}
+
+struct ChatSessionsResponse: Decodable, Sendable {
+    let sessions: [ChatSessionSummary]
+    let meetingChats: [ChatMeetingChatSummary]?
+}
+
+struct ChatStoredMessage: Decodable, Sendable {
+    let id: String?
+    let role: String
+    let content: String
+}
+
+struct ChatStoredMessagesResponse: Decodable, Sendable {
+    let messages: [ChatStoredMessage]
+}
+
+/// Where a conversation lives: Home chat, or a meeting's Q&A.
+public enum ChatScope: Hashable, Sendable {
+    case home
+    case meeting(id: String)
 }

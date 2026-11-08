@@ -14,7 +14,7 @@ struct CollabuteApp: App {
 
     @State private var auth: AuthService
     @State private var meetingsStore: MeetingsStore
-    @State private var chatHomeSession: ChatSession
+    @State private var chatHome: ChatConversation
     @State private var notificationCenter: CBNotificationCenter
     @State private var realtime: RealtimeEventsClient
     @State private var pushService: PushService
@@ -25,6 +25,7 @@ struct CollabuteApp: App {
     @State private var signOutTask: Task<Void, Never>?
     @State private var flow: FlowController
     private let chatClient: ChatClient
+    private let chatAPI: ChatAPI
     private let makeRecordingSession: () -> RecordingSession
 
     @Environment(\.scenePhase) private var scenePhase
@@ -93,12 +94,8 @@ struct CollabuteApp: App {
 
         _auth = State(initialValue: auth)
         _meetingsStore = State(initialValue: meetingsStore)
-        _chatHomeSession = State(initialValue: ChatSession(
-            client: chatClient,
-            endpoint: .general,
-            suggestions: ChatSession.homeSuggestions,
-            emptyStateHeadline: "Ask across every meeting, transcript and task."
-        ))
+        _chatHome = State(initialValue: ChatConversation(scope: .home, client: chatClient, api: ChatAPI(client: apiClient)))
+        self.chatAPI = ChatAPI(client: apiClient)
         _notificationCenter = State(initialValue: notificationCenter)
         _realtime = State(initialValue: realtime)
         _pushService = State(initialValue: pushService)
@@ -146,8 +143,9 @@ struct CollabuteApp: App {
             RootView(
                 auth: auth,
                 meetingsStore: meetingsStore,
-                chatHomeSession: chatHomeSession,
+                chatHome: chatHome,
                 chatClient: chatClient,
+                chatAPI: chatAPI,
                 teamAPI: teamAPI,
                 notificationCenter: notificationCenter,
                 prefs: prefs,

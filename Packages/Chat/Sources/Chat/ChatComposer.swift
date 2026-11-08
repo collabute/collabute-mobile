@@ -1,0 +1,168 @@
+import DesignSystem
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The message box: text, attachments (images and PDFs, 5 files of 10 MB
+/// at most, as on desktop), @mentions of integrations, send / stop.
+public struct ChatComposer: View {
+    @Bindable var conversation: ChatConversation
+    let placeholder: String
+    var allowsAttachments = true
+    var allowsMentions = true
+
+    @State private var text = ""
+    @State private var attachments: [ChatAttachment] = []
+    @State private var mentions: [String] = []
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showFiles = false
+    @State private var showPhotos = false
+    @State private var notice: String?
+    @FocusState private var focused: Bool
+
+    static let mentionable: [(id: String, label: String)] = [
+        ("google_calendar", "Google Calendar"), ("outlook_calendar", "Outlook"), ("linear", "Linear"),
+        ("slack", "Slack"), ("notion", "Notion"), ("github", "GitHub"), ("vercel", "Vercel"), ("posthog", "PostHog"),
+    ]
+    private static let maxFiles = 5
+    private static let maxBytes = 10 * 1024 * 1024
+
+    public init(conversation: ChatConversation, placeholder: String, allowsAttachments: Bool = true, allowsMentions: Bool = true) {
+        self.conversation = conversation
+        self.placeholder = placeholder
+        self.allowsAttachments = allowsAttachments
+        self.allowsMentions = allowsMentions
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: CBSpacing.s) {
+            if !attachments.isEmpty || !mentions.isEmpty { chips }
+            if let notice {
+                Text(notice).font(.cb(size: 12)).foregroundStyle(CBColors.warning)
+            }
+            HStack(alignment: .bottom, spacing: CBSpacing.s) {
+                if allowsAttachments || allowsMentions { plusMenu }
+                TextField(placeholder, text: $text, axis: .vertical)
+                    .font(CBTypography.body)
+                    .foregroundStyle(CBColors.fg)
+                    .lineLimit(1...6)
+                    .focused($focused)
+                    .padding(.vertical, 10)
+                    .submitLabel(.send)
+                sendButton
+            }
+            .padding(.horizontal, CBSpacing.m)
+            .padding(.vertical, CBSpacing.xs)
+            .glassEffect(.regular, in: .rect(cornerRadius: CBRadius.l))
+        }
+        .padding(.horizontal, CBSpacing.m)
+        .padding(.bottom, CBSpacing.s)
+        .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: Self.maxFiles, matching: .images)
+        .onChange(of: photoItems) { _, items in
+            Task {
+                for item in items {
+                    guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+                    add(ChatAttachment(filename: "Photo.jpg", mediaType: "image/jpeg", data: data))
+                }
+                photoItems = []
+            }
+        }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.pdf, .png, .jpeg, .plainText], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            for url in urls {
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url) else { continue }
+                let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                add(ChatAttachment(filename: url.lastPathComponent, mediaType: type, data: data))
+            }
+        }
+    }
+
+    private var plusMenu: some View {
+        Menu {
+            if allowsAttachments {
+                Button { showPhotos = true } label: { Label("Photos", systemImage: "photo") }
+                Button { showFiles = true } label: { Label("Files", systemImage: "doc") }
+            }
+            if allowsMentions {
+                Menu {
+                    ForEach(Self.mentionable, id: \.id) { item in
+                        Button(item.label) { if !mentions.contains(item.id) { mentions.append(item.id) } }
+                    }
+                } label: { Label("Mention an integration", systemImage: "at") }
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.cb(size: 16, weight: .semibold))
+                .foregroundStyle(CBColors.fg)
+                .frame(width: 34, height: 34)
+                .background(CBColors.secondary, in: Circle())
+        }
+        .padding(.bottom, 4)
+    }
+
+    private var sendButton: some View {
+        Button {
+            if conversation.isStreaming {
+                conversation.stop()
+            } else {
+                conversation.send(text, attachments: attachments, mentions: mentions)
+                text = ""
+                attachments = []
+                mentions = []
+                notice = nil
+            }
+        } label: {
+            Image(systemName: conversation.isStreaming ? "stop.fill" : "arrow.up")
+                .font(.cb(size: 14, weight: .bold))
+                .foregroundStyle(CBColors.bg)
+                .frame(width: 34, height: 34)
+                .background(canSend || conversation.isStreaming ? CBColors.fg : CBColors.muted.opacity(0.5), in: Circle())
+        }
+        .disabled(!canSend && !conversation.isStreaming)
+        .padding(.bottom, 4)
+        .accessibilityLabel(conversation.isStreaming ? "Stop" : "Send")
+    }
+
+    private var canSend: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+    }
+
+    private var chips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: CBSpacing.s) {
+                ForEach(mentions, id: \.self) { id in
+                    chip("@" + (Self.mentionable.first { $0.id == id }?.label ?? id)) { mentions.removeAll { $0 == id } }
+                }
+                ForEach(attachments) { file in
+                    chip(file.filename) { attachments.removeAll { $0.id == file.id } }
+                }
+            }
+            .padding(.horizontal, CBSpacing.xs)
+        }
+    }
+
+    private func chip(_ label: String, remove: @escaping () -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(label).lineLimit(1)
+            Button(action: remove) { Image(systemName: "xmark").font(.cb(size: 9, weight: .bold)) }
+        }
+        .font(.cb(size: 12, weight: .medium))
+        .foregroundStyle(CBColors.fgSoft)
+        .padding(.horizontal, CBSpacing.m)
+        .padding(.vertical, 6)
+        .background(CBColors.secondary, in: Capsule())
+    }
+
+    private func add(_ file: ChatAttachment) {
+        guard attachments.count < Self.maxFiles else { notice = "Up to \(Self.maxFiles) files."; return }
+        guard file.data.count <= Self.maxBytes else { notice = "\(file.filename) is over 10 MB."; return }
+        // Text files go in as text, like desktop.
+        if file.mediaType.hasPrefix("text/"), let string = String(data: file.data, encoding: .utf8) {
+            text += (text.isEmpty ? "" : "\n\n") + string
+            return
+        }
+        attachments.append(file)
+    }
+}

@@ -19,8 +19,9 @@ struct RootView: View {
 
     @Bindable var auth: AuthService
     var meetingsStore: MeetingsStore
-    var chatHomeSession: ChatSession
+    var chatHome: ChatConversation
     var chatClient: ChatClient
+    var chatAPI: ChatAPI
     var teamAPI: TeamAPI
     @Bindable var notificationCenter: CBNotificationCenter
     @Bindable var prefs: SettingsPrefs
@@ -81,7 +82,7 @@ struct RootView: View {
             // only make sense if Collabute had an unread reply from the AI while
             // the tab was in the background; that flow doesn't exist yet.
             Tab("Collabute", systemImage: "sparkles", value: AppTab.chat) {
-                ChatHomeScreen(session: chatHomeSession)
+                ChatHomeScreen(conversation: chatHome, onConnect: { _ in selection = .profile })
             }
 
             Tab("Meetings", systemImage: "waveform", value: AppTab.meetings) {
@@ -89,6 +90,7 @@ struct RootView: View {
                     store: meetingsStore,
                     makeRecordingSession: makeRecordingSession,
                     chatClient: chatClient,
+                    chatAPI: chatAPI,
                     notificationCenter: notificationCenter,
                     onSettingsTap: { selection = .profile }
                 )
@@ -134,7 +136,6 @@ struct RootView: View {
                     Task { await meetingsStore.refresh() }
                 }
         }
-        .onAppear(perform: updateChatHomeSuggestions)
         #if DEBUG
         // CB_DEV_FLOW_SECONDS=N opens Flow, records N seconds and stops, for
         // testing the whole pipeline in the simulator.
@@ -150,9 +151,6 @@ struct RootView: View {
             await flow.stop()
         }
         #endif
-        .onChange(of: currentOrganizationName) { _, _ in
-            updateChatHomeSuggestions()
-        }
     }
 
     /// Stable animation key — collapses `AuthState` to a tag that SwiftUI can diff.
@@ -173,12 +171,6 @@ struct RootView: View {
             nil
         }
     }
-
-    private func updateChatHomeSuggestions() {
-        chatHomeSession.updateSuggestions(
-            ChatSession.homeSuggestions(organizationName: currentOrganizationName)
-        )
-    }
 }
 
 #Preview {
@@ -189,8 +181,9 @@ struct RootView: View {
     return RootView(
         auth: auth,
         meetingsStore: MeetingsStore(api: meetingsAPI),
-        chatHomeSession: ChatSession(client: chatClient, endpoint: .general, suggestions: ChatSession.homeSuggestions),
+        chatHome: ChatConversation(scope: .home, client: chatClient, api: ChatAPI(client: client)),
         chatClient: chatClient,
+        chatAPI: ChatAPI(client: client),
         teamAPI: TeamAPI(client: client),
         notificationCenter: CBNotificationCenter(),
         prefs: SettingsPrefs(),
