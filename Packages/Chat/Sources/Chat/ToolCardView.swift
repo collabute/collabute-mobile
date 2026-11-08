@@ -13,8 +13,13 @@ struct ToolCardView: View {
     @Environment(\.openURL) private var openURL
     @State private var openingFile = false
 
+    /// Internal steps desktop doesn't show as cards either.
+    static let quietTools: Set<String> = ["search_tools", "load_tools", "tool_search", "fetchWorkspaceContext", "workspace_context"]
+
     var body: some View {
-        if card.isLoading {
+        if Self.quietTools.contains(card.name) || Self.quietTools.contains(card.type) {
+            EmptyView()
+        } else if card.isLoading {
             working
         } else if let error = card.error, !card.needsConfirmation {
             Label(error, systemImage: "exclamationmark.triangle")
@@ -269,8 +274,10 @@ struct ToolCardView: View {
     // MARK: - Helpers
 
     static func humanize(_ value: String) -> String {
+        // ALL_CAPS ("COMPLETED", "IN_PROGRESS") is a word, not camelCase.
+        let source = value == value.uppercased() ? value.lowercased() : value
         var out = ""
-        for (i, ch) in value.replacingOccurrences(of: "_", with: " ").enumerated() {
+        for (i, ch) in source.replacingOccurrences(of: "_", with: " ").enumerated() {
             if ch.isUppercase, i > 0 { out += " " }
             out.append(ch)
         }
