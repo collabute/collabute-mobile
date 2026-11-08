@@ -28,6 +28,7 @@ struct CollabuteApp: App {
     @State private var upcoming: UpcomingStore
     @State private var inbox: InboxStore
     @State private var routines: RoutinesStore
+    @State private var jobs: JobsStore
     private let chatClient: ChatClient
     private let chatAPI: ChatAPI
     private let makeRecordingSession: () -> RecordingSession
@@ -112,6 +113,7 @@ struct CollabuteApp: App {
         let inbox = InboxStore(client: apiClient)
         _inbox = State(initialValue: inbox)
         _routines = State(initialValue: RoutinesStore(client: apiClient))
+        _jobs = State(initialValue: JobsStore(client: apiClient))
         notificationCenter.onInboxNotification = { [weak inbox] item in inbox?.insert(item) }
         self.chatClient = chatClient
         // RecordingSession snapshots prefs at start-time; the closure here
@@ -164,6 +166,7 @@ struct CollabuteApp: App {
                 upcoming: upcoming,
                 inbox: inbox,
                 routines: routines,
+                jobs: jobs,
                 makeRecordingSession: makeRecordingSession,
                 onSignOut: performSignOut
             )

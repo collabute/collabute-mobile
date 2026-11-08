@@ -234,6 +234,11 @@ public final class ChatConversation {
         messages = stored.map { ChatMessage(id: $0.id ?? UUID().uuidString, role: $0.role == "user" ? .user : .assistant, text: $0.content) }
     }
 
+    /// Open a session by id (a background job's receipt).
+    public func openSession(id: String, title: String?) async {
+        await open(ChatSessionSummary(id: id, title: title, preview: nil, updatedAt: nil))
+    }
+
     /// Meeting chat: load what was asked before.
     public func loadMeetingHistory() async {
         guard case .meeting(let id) = scope, messages.isEmpty else { return }

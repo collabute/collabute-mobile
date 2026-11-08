@@ -30,6 +30,7 @@ struct RootView: View {
     var upcoming: UpcomingStore
     var inbox: InboxStore
     var routines: RoutinesStore
+    var jobs: JobsStore
     var makeRecordingSession: () -> RecordingSession
     var onSignOut: @MainActor () async -> Void
     @State private var selection: AppTab = Self.initialSelection()
@@ -96,7 +97,7 @@ struct RootView: View {
                     onInboxTap: { showInbox = true }
                 )
                 .sheet(isPresented: $showInbox) {
-                    ActivityScreen(inbox: inbox, routines: routines, onOpen: openFromInbox)
+                    ActivityScreen(inbox: inbox, routines: routines, jobs: jobs, onOpen: openFromInbox, onOpenJob: openJob)
                         .presentationBackground(CBColors.bg)
                 }
             }
@@ -178,6 +179,12 @@ struct RootView: View {
         #endif
     }
 
+    /// A job's receipt is its own chat session: open it on Home.
+    private func openJob(_ job: AgentJob) {
+        selection = .chat
+        Task { await chatHome.openSession(id: job.conversationId, title: job.title) }
+    }
+
     private func openFromInbox(_ target: TapTarget) {
         switch target {
         case .meeting(let id):
@@ -235,6 +242,7 @@ struct RootView: View {
         upcoming: UpcomingStore(api: meetingsAPI),
         inbox: InboxStore(client: client),
         routines: RoutinesStore(client: client),
+        jobs: JobsStore(client: client),
         makeRecordingSession: { RecordingSession(api: meetingsAPI, tokenProvider: { nil }) },
         onSignOut: {}
     )
