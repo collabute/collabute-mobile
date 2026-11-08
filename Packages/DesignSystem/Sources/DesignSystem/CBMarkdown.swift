@@ -1,0 +1,188 @@
+import SwiftUI
+
+/// Renders the Markdown Collabute's AI writes (meeting briefs, chat answers):
+/// headings, bullet and numbered lists, block quotes, code blocks, rules and
+/// paragraphs, with inline bold / italic / code / links. Lines are parsed as
+/// they arrive, so a streaming answer renders as it grows.
+public struct CBMarkdown: View {
+    let text: String
+    let font: Font
+    let color: Color
+
+    public init(_ text: String, font: Font = CBTypography.body, color: Color = CBColors.fg) {
+        self.text = text
+        self.font = font
+        self.color = color
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: CBSpacing.m) {
+            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, block in
+                view(for: block)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .tint(CBColors.accent)
+        // Persian, Arabic, Hebrew: lay the blocks out right to left.
+        .environment(\.layoutDirection, Self.isRightToLeft(text) ? .rightToLeft : .leftToRight)
+    }
+
+    /// True when the first letter in the text is from a right-to-left script.
+    public static func isRightToLeft(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars where scalar.properties.isAlphabetic {
+            switch scalar.value {
+            case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF: return true
+            default: return false
+            }
+        }
+        return false
+    }
+
+    // MARK: - Blocks
+
+    enum Block {
+        case heading(level: Int, text: String)
+        case paragraph(String)
+        case bullets([String])
+        case numbered([String])
+        case quote(String)
+        case code(String)
+        case rule
+    }
+
+    static func blocks(_ text: String) -> [Block] {
+        var blocks: [Block] = []
+        var paragraph: [String] = []
+        var bullets: [String] = []
+        var numbered: [String] = []
+        var quote: [String] = []
+        var code: [String]?
+
+        func flush() {
+            if !paragraph.isEmpty { blocks.append(.paragraph(paragraph.joined(separator: " "))); paragraph = [] }
+            if !bullets.isEmpty { blocks.append(.bullets(bullets)); bullets = [] }
+            if !numbered.isEmpty { blocks.append(.numbered(numbered)); numbered = [] }
+            if !quote.isEmpty { blocks.append(.quote(quote.joined(separator: " "))); quote = [] }
+        }
+
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") {
+                if let open = code {
+                    blocks.append(.code(open.joined(separator: "\n")))
+                    code = nil
+                } else {
+                    flush()
+                    code = []
+                }
+                continue
+            }
+            if code != nil { code?.append(raw); continue }
+
+            if line.isEmpty { flush(); continue }
+            if line == "---" || line == "***" { flush(); blocks.append(.rule); continue }
+            if let level = headingLevel(line) {
+                flush()
+                blocks.append(.heading(level: level, text: String(line.drop(while: { $0 == "#" })).trimmingCharacters(in: .whitespaces)))
+                continue
+            }
+            if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") {
+                if !paragraph.isEmpty || !numbered.isEmpty || !quote.isEmpty { flush() }
+                bullets.append(String(line.dropFirst(2)))
+                continue
+            }
+            if let item = numberedItem(line) {
+                if !paragraph.isEmpty || !bullets.isEmpty || !quote.isEmpty { flush() }
+                numbered.append(item)
+                continue
+            }
+            if line.hasPrefix(">") {
+                if !paragraph.isEmpty || !bullets.isEmpty || !numbered.isEmpty { flush() }
+                quote.append(line.dropFirst().trimmingCharacters(in: .whitespaces))
+                continue
+            }
+            if !bullets.isEmpty || !numbered.isEmpty || !quote.isEmpty { flush() }
+            paragraph.append(line)
+        }
+        if let open = code { blocks.append(.code(open.joined(separator: "\n"))) }
+        flush()
+        return blocks
+    }
+
+    private static func headingLevel(_ line: String) -> Int? {
+        let hashes = line.prefix(while: { $0 == "#" }).count
+        guard (1...4).contains(hashes), line.dropFirst(hashes).first == " " else { return nil }
+        return hashes
+    }
+
+    private static func numberedItem(_ line: String) -> String? {
+        let digits = line.prefix(while: \.isNumber)
+        guard !digits.isEmpty, digits.count <= 3 else { return nil }
+        let rest = line.dropFirst(digits.count)
+        guard rest.hasPrefix(". ") || rest.hasPrefix(") ") else { return nil }
+        return String(rest.dropFirst(2))
+    }
+
+    // MARK: - Views
+
+    @ViewBuilder
+    private func view(for block: Block) -> some View {
+        switch block {
+        case .heading(let level, let text):
+            Text(Self.inline(text))
+                .font(level == 1 ? .cbDisplay(size: 22, weight: .medium) : .cb(size: level == 2 ? 16 : 15, weight: .semibold))
+                .foregroundStyle(color)
+                .padding(.top, level <= 2 ? CBSpacing.xs : 0)
+        case .paragraph(let text):
+            Text(Self.inline(text))
+                .font(font)
+                .foregroundStyle(color)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+        case .bullets(let items):
+            VStack(alignment: .leading, spacing: CBSpacing.s) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    HStack(alignment: .firstTextBaseline, spacing: CBSpacing.s) {
+                        Circle().fill(CBColors.muted).frame(width: 4, height: 4).offset(y: -3)
+                        Text(Self.inline(item)).font(font).foregroundStyle(color).lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        case .numbered(let items):
+            VStack(alignment: .leading, spacing: CBSpacing.s) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    HStack(alignment: .firstTextBaseline, spacing: CBSpacing.s) {
+                        Text("\(index + 1).").font(.cbMono(size: 13)).foregroundStyle(CBColors.muted)
+                        Text(Self.inline(item)).font(font).foregroundStyle(color).lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        case .quote(let text):
+            HStack(spacing: CBSpacing.m) {
+                Rectangle().fill(CBColors.accent.opacity(0.6)).frame(width: 2)
+                Text(Self.inline(text)).font(font).italic().foregroundStyle(CBColors.fgSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .code(let text):
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(text)
+                    .font(.cbMono(size: 12))
+                    .foregroundStyle(CBColors.fgSoft)
+                    .padding(CBSpacing.m)
+            }
+            .background(CBColors.secondary, in: RoundedRectangle(cornerRadius: CBRadius.s, style: .continuous))
+        case .rule:
+            Rectangle().fill(CBColors.hair).frame(height: 0.5)
+        }
+    }
+
+    /// Inline Markdown (bold, italic, code, links).
+    public static func inline(_ text: String) -> AttributedString {
+        (try? AttributedString(
+            markdown: text,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
+        )) ?? AttributedString(text)
+    }
+}

@@ -111,62 +111,34 @@ public final class MeetingsStore {
 
     // MARK: - Private
 
+    /// Desktop's "Smart" order: "Up next" is scheduled or live meetings starting
+    /// from two minutes ago, soonest first; "Recent" is everything else,
+    /// newest first.
     private func applyItems(_ items: [MeetingListItem]) {
-        let calendar = Calendar.current
         let now = Date()
-        let startOfToday = calendar.startOfDay(for: now)
-        let startOfTomorrow = calendar.date(byAdding: .day, value: 1, to: startOfToday)!
-        let startOfYesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday)!
-        let startOfWeek = calendar.date(
-            from: calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: now)
-        )!
-        let startOfLastWeek = calendar.date(byAdding: .day, value: -7, to: startOfWeek)!
-        let startOfMonth = calendar.date(
-            from: calendar.dateComponents([.year, .month], from: now)
-        )!
-        let startOfLastMonth = calendar.date(byAdding: .month, value: -1, to: startOfMonth)!
-
-        var upcoming: [MeetingListItem] = []
-        var today: [MeetingListItem] = []
-        var yesterday: [MeetingListItem] = []
-        var week: [MeetingListItem] = []
-        var lastWeek: [MeetingListItem] = []
-        var month: [MeetingListItem] = []
-        var lastMonth: [MeetingListItem] = []
-        var older: [MeetingListItem] = []
-
-        for item in items.sorted(by: { $0.startDateForGrouping > $1.startDateForGrouping }) {
-            let d = item.startDateForGrouping
-            if d >= startOfTomorrow {
-                upcoming.append(item)
-            } else if d >= startOfToday {
-                today.append(item)
-            } else if d >= startOfYesterday {
-                yesterday.append(item)
-            } else if d >= startOfWeek {
-                week.append(item)
-            } else if d >= startOfLastWeek {
-                lastWeek.append(item)
-            } else if d >= startOfMonth {
-                month.append(item)
-            } else if d >= startOfLastMonth {
-                lastMonth.append(item)
+        let cutoff = now.addingTimeInterval(-120)
+        var upNext: [MeetingListItem] = []
+        var recent: [MeetingListItem] = []
+        for item in items {
+            let isUpcoming = (item.status == .scheduled || item.status == .inProgress)
+                && (item.scheduledStart ?? item.startDateForGrouping) >= cutoff
+            if isUpcoming {
+                upNext.append(item)
             } else {
-                older.append(item)
+                recent.append(item)
             }
         }
+        upNext.sort { $0.startDateForGrouping < $1.startDateForGrouping }
+        recent.sort { $0.startDateForGrouping > $1.startDateForGrouping }
 
         var out: [MeetingGroup] = []
-        if !upcoming.isEmpty  { out.append(.init(label: "Upcoming", items: upcoming)) }
-        if !today.isEmpty     { out.append(.init(label: "Today",     items: today)) }
-        if !yesterday.isEmpty { out.append(.init(label: "Yesterday", items: yesterday)) }
-        if !week.isEmpty      { out.append(.init(label: "This week", items: week)) }
-        if !lastWeek.isEmpty  { out.append(.init(label: "Last week", items: lastWeek)) }
-        if !month.isEmpty     { out.append(.init(label: "This month", items: month)) }
-        if !lastMonth.isEmpty { out.append(.init(label: "Last month", items: lastMonth)) }
-        if !older.isEmpty     { out.append(.init(label: "Older", items: older)) }
+        if !upNext.isEmpty { out.append(.init(label: "Up next", items: upNext)) }
+        if !recent.isEmpty { out.append(.init(label: "Recent", items: recent)) }
         self.groups = out
-        self.totalThisWeek = today.count + yesterday.count + week.count
+
+        let calendar = Calendar.current
+        let startOfWeek = calendar.date(from: calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: now)) ?? now
+        self.totalThisWeek = items.filter { $0.startDateForGrouping >= startOfWeek && $0.startDateForGrouping <= now }.count
         self.totalMeetings = items.count
     }
 
