@@ -1,6 +1,6 @@
 // Release / App Store build — production backend only.
 COLLABUTE_API_URL = https:/$()/api.collabute.ai
-COLLABUTE_WS_URL = https:/$()/collabute-meeting-service-prod.up.railway.app
+COLLABUTE_WS_URL = https:/$()/api.collabute.ai
 
 // APNs production environment for App Store builds
 APS_ENVIRONMENT = production

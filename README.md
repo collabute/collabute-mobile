@@ -1,6 +1,6 @@
 # Collabute iOS
 
-Native SwiftUI port of the Collabute desktop app for iOS 26+. Phase 0 scaffolding.
+Native SwiftUI port of the Collabute desktop app for iOS 26+.
 
 ## Requirements
 
@@ -17,6 +17,10 @@ open CollabuteMobile.xcodeproj
 
 If you change `project.yml`, re-run `xcodegen generate`.
 
+Don't build with `CODE_SIGNING_ALLOWED=NO`. Simulator builds are ad-hoc signed, and that signature carries the entitlements. Without it, saving the session fails with Keychain error -34018.
+
+Debug builds only: launch with `CB_DEV_FAKE_SESSION=1` (and `CB_DEV_INITIAL_TAB=0…3`) to see the signed-in screens without logging in.
+
 ## Repository layout
 
 | Path                       | Purpose                                                    |
@@ -31,23 +35,22 @@ If you change `project.yml`, re-run `xcodegen generate`.
 | `Packages/Tasks`           | Tasks list + detail (Phase 4)                             |
 | `Packages/Chat`            | AI chat home + meeting chat sheet (Phase 5)               |
 | `Packages/Profile`         | Profile + settings + integrations (Phase 6)               |
-| `Config/*.xcconfig`        | Debug (localhost) / Staging (dev Railway) / Release (production) backend URLs |
+| `Config/*.xcconfig`        | Debug (localhost) / Staging (DEV) / Release (production) backend URLs |
 | `Design/reference/`        | Reference renderings from the JSX mockups (fill per-phase) |
 
 ## Backend URLs
 
-Debug: `http://localhost:8080` (gateway) + `http://localhost:3001` (meeting service).
-Staging: `https://collabute-gateway-dev.up.railway.app` (gateway) + `https://collabute-meeting-service-dev.up.railway.app` (meeting service).
-Release: production URLs — see `Config/Release.xcconfig`.
+The gateway proxies Socket.IO (`/socket.io`, namespace `/ws`) to the meeting service, so REST and WebSocket share one host.
+
+Debug: `http://localhost:8080`.
+Staging: `https://api-dev.collabute.ai` (DEV).
+Release: `https://api.collabute.ai`.
 
 Xcode archive workflows:
 
-- `CollabuteMobile` archives with the `Staging` configuration for development/TestFlight builds against the dev Railway backends.
+- `CollabuteMobile` archives with the `Staging` configuration for development/TestFlight builds against DEV.
 - `CollabuteMobile Production` archives with the `Release` configuration for App Store production builds against `api.collabute.ai`.
 
-## Phases
+## Status
 
-See `~/.claude/plans/go-ahead-and-start-merry-blum.md` for the full plan.
-
-Currently: **Phase 0 complete** — design system + placeholder tabs wired end to end.
-Next up: **Phase 1** — `ASWebAuthenticationSession` login + Keychain.
+The app code was restored from `82d3965` (2026-06-06) after `045a900` removed `Packages/` by accident. That commit's Inbox package was never pushed, so the Inbox sheet is not restored. Not built yet: Flow (dictation) and Obvee (voice assistant).

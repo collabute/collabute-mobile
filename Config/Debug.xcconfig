@@ -1,6 +1,6 @@
 // Debug build — talks to localhost backend
 COLLABUTE_API_URL = http:/$()/localhost:8080
-COLLABUTE_WS_URL = http:/$()/localhost:3001
+COLLABUTE_WS_URL = http:/$()/localhost:8080
 
 // APNs sandbox for development builds
 APS_ENVIRONMENT = development
