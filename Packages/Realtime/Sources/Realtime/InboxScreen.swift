@@ -2,11 +2,11 @@ import DesignSystem
 import SwiftUI
 
 /// Activity › Inbox from desktop: what Collabute did or noticed, newest first.
-/// Tap opens the meeting (or link) it's about and marks it read.
-public struct InboxScreen: View {
+/// Tap opens the meeting (or link) it's about and marks it read. Shown inside
+/// the app's Activity screen.
+public struct InboxList: View {
     @Bindable var store: InboxStore
     let onOpen: (TapTarget) -> Void
-    @Environment(\.dismiss) private var dismiss
 
     public init(store: InboxStore, onOpen: @escaping (TapTarget) -> Void) {
         self.store = store
@@ -14,72 +14,50 @@ public struct InboxScreen: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            List {
-                Picker("Show", selection: $store.unreadOnly) {
-                    Text("All").tag(false)
-                    Text("Unread").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+        List {
+            Picker("Show", selection: $store.unreadOnly) {
+                Text("All").tag(false)
+                Text("Unread").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
 
-                if store.items.isEmpty, !store.isLoading {
-                    Text(store.error ?? (store.unreadOnly ? "Nothing unread." : "Nothing here yet."))
-                        .font(.cb(size: 14))
-                        .foregroundStyle(CBColors.muted)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, CBSpacing.xxl)
-                        .listRowBackground(Color.clear)
+            if store.items.isEmpty, !store.isLoading {
+                Text(store.error ?? (store.unreadOnly ? "Nothing unread." : "Nothing here yet."))
+                    .font(.cb(size: 14))
+                    .foregroundStyle(CBColors.muted)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, CBSpacing.xxl)
+                    .listRowBackground(Color.clear)
+            }
+            ForEach(store.items) { item in
+                Button {
+                    Task { await store.markRead(item) }
+                    if let target = Self.target(for: item) { onOpen(target) }
+                } label: {
+                    row(item)
                 }
-                ForEach(store.items) { item in
-                    Button {
-                        Task { await store.markRead(item) }
-                        if let target = Self.target(for: item) {
-                            dismiss()
-                            onOpen(target)
-                        }
-                    } label: {
-                        row(item)
+                .listRowBackground(CBColors.card)
+                .swipeActions(edge: .trailing) {
+                    Button(role: .destructive) { Task { await store.delete(item) } } label: {
+                        Label("Delete", systemImage: "trash")
                     }
-                    .listRowBackground(CBColors.card)
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) { Task { await store.delete(item) } } label: {
-                            Label("Delete", systemImage: "trash")
+                }
+                .swipeActions(edge: .leading) {
+                    if !item.read {
+                        Button { Task { await store.markRead(item) } } label: {
+                            Label("Read", systemImage: "envelope.open")
                         }
-                    }
-                    .swipeActions(edge: .leading) {
-                        if !item.read {
-                            Button { Task { await store.markRead(item) } } label: {
-                                Label("Read", systemImage: "envelope.open")
-                            }
-                            .tint(CBColors.accent)
-                        }
+                        .tint(CBColors.accent)
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(CBColors.bg)
-            .navigationTitle("Inbox")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if store.unreadCount > 0 {
-                        Button("Mark all read") { Task { await store.markAllRead() } }
-                            .font(.cb(size: 14, weight: .medium))
-                            .foregroundStyle(CBColors.accent)
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .font(.cb(size: 15, weight: .semibold))
-                        .foregroundStyle(CBColors.fg)
-                }
-            }
-            .refreshable { await store.load() }
-            .task { await store.load() }
-            .onChange(of: store.unreadOnly) { _, _ in Task { await store.load() } }
         }
+        .scrollContentBackground(.hidden)
+        .refreshable { await store.load() }
+        .task { await store.load() }
+        .onChange(of: store.unreadOnly) { _, _ in Task { await store.load() } }
     }
 
     private func row(_ item: InboxNotification) -> some View {

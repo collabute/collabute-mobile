@@ -1,0 +1,63 @@
+import DesignSystem
+import Realtime
+import Routines
+import SwiftUI
+
+/// Desktop's Activity: the inbox and your routines.
+struct ActivityScreen: View {
+    enum Section: String, CaseIterable, Identifiable {
+        case inbox = "Inbox"
+        case routines = "Routines"
+        var id: String { rawValue }
+    }
+
+    @Bindable var inbox: InboxStore
+    @Bindable var routines: RoutinesStore
+    let onOpen: (TapTarget) -> Void
+    @State var section: Section = .inbox
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("Activity", selection: $section) {
+                    ForEach(Section.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, CBSpacing.page)
+                .padding(.vertical, CBSpacing.s)
+                switch section {
+                case .inbox:
+                    InboxList(store: inbox) { target in
+                        dismiss()
+                        onOpen(target)
+                    }
+                case .routines:
+                    RoutinesView(store: routines)
+                }
+            }
+            .background(CBColors.bg)
+            #if DEBUG
+            .onAppear {
+                if ProcessInfo.processInfo.environment["CB_DEV_ACTIVITY"] == "routines" { section = .routines }
+            }
+            #endif
+            .navigationTitle("Activity")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if section == .inbox, inbox.unreadCount > 0 {
+                        Button("Mark all read") { Task { await inbox.markAllRead() } }
+                            .font(.cb(size: 14, weight: .medium))
+                            .foregroundStyle(CBColors.accent)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                        .font(.cb(size: 15, weight: .semibold))
+                        .foregroundStyle(CBColors.fg)
+                }
+            }
+        }
+    }
+}

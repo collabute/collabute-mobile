@@ -1,4 +1,5 @@
 import Flow
+import Routines
 import SwiftUI
 import DesignSystem
 import Auth
@@ -26,6 +27,7 @@ struct CollabuteApp: App {
     @State private var flow: FlowController
     @State private var upcoming: UpcomingStore
     @State private var inbox: InboxStore
+    @State private var routines: RoutinesStore
     private let chatClient: ChatClient
     private let chatAPI: ChatAPI
     private let makeRecordingSession: () -> RecordingSession
@@ -109,6 +111,7 @@ struct CollabuteApp: App {
         _upcoming = State(initialValue: upcoming)
         let inbox = InboxStore(client: apiClient)
         _inbox = State(initialValue: inbox)
+        _routines = State(initialValue: RoutinesStore(client: apiClient))
         notificationCenter.onInboxNotification = { [weak inbox] item in inbox?.insert(item) }
         self.chatClient = chatClient
         // RecordingSession snapshots prefs at start-time; the closure here
@@ -160,6 +163,7 @@ struct CollabuteApp: App {
                 flow: flow,
                 upcoming: upcoming,
                 inbox: inbox,
+                routines: routines,
                 makeRecordingSession: makeRecordingSession,
                 onSignOut: performSignOut
             )

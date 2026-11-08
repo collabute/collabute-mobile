@@ -56,6 +56,8 @@ packages:
     path: Packages/Flow
   FlowShared:
     path: Packages/FlowShared
+  Routines:
+    path: Packages/Routines
 
 targets:
   CollabuteMobile:
@@ -122,6 +124,7 @@ targets:
       - package: Realtime
       - package: Flow
       - package: FlowShared
+      - package: Routines
       - target: CollabuteWidgets
     preBuildScripts:
       - name: Guard Release URLs are HTTPS

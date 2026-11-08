@@ -7,6 +7,7 @@ import Chat
 import Meetings
 import Profile
 import Realtime
+import Routines
 
 struct RootView: View {
     private enum AppTab: Int, Hashable {
@@ -28,6 +29,7 @@ struct RootView: View {
     var flow: FlowController
     var upcoming: UpcomingStore
     var inbox: InboxStore
+    var routines: RoutinesStore
     var makeRecordingSession: () -> RecordingSession
     var onSignOut: @MainActor () async -> Void
     @State private var selection: AppTab = Self.initialSelection()
@@ -94,7 +96,7 @@ struct RootView: View {
                     onInboxTap: { showInbox = true }
                 )
                 .sheet(isPresented: $showInbox) {
-                    InboxScreen(store: inbox, onOpen: openFromInbox)
+                    ActivityScreen(inbox: inbox, routines: routines, onOpen: openFromInbox)
                         .presentationBackground(CBColors.bg)
                 }
             }
@@ -232,6 +234,7 @@ struct RootView: View {
         flow: FlowController(api: FlowAPI(client: client)),
         upcoming: UpcomingStore(api: meetingsAPI),
         inbox: InboxStore(client: client),
+        routines: RoutinesStore(client: client),
         makeRecordingSession: { RecordingSession(api: meetingsAPI, tokenProvider: { nil }) },
         onSignOut: {}
     )
