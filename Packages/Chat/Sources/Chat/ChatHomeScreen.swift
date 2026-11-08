@@ -7,6 +7,8 @@ public struct ChatHomeScreen: View {
     @Bindable var conversation: ChatConversation
     var onConnect: ((String) -> Void)?
     var today: AnyView?
+    var inboxBadge: Int = 0
+    var onInboxTap: (() -> Void)?
     @State private var showHistory = false
 
     private static let starters = [
@@ -15,10 +17,18 @@ public struct ChatHomeScreen: View {
         "Summarize my last meeting",
     ]
 
-    public init(conversation: ChatConversation, onConnect: ((String) -> Void)? = nil, today: AnyView? = nil) {
+    public init(
+        conversation: ChatConversation,
+        onConnect: ((String) -> Void)? = nil,
+        today: AnyView? = nil,
+        inboxBadge: Int = 0,
+        onInboxTap: (() -> Void)? = nil
+    ) {
         self.conversation = conversation
         self.onConnect = onConnect
         self.today = today
+        self.inboxBadge = inboxBadge
+        self.onInboxTap = onInboxTap
     }
 
     public var body: some View {
@@ -75,6 +85,10 @@ public struct ChatHomeScreen: View {
             }
             Spacer()
             HStack(spacing: CBSpacing.s) {
+                if let onInboxTap {
+                    GlassPillButton(systemImage: "bell", badge: inboxBadge, action: onInboxTap)
+                        .accessibilityLabel(inboxBadge > 0 ? "Inbox, \(inboxBadge) unread" : "Inbox")
+                }
                 GlassPillButton(systemImage: "clock.arrow.circlepath") { showHistory = true }
                     .accessibilityLabel("Conversations")
                 if !conversation.messages.isEmpty {

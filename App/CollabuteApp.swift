@@ -25,6 +25,7 @@ struct CollabuteApp: App {
     @State private var signOutTask: Task<Void, Never>?
     @State private var flow: FlowController
     @State private var upcoming: UpcomingStore
+    @State private var inbox: InboxStore
     private let chatClient: ChatClient
     private let chatAPI: ChatAPI
     private let makeRecordingSession: () -> RecordingSession
@@ -106,6 +107,9 @@ struct CollabuteApp: App {
         _prefs = State(initialValue: prefs)
         _flow = State(initialValue: flow)
         _upcoming = State(initialValue: upcoming)
+        let inbox = InboxStore(client: apiClient)
+        _inbox = State(initialValue: inbox)
+        notificationCenter.onInboxNotification = { [weak inbox] item in inbox?.insert(item) }
         self.chatClient = chatClient
         // RecordingSession snapshots prefs at start-time; the closure here
         // reads the latest values at each new recording.
@@ -155,6 +159,7 @@ struct CollabuteApp: App {
                 prefs: prefs,
                 flow: flow,
                 upcoming: upcoming,
+                inbox: inbox,
                 makeRecordingSession: makeRecordingSession,
                 onSignOut: performSignOut
             )
@@ -230,6 +235,7 @@ struct CollabuteApp: App {
             #endif
             flow.warmUp()
             Task { await upcoming.load() }
+            Task { await inbox.refreshCount() }
             Task {
                 await realtime.connect()
                 await pushService.requestAndRegister()

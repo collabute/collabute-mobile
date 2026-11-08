@@ -27,6 +27,7 @@ struct RootView: View {
     @Bindable var prefs: SettingsPrefs
     var flow: FlowController
     var upcoming: UpcomingStore
+    var inbox: InboxStore
     var makeRecordingSession: () -> RecordingSession
     var onSignOut: @MainActor () async -> Void
     @State private var selection: AppTab = Self.initialSelection()
@@ -34,6 +35,8 @@ struct RootView: View {
     private static var devFlowRan = false
     #endif
     @State private var recordingSession: RecordingSession?
+    @State private var showInbox = false
+    @Environment(\.openURL) private var openURL
 
     private static func initialSelection() -> AppTab {
         #if DEBUG
@@ -86,8 +89,14 @@ struct RootView: View {
                 ChatHomeScreen(
                     conversation: chatHome,
                     onConnect: { _ in selection = .profile },
-                    today: AnyView(TodayMeetingsView(store: upcoming, onRecord: record))
+                    today: AnyView(TodayMeetingsView(store: upcoming, onRecord: record)),
+                    inboxBadge: inbox.unreadCount,
+                    onInboxTap: { showInbox = true }
                 )
+                .sheet(isPresented: $showInbox) {
+                    InboxScreen(store: inbox, onOpen: openFromInbox)
+                        .presentationBackground(CBColors.bg)
+                }
             }
 
             Tab("Meetings", systemImage: "waveform", value: AppTab.meetings) {
@@ -150,6 +159,10 @@ struct RootView: View {
         // CB_DEV_FLOW_SECONDS=N opens Flow, records N seconds and stops, for
         // testing the whole pipeline in the simulator.
         .task {
+            if ProcessInfo.processInfo.environment["CB_DEV_OPEN_INBOX"] == "1" {
+                try? await Task.sleep(for: .seconds(1.5))
+                showInbox = true
+            }
             guard !Self.devFlowRan,
                   let raw = ProcessInfo.processInfo.environment["CB_DEV_FLOW_SECONDS"],
                   let seconds = Double(raw) else { return }
@@ -161,6 +174,18 @@ struct RootView: View {
             await flow.stop()
         }
         #endif
+    }
+
+    private func openFromInbox(_ target: TapTarget) {
+        switch target {
+        case .meeting(let id):
+            selection = .meetings
+            meetingsStore.openMeetingFromDeepLink(id: id)
+        case .url(let url):
+            openURL(url)
+        default:
+            break
+        }
     }
 
     /// Record a calendar meeting: linked to its event, like desktop.
@@ -206,6 +231,7 @@ struct RootView: View {
         prefs: SettingsPrefs(),
         flow: FlowController(api: FlowAPI(client: client)),
         upcoming: UpcomingStore(api: meetingsAPI),
+        inbox: InboxStore(client: client),
         makeRecordingSession: { RecordingSession(api: meetingsAPI, tokenProvider: { nil }) },
         onSignOut: {}
     )
