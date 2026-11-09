@@ -9,6 +9,7 @@ public struct ChatHomeScreen: View {
     var today: AnyView?
     var inboxBadge: Int = 0
     var onInboxTap: (() -> Void)?
+    var onObveeTap: (() -> Void)?
     @State private var showHistory = false
 
     private static let starters = [
@@ -22,13 +23,15 @@ public struct ChatHomeScreen: View {
         onConnect: ((String) -> Void)? = nil,
         today: AnyView? = nil,
         inboxBadge: Int = 0,
-        onInboxTap: (() -> Void)? = nil
+        onInboxTap: (() -> Void)? = nil,
+        onObveeTap: (() -> Void)? = nil
     ) {
         self.conversation = conversation
         self.onConnect = onConnect
         self.today = today
         self.inboxBadge = inboxBadge
         self.onInboxTap = onInboxTap
+        self.onObveeTap = onObveeTap
     }
 
     public var body: some View {
@@ -41,7 +44,7 @@ public struct ChatHomeScreen: View {
                 onConnect: onConnect,
                 emptyState: AnyView(starters)
             )
-            ChatComposer(conversation: conversation, placeholder: "Ask Collabute…")
+            ChatComposer(conversation: conversation, placeholder: "Ask Collabute…", onVoice: onObveeTap)
         }
         .background(alignment: .top) {
             ZStack(alignment: .top) {

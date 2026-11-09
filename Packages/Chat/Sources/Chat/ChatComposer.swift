@@ -10,6 +10,8 @@ public struct ChatComposer: View {
     let placeholder: String
     var allowsAttachments = true
     var allowsMentions = true
+    /// With the box empty, the send button talks to Obvee instead.
+    var onVoice: (() -> Void)?
 
     @State private var text = ""
     @State private var attachments: [ChatAttachment] = []
@@ -27,11 +29,18 @@ public struct ChatComposer: View {
     private static let maxFiles = 5
     private static let maxBytes = 10 * 1024 * 1024
 
-    public init(conversation: ChatConversation, placeholder: String, allowsAttachments: Bool = true, allowsMentions: Bool = true) {
+    public init(
+        conversation: ChatConversation,
+        placeholder: String,
+        allowsAttachments: Bool = true,
+        allowsMentions: Bool = true,
+        onVoice: (() -> Void)? = nil
+    ) {
         self.conversation = conversation
         self.placeholder = placeholder
         self.allowsAttachments = allowsAttachments
         self.allowsMentions = allowsMentions
+        self.onVoice = onVoice
     }
 
     public var body: some View {
@@ -102,9 +111,13 @@ public struct ChatComposer: View {
         .padding(.bottom, 4)
     }
 
+    private var voiceMode: Bool { onVoice != nil && !canSend && !conversation.isStreaming }
+
     private var sendButton: some View {
         Button {
-            if conversation.isStreaming {
+            if voiceMode {
+                onVoice?()
+            } else if conversation.isStreaming {
                 conversation.stop()
             } else {
                 conversation.send(text, attachments: attachments, mentions: mentions)
@@ -114,15 +127,16 @@ public struct ChatComposer: View {
                 notice = nil
             }
         } label: {
-            Image(systemName: conversation.isStreaming ? "stop.fill" : "arrow.up")
+            Image(systemName: voiceMode ? "waveform" : conversation.isStreaming ? "stop.fill" : "arrow.up")
                 .font(.cb(size: 14, weight: .bold))
-                .foregroundStyle(CBColors.bg)
+                .foregroundStyle(voiceMode ? CBColors.onAccent : CBColors.bg)
                 .frame(width: 34, height: 34)
-                .background(canSend || conversation.isStreaming ? CBColors.fg : CBColors.muted.opacity(0.5), in: Circle())
+                .background(voiceMode ? CBColors.accent : canSend || conversation.isStreaming ? CBColors.fg : CBColors.muted.opacity(0.5), in: Circle())
+                .contentTransition(.symbolEffect(.replace))
         }
-        .disabled(!canSend && !conversation.isStreaming)
+        .disabled(!voiceMode && !canSend && !conversation.isStreaming)
         .padding(.bottom, 4)
-        .accessibilityLabel(conversation.isStreaming ? "Stop" : "Send")
+        .accessibilityLabel(voiceMode ? "Talk to Obvee" : conversation.isStreaming ? "Stop" : "Send")
     }
 
     private var canSend: Bool {

@@ -70,3 +70,62 @@ struct StopFlowIntent: LiveActivityIntent {
         return .result()
     }
 }
+
+
+// MARK: - Obvee
+
+/// How the Obvee intents reach the app's Obvee session.
+@MainActor
+enum ObveeIntentBridge {
+    static var toggle: (@MainActor () async -> Void)?
+    static var stop: (@MainActor () async -> Void)?
+
+    static func waitForApp() async -> Bool {
+        for _ in 0..<40 {
+            if toggle != nil { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return toggle != nil
+    }
+}
+
+struct ObveeNotReadyError: LocalizedError {
+    var errorDescription: String? { "Open Collabute once and sign in to talk to Obvee." }
+}
+
+/// Start talking to Obvee, or end the conversation. Runs in the app's process
+/// (LiveActivityIntent), like ToggleFlowIntent.
+struct TalkToObveeIntent: AudioRecordingIntent, LiveActivityIntent {
+    static let title: LocalizedStringResource = "Talk to Obvee"
+    static let description = IntentDescription("Start or end a voice conversation with Obvee, your Collabute assistant.")
+    static let openAppWhenRun = false
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        FlowIntentLog.note("TalkToObveeIntent.perform, bridge ready: \(ObveeIntentBridge.toggle != nil)")
+        guard await ObveeIntentBridge.waitForApp(), let toggle = ObveeIntentBridge.toggle else {
+            throw ObveeNotReadyError()
+        }
+        await toggle()
+        return .result()
+    }
+}
+
+/// The End button on Obvee's Live Activity.
+struct EndObveeIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "End Obvee"
+    static let isDiscoverable = false
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard await ObveeIntentBridge.waitForApp(), let stop = ObveeIntentBridge.stop else {
+            throw ObveeNotReadyError()
+        }
+        await stop()
+        return .result()
+    }
+}

@@ -8,6 +8,7 @@ import WidgetKit
 struct CollabuteWidgets: WidgetBundle {
     var body: some Widget {
         FlowControl()
+        ObveeControl()
         FlowLiveActivity()
     }
 }
@@ -36,18 +37,30 @@ struct FlowControl: ControlWidget {
     }
 }
 
+struct ObveeControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.collabute.mobile.obvee") {
+            ControlWidgetButton(action: TalkToObveeIntent()) {
+                Label("Obvee", systemImage: "bubble.left.and.text.bubble.right")
+            }
+        }
+        .displayName("Talk to Obvee")
+        .description("Start a voice conversation with Obvee.")
+    }
+}
+
 // MARK: - Live Activity
 
 struct FlowLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: FlowActivityAttributes.self) { context in
-            FlowLockScreenView(state: context.state)
+            FlowLockScreenView(state: context.state, obvee: context.attributes.isObvee)
                 .activityBackgroundTint(Brand.canvas)
                 .activitySystemActionForegroundColor(Brand.pearl)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label("Flow", systemImage: flowIcon(context.state.phase))
+                    Label(context.attributes.isObvee ? "Obvee" : "Flow", systemImage: flowIcon(context.state.phase, obvee: context.attributes.isObvee))
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(flowTint(context.state.phase))
                 }
@@ -61,12 +74,19 @@ struct FlowLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(flowCaption(context.state))
+                        Text(flowCaption(context.state, obvee: context.attributes.isObvee))
                             .font(.system(size: 14))
                             .foregroundStyle(Brand.pearl)
                             .lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        if context.state.phase == .listening {
+                        if context.attributes.isObvee, context.state.phase != .failed {
+                            Button(intent: EndObveeIntent()) {
+                                Label("End", systemImage: "xmark")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .tint(Brand.lavender)
+                        } else if context.state.phase == .listening {
                             Button(intent: StopFlowIntent()) {
                                 Label("Stop and copy", systemImage: "stop.fill")
                                     .font(.system(size: 14, weight: .semibold))
@@ -77,7 +97,7 @@ struct FlowLiveActivity: Widget {
                     }
                 }
             } compactLeading: {
-                Image(systemName: flowIcon(context.state.phase))
+                Image(systemName: flowIcon(context.state.phase, obvee: context.attributes.isObvee))
                     .foregroundStyle(flowTint(context.state.phase))
             } compactTrailing: {
                 if context.state.phase == .listening {
@@ -86,12 +106,12 @@ struct FlowLiveActivity: Widget {
                         .foregroundStyle(Brand.muted)
                         .frame(maxWidth: 44)
                 } else {
-                    Text(context.state.phase == .copied ? "Copied" : "")
+                    Text(context.state.phase == .copied && !context.attributes.isObvee ? "Copied" : "")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Brand.mint)
                 }
             } minimal: {
-                Image(systemName: flowIcon(context.state.phase))
+                Image(systemName: flowIcon(context.state.phase, obvee: context.attributes.isObvee))
                     .foregroundStyle(flowTint(context.state.phase))
             }
             .keylineTint(Brand.lavender)
@@ -101,16 +121,17 @@ struct FlowLiveActivity: Widget {
 
 private struct FlowLockScreenView: View {
     let state: FlowActivityAttributes.ContentState
+    let obvee: Bool
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            Image(systemName: flowIcon(state.phase))
+            Image(systemName: flowIcon(state.phase, obvee: obvee))
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(flowTint(state.phase))
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(flowTitle(state.phase))
+                    Text(flowTitle(state.phase, obvee: obvee))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Brand.pearl)
                     if state.phase == .listening {
@@ -119,13 +140,23 @@ private struct FlowLockScreenView: View {
                             .foregroundStyle(Brand.muted)
                     }
                 }
-                Text(flowCaption(state))
+                Text(flowCaption(state, obvee: obvee))
                     .font(.system(size: 13))
                     .foregroundStyle(Brand.muted)
                     .lineLimit(2)
             }
             Spacer(minLength: 0)
-            if state.phase == .listening {
+            if obvee, state.phase != .failed {
+                Button(intent: EndObveeIntent()) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Brand.canvas)
+                        .frame(width: 40, height: 40)
+                        .background(Brand.lavender, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("End conversation")
+            } else if !obvee, state.phase == .listening {
                 Button(intent: StopFlowIntent()) {
                     Image(systemName: "stop.fill")
                         .font(.system(size: 16, weight: .semibold))
@@ -141,12 +172,12 @@ private struct FlowLockScreenView: View {
     }
 }
 
-private func flowIcon(_ phase: FlowActivityAttributes.ContentState.Phase) -> String {
+private func flowIcon(_ phase: FlowActivityAttributes.ContentState.Phase, obvee: Bool = false) -> String {
     switch phase {
-    case .listening: return "waveform"
+    case .listening: return obvee ? "ear" : "waveform"
     case .finishing: return "ellipsis"
-    case .copied: return "doc.on.clipboard"
-    case .failed: return "exclamationmark.triangle"
+    case .copied: return obvee ? "waveform" : "doc.on.clipboard"
+    case .failed: return obvee ? "checkmark" : "exclamationmark.triangle"
     }
 }
 
@@ -158,7 +189,15 @@ private func flowTint(_ phase: FlowActivityAttributes.ContentState.Phase) -> Col
     }
 }
 
-private func flowTitle(_ phase: FlowActivityAttributes.ContentState.Phase) -> String {
+private func flowTitle(_ phase: FlowActivityAttributes.ContentState.Phase, obvee: Bool = false) -> String {
+    if obvee {
+        switch phase {
+        case .listening: return "Obvee is listening"
+        case .finishing: return "Obvee is on it"
+        case .copied: return "Obvee"
+        case .failed: return "Conversation ended"
+        }
+    }
     switch phase {
     case .listening: return "Flow is listening"
     case .finishing: return "Cleaning up"
@@ -167,8 +206,16 @@ private func flowTitle(_ phase: FlowActivityAttributes.ContentState.Phase) -> St
     }
 }
 
-private func flowCaption(_ state: FlowActivityAttributes.ContentState) -> String {
+private func flowCaption(_ state: FlowActivityAttributes.ContentState, obvee: Bool = false) -> String {
     if !state.text.isEmpty { return state.text }
+    if obvee {
+        switch state.phase {
+        case .listening: return "Go ahead, I'm listening."
+        case .finishing: return "Working on it…"
+        case .copied: return ""
+        case .failed: return "Talk to Obvee anytime."
+        }
+    }
     switch state.phase {
     case .listening: return "Press the Action Button again to stop."
     case .finishing: return "One moment…"

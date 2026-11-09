@@ -1,8 +1,8 @@
 import ActivityKit
 import Foundation
 
-/// The Flow Live Activity: shown in the Dynamic Island and on the Lock Screen
-/// while Flow listens, then briefly with the text that was copied.
+/// The Live Activity for Flow (dictation) and Obvee (the voice agent): shown in
+/// the Dynamic Island and on the Lock Screen while either is running.
 public struct FlowActivityAttributes: ActivityAttributes {
     public struct ContentState: Codable, Hashable, Sendable {
         public enum Phase: String, Codable, Hashable, Sendable {
@@ -25,5 +25,12 @@ public struct FlowActivityAttributes: ActivityAttributes {
         }
     }
 
-    public init() {}
+    /// "flow" (dictation) or "obvee" (the voice agent).
+    public var agent: String
+
+    public init(agent: String = "flow") {
+        self.agent = agent
+    }
+
+    public var isObvee: Bool { agent == "obvee" }
 }
