@@ -2,6 +2,7 @@ import Flow
 import Obvee
 import Routines
 import SwiftUI
+import UIKit
 import DesignSystem
 import Auth
 import Networking
@@ -98,8 +99,24 @@ struct CollabuteApp: App {
             FlowDiagnostics.note("intent: toggle, phase \(flow.phase)")
             if let auth, case .signedOut = auth.state { await auth.restore() }
             await flow.toggle()
+            return flow.blockedInBackground
         }
         FlowIntentBridge.stop = { [flow] in await flow.stop() }
+        #if DEBUG
+        // CB_DEV_FLOW_BACKGROUND=N: on a background launch, record N seconds
+        // through the intent's path, to test what the Action Button does.
+        if let raw = ProcessInfo.processInfo.environment["CB_DEV_FLOW_BACKGROUND"], let seconds = Double(raw) {
+            Task { @MainActor in
+                // Time to send the app to the background; keep running there.
+                let task = UIApplication.shared.beginBackgroundTask()
+                try? await Task.sleep(for: .seconds(6))
+                _ = await FlowIntentBridge.toggle?()
+                defer { UIApplication.shared.endBackgroundTask(task) }
+                try? await Task.sleep(for: .seconds(seconds))
+                _ = await FlowIntentBridge.toggle?()
+            }
+        }
+        #endif
 
         _auth = State(initialValue: auth)
         _meetingsStore = State(initialValue: meetingsStore)
@@ -124,6 +141,7 @@ struct CollabuteApp: App {
         ObveeIntentBridge.toggle = { [weak auth, obvee] in
             if let auth, case .signedOut = auth.state { await auth.restore() }
             await obvee.toggle()
+            return obvee.blockedInBackground
         }
         ObveeIntentBridge.stop = { [obvee] in obvee.stop(reason: nil) }
         notificationCenter.onInboxNotification = { [weak inbox] item in inbox?.insert(item) }

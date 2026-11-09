@@ -9,7 +9,9 @@ import Foundation
 /// How the intents reach the app's Flow controller.
 @MainActor
 enum FlowIntentBridge {
-    static var toggle: (@MainActor () async -> Void)?
+    /// Starts or stops Flow. Returns true when iOS blocked the microphone
+    /// because the app was in the background.
+    static var toggle: (@MainActor () async -> Bool)?
     static var stop: (@MainActor () async -> Void)?
 
     /// The intent can arrive while the app is still launching in the background.
@@ -37,7 +39,9 @@ struct ToggleFlowIntent: AudioRecordingIntent, LiveActivityIntent {
     static let description = IntentDescription(
         "Start or stop Flow dictation. The cleaned-up text is copied so you can paste it anywhere."
     )
-    static let openAppWhenRun = false
+    /// Runs in the background; comes forward only if iOS won't give a
+    /// background app the microphone.
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
 
     init() {}
 
@@ -48,7 +52,11 @@ struct ToggleFlowIntent: AudioRecordingIntent, LiveActivityIntent {
             FlowIntentLog.note("ToggleFlowIntent: no app bridge in this process")
             throw FlowNotReadyError()
         }
-        await toggle()
+        if await toggle() {
+            FlowIntentLog.note("ToggleFlowIntent: mic blocked in background, opening the app")
+            try await continueInForeground(nil, alwaysConfirm: false)
+            _ = await toggle()
+        }
         return .result()
     }
 }
@@ -77,7 +85,8 @@ struct StopFlowIntent: LiveActivityIntent {
 /// How the Obvee intents reach the app's Obvee session.
 @MainActor
 enum ObveeIntentBridge {
-    static var toggle: (@MainActor () async -> Void)?
+    /// Returns true when iOS blocked the microphone in the background.
+    static var toggle: (@MainActor () async -> Bool)?
     static var stop: (@MainActor () async -> Void)?
 
     static func waitForApp() async -> Bool {
@@ -98,7 +107,7 @@ struct ObveeNotReadyError: LocalizedError {
 struct TalkToObveeIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Talk to Obvee"
     static let description = IntentDescription("Start or end a voice conversation with Obvee, your Collabute assistant.")
-    static let openAppWhenRun = false
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
 
     init() {}
 
@@ -108,7 +117,11 @@ struct TalkToObveeIntent: AudioRecordingIntent, LiveActivityIntent {
         guard await ObveeIntentBridge.waitForApp(), let toggle = ObveeIntentBridge.toggle else {
             throw ObveeNotReadyError()
         }
-        await toggle()
+        if await toggle() {
+            FlowIntentLog.note("TalkToObveeIntent: mic blocked in background, opening the app")
+            try await continueInForeground(nil, alwaysConfirm: false)
+            _ = await toggle()
+        }
         return .result()
     }
 }

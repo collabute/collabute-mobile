@@ -5,6 +5,7 @@ import Foundation
 import Networking
 import Observation
 import os
+import UIKit
 
 private let obveeLog = Logger(subsystem: "com.collabute.mobile", category: "obvee")
 
@@ -85,8 +86,13 @@ public final class ObveeSession {
         if phase.isLive { stop(reason: nil) } else { await start() }
     }
 
+    /// True when the last start found the microphone blocked because the app
+    /// was in the background. The Action Button then brings the app forward.
+    public private(set) var blockedInBackground = false
+
     public func start() async {
         guard !phase.isLive else { return }
+        blockedInBackground = false
         phase = .connecting
         heard = ""
         said = ""
@@ -102,6 +108,11 @@ public final class ObveeSession {
         do {
             try audio.start()
         } catch {
+            if UIApplication.shared.applicationState != .active {
+                blockedInBackground = true
+                end(nil)
+                return
+            }
             end("The microphone isn't available right now.")
             return
         }

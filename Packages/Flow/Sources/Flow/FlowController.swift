@@ -83,8 +83,13 @@ public final class FlowController {
         }
     }
 
+    /// True when the last start found the microphone blocked because the app
+    /// was in the background. The Action Button then brings the app forward.
+    public private(set) var blockedInBackground = false
+
     public func start() async {
         guard !phase.isActive else { return }
+        blockedInBackground = false
         phase = .starting
         FlowDiagnostics.note("start: app state \(UIApplication.shared.applicationState.rawValue), mic \(AVAudioApplication.shared.recordPermission.rawValue)")
         liveText = ""
@@ -104,6 +109,14 @@ public final class FlowController {
             try capture.start()
         } catch {
             FlowDiagnostics.note("capture start failed: \((error as NSError).domain) \((error as NSError).code)")
+            if UIApplication.shared.applicationState != .active {
+                // iOS keeps the mic from a background app; the intent opens
+                // Collabute and tries again there.
+                blockedInBackground = true
+                endActivity(.failed, text: "", after: 0)
+                phase = .idle
+                return
+            }
             await fail(FlowError.microphoneUnavailable.localizedDescription)
             return
         }
@@ -329,7 +342,10 @@ public final class FlowController {
     // MARK: - Live Activity
 
     private func startActivity() {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            FlowDiagnostics.note("live activity: turned off in Settings")
+            return
+        }
         let state = FlowActivityAttributes.ContentState(phase: .listening, text: "", startedAt: startedAt)
         do {
             activity = try Activity.request(
@@ -337,8 +353,9 @@ public final class FlowController {
                 content: .init(state: state, staleDate: nil),
                 pushType: nil
             )
+            FlowDiagnostics.note("live activity started")
         } catch {
-            flowLog.error("flow live activity failed to start")
+            FlowDiagnostics.note("live activity failed: \(error)")
         }
     }
 
