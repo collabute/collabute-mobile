@@ -189,8 +189,8 @@ public struct ProfileScreen: View {
                 )
                 pushRow(
                     systemImage: "link",
-                    title: "Integrations",
-                    detail: "Manage connections",
+                    title: "Connectors",
+                    detail: "Calendars, Slack, Linear and more",
                     route: .integrations
                 )
                 pushRow(
@@ -399,7 +399,7 @@ public enum ProfileRoute: Hashable {
         case .appearance:    AppearanceScreen(prefs: prefs)
         case .recording:     RecordingSettingsScreen(prefs: prefs)
         case .notifications: NotificationsSettingsScreen(prefs: prefs)
-        case .integrations:  IntegrationsSettingsScreen(teamAPI: teamAPI, cacheOwner: cacheOwner)
+        case .integrations:  ConnectorsScreen(teamAPI: teamAPI, cacheOwner: cacheOwner)
         case .permissions:   PermissionsScreen(prefs: prefs, permissions: permissions)
         case .members:
             TeamMembersScreen(
