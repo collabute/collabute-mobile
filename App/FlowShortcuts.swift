@@ -14,5 +14,15 @@ struct CollabuteShortcuts: AppShortcutsProvider {
             shortTitle: "Flow",
             systemImageName: "waveform"
         )
+        AppShortcut(
+            intent: TalkToObveeIntent(),
+            phrases: [
+                "Talk to Obvee in \(.applicationName)",
+                "Ask Obvee in \(.applicationName)",
+                "Obvee in \(.applicationName)",
+            ],
+            shortTitle: "Talk to Obvee",
+            systemImageName: "bubble.left.and.text.bubble.right"
+        )
     }
 }

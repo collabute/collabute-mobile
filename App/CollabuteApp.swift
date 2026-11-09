@@ -1,4 +1,5 @@
 import Flow
+import Obvee
 import Routines
 import SwiftUI
 import DesignSystem
@@ -29,6 +30,7 @@ struct CollabuteApp: App {
     @State private var inbox: InboxStore
     @State private var routines: RoutinesStore
     @State private var jobs: JobsStore
+    @State private var obvee: ObveeSession
     private let chatClient: ChatClient
     private let chatAPI: ChatAPI
     private let makeRecordingSession: () -> RecordingSession
@@ -114,6 +116,16 @@ struct CollabuteApp: App {
         _inbox = State(initialValue: inbox)
         _routines = State(initialValue: RoutinesStore(client: apiClient))
         _jobs = State(initialValue: JobsStore(client: apiClient))
+        let obvee = ObveeSession(api: ObveeAPI(client: apiClient) { [weak auth] in
+            await MainActor.run { auth?.currentAccessToken() }
+        })
+        _obvee = State(initialValue: obvee)
+        // The Action Button, Control Center and Siri reach Obvee through these.
+        ObveeIntentBridge.toggle = { [weak auth, obvee] in
+            if let auth, case .signedOut = auth.state { await auth.restore() }
+            await obvee.toggle()
+        }
+        ObveeIntentBridge.stop = { [obvee] in obvee.stop(reason: nil) }
         notificationCenter.onInboxNotification = { [weak inbox] item in inbox?.insert(item) }
         self.chatClient = chatClient
         // RecordingSession snapshots prefs at start-time; the closure here
@@ -167,6 +179,7 @@ struct CollabuteApp: App {
                 inbox: inbox,
                 routines: routines,
                 jobs: jobs,
+                obvee: obvee,
                 makeRecordingSession: makeRecordingSession,
                 onSignOut: performSignOut
             )

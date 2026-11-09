@@ -1,4 +1,5 @@
 import Flow
+import Obvee
 import SwiftUI
 import DesignSystem
 import Auth
@@ -31,6 +32,7 @@ struct RootView: View {
     var inbox: InboxStore
     var routines: RoutinesStore
     var jobs: JobsStore
+    var obvee: ObveeSession
     var makeRecordingSession: () -> RecordingSession
     var onSignOut: @MainActor () async -> Void
     @State private var selection: AppTab = Self.initialSelection()
@@ -39,6 +41,8 @@ struct RootView: View {
     #endif
     @State private var recordingSession: RecordingSession?
     @State private var showInbox = false
+    @State private var showObvee = false
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
     private static func initialSelection() -> AppTab {
@@ -94,7 +98,8 @@ struct RootView: View {
                     onConnect: { _ in selection = .profile },
                     today: AnyView(TodayMeetingsView(store: upcoming, onRecord: record)),
                     inboxBadge: inbox.unreadCount,
-                    onInboxTap: { showInbox = true }
+                    onInboxTap: { showInbox = true },
+                    onObveeTap: { showObvee = true }
                 )
                 .sheet(isPresented: $showInbox) {
                     ActivityScreen(inbox: inbox, routines: routines, jobs: jobs, onOpen: openFromInbox, onOpenJob: openJob)
@@ -146,6 +151,13 @@ struct RootView: View {
             default: break
             }
         }
+        // Obvee started from the Action Button or Siri while the app is open.
+        .onChange(of: obvee.phase.isLive) { _, live in
+            if live, scenePhase == .active { showObvee = true }
+        }
+        .fullScreenCover(isPresented: $showObvee) {
+            ObveeView(session: obvee)
+        }
         .onChange(of: upcoming.pendingRecordEvent) { _, event in
             guard let event else { return }
             upcoming.pendingRecordEvent = nil
@@ -162,6 +174,10 @@ struct RootView: View {
         // CB_DEV_FLOW_SECONDS=N opens Flow, records N seconds and stops, for
         // testing the whole pipeline in the simulator.
         .task {
+            if ProcessInfo.processInfo.environment["CB_DEV_OPEN_OBVEE"] == "1" {
+                try? await Task.sleep(for: .seconds(1.5))
+                showObvee = true
+            }
             if ProcessInfo.processInfo.environment["CB_DEV_OPEN_INBOX"] == "1" {
                 try? await Task.sleep(for: .seconds(1.5))
                 showInbox = true
@@ -243,6 +259,7 @@ struct RootView: View {
         inbox: InboxStore(client: client),
         routines: RoutinesStore(client: client),
         jobs: JobsStore(client: client),
+        obvee: ObveeSession(api: ObveeAPI(client: client) { nil }),
         makeRecordingSession: { RecordingSession(api: meetingsAPI, tokenProvider: { nil }) },
         onSignOut: {}
     )

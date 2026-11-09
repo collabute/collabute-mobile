@@ -58,6 +58,8 @@ packages:
     path: Packages/FlowShared
   Routines:
     path: Packages/Routines
+  Obvee:
+    path: Packages/Obvee
 
 targets:
   CollabuteMobile:
@@ -125,6 +127,7 @@ targets:
       - package: Flow
       - package: FlowShared
       - package: Routines
+      - package: Obvee
       - target: CollabuteWidgets
     preBuildScripts:
       - name: Guard Release URLs are HTTPS
