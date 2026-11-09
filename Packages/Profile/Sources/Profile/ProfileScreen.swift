@@ -217,7 +217,7 @@ public struct ProfileScreen: View {
                 pushRow(
                     systemImage: "bell",
                     title: "Notifications",
-                    detail: "Meetings, mentions, tasks",
+                    detail: "Delivery, reminders, quiet hours",
                     route: .notifications
                 )
                 // AI assistant row removed in build 18 — the model/tone
@@ -398,7 +398,7 @@ public enum ProfileRoute: Hashable {
         switch self {
         case .appearance:    AppearanceScreen(prefs: prefs)
         case .recording:     RecordingSettingsScreen(prefs: prefs)
-        case .notifications: NotificationsSettingsScreen(prefs: prefs)
+        case .notifications: NotificationsSettingsScreen(prefs: prefs, teamAPI: teamAPI)
         case .integrations:  ConnectorsScreen(teamAPI: teamAPI, cacheOwner: cacheOwner)
         case .permissions:   PermissionsScreen(prefs: prefs, permissions: permissions)
         case .members:
