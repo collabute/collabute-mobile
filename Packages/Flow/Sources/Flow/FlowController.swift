@@ -71,12 +71,48 @@ public final class FlowController {
     private static let quietBeforeSpeech: TimeInterval = 8
     private var lastHeardAt = Date.now
     private var quietStop: Task<Void, Never>?
+
+    /// Runs before the transcription socket opens, alongside the microphone
+    /// starting: the app restores and refreshes the login here, so a press of
+    /// the Action Button reaches the microphone at once (iOS only lets a
+    /// background app start recording right away).
+    public var beforeConnect: (@MainActor () async -> Void)?
+
+    /// Stop and copy by itself once the speaker goes quiet.
+    private func startQuietStop() {
+        guard quietStop == nil else { return }
+        lastHeardAt = .now
+        quietStop = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, self.phase == .listening else { return }
+                let quiet = Date.now.timeIntervalSince(self.lastHeardAt)
+                let heardWords = !self.liveText.trimmingCharacters(in: .whitespaces).isEmpty
+                if quiet >= (heardWords ? Self.quietAfterSpeech : Self.quietBeforeSpeech) {
+                    FlowDiagnostics.note("auto-stop after \(String(format: "%.1f", quiet))s quiet")
+                    // Not cancelled by stop(): its final wait must run.
+                    self.quietStop = nil
+                    await self.stop()
+                    return
+                }
+            }
+        }
+    }
     private static let historyKey = "flow.history"
     private static let historyLimit = 50
 
     public init(api: FlowAPI) {
         self.api = api
         self.tokens = FlowSpareToken(mint: { [api] in try await api.voiceToken() })
+        // Left the app while listening: there's no orb to tap any more, so
+        // finish when the speaker goes quiet, like the Action Button.
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.phase == .listening else { return }
+                FlowDiagnostics.note("left the app while listening; auto-stop on")
+                self.startQuietStop()
+            }
+        }
         if let data = UserDefaults.standard.data(forKey: Self.historyKey),
            let saved = try? JSONDecoder().decode([FlowEntry].self, from: data) {
             history = saved
@@ -144,6 +180,7 @@ public final class FlowController {
         // so a quick second press still sends what was said, and stop() never
         // leaves a socket opening behind it.
         let opening = Task<Void, Error> { @MainActor [weak self] in
+            await self?.beforeConnect?()
             try await self?.openStream()
         }
         self.opening = opening
@@ -167,24 +204,7 @@ public final class FlowController {
             return
         }
         guard phase == .listening else { return }
-        if autoStop {
-            lastHeardAt = .now
-            quietStop = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(250))
-                    guard let self, self.phase == .listening else { return }
-                    let quiet = Date.now.timeIntervalSince(self.lastHeardAt)
-                    let heardWords = !self.liveText.trimmingCharacters(in: .whitespaces).isEmpty
-                    if quiet >= (heardWords ? Self.quietAfterSpeech : Self.quietBeforeSpeech) {
-                        FlowDiagnostics.note("auto-stop after \(String(format: "%.1f", quiet))s quiet")
-                        // Not cancelled by stop(): its final wait must run.
-                        self.quietStop = nil
-                        await self.stop()
-                        return
-                    }
-                }
-            }
-        }
+        if autoStop { startQuietStop() }
         safetyStop = Task { [weak self] in
             try? await Task.sleep(for: Self.maxDuration)
             guard let self, self.phase == .listening else { return }

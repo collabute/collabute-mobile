@@ -52,10 +52,16 @@ struct ToggleFlowIntent: AudioRecordingIntent, LiveActivityIntent {
             FlowIntentLog.note("ToggleFlowIntent: no app bridge in this process")
             throw FlowNotReadyError()
         }
+        // Blocked in the background: one quick retry, and only then open the
+        // app so the press still records.
         if await toggle() {
-            FlowIntentLog.note("ToggleFlowIntent: mic blocked in background, opening the app")
-            try await continueInForeground(nil, alwaysConfirm: false)
-            _ = await toggle()
+            FlowIntentLog.note("ToggleFlowIntent: mic blocked in background, retrying")
+            try? await Task.sleep(for: .milliseconds(400))
+            if await toggle() {
+                FlowIntentLog.note("ToggleFlowIntent: still blocked, opening the app")
+                try await continueInForeground(nil, alwaysConfirm: false)
+                _ = await toggle()
+            }
         }
         return .result()
     }
