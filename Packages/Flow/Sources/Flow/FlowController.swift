@@ -166,6 +166,7 @@ public final class FlowController {
                 blockedInBackground = true
                 endActivity(.failed, text: "", after: 0)
                 phase = .idle
+                resolveWaiters(nil)
                 return
             }
             await fail(FlowError.microphoneUnavailable.localizedDescription)
@@ -273,7 +274,12 @@ public final class FlowController {
         remember(text)
         liveText = text
         phase = .copied(text)
-        if copyNow(text) {
+        let shortcutCopies = copyHandledByShortcut
+        copyHandledByShortcut = false
+        resolveWaiters(text)
+        if copyNow(text) || shortcutCopies {
+            // From "Dictate with Flow", the Shortcut's Copy to Clipboard
+            // step copies it (Shortcuts may write the clipboard; we may not).
             FlowSounds.copied()
             endActivity(.copied, text: text, after: 6)
         } else {
@@ -287,6 +293,28 @@ public final class FlowController {
 
     /// Text that couldn't be copied yet (the app was in the background).
     public private(set) var pendingCopy: String?
+
+    /// Set by the "Dictate with Flow" Shortcuts action: the Shortcut copies
+    /// the text it returns, so the island can say Copied.
+    public var copyHandledByShortcut = false
+
+    private var doneWaiters: [CheckedContinuation<String?, Never>] = []
+
+    /// The finished text of the current dictation (nil if it failed). Returns
+    /// at once when nothing is running.
+    public func waitUntilDone() async -> String? {
+        guard phase.isActive else {
+            if case .copied(let text) = phase { return text }
+            return nil
+        }
+        return await withCheckedContinuation { doneWaiters.append($0) }
+    }
+
+    private func resolveWaiters(_ text: String?) {
+        let waiters = doneWaiters
+        doneWaiters = []
+        waiters.forEach { $0.resume(returning: text) }
+    }
 
     /// Writes the clipboard; true if iOS took it.
     @discardableResult
@@ -482,6 +510,8 @@ public final class FlowController {
         listener?.cancel()
         listener = nil
         phase = .failed(message)
+        copyHandledByShortcut = false
+        resolveWaiters(nil)
         FlowSounds.failed()
         endActivity(.failed, text: message, after: 6)
     }

@@ -376,7 +376,7 @@ public struct FlowScreen: View {
         VStack(alignment: .leading, spacing: CBSpacing.m) {
             sectionLabel("Use Flow anywhere")
             VStack(spacing: 0) {
-                setupRow("button.vertical.left.press", "Action Button", "Settings › Action Button › Controls › Flow")
+                actionButtonSetup
                 divider
                 setupRow("switch.2", "Control Center and Lock Screen", "Add the Flow control")
                 divider
@@ -406,6 +406,33 @@ public struct FlowScreen: View {
                 .foregroundStyle(CBColors.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// iOS won't let an app in the background write the clipboard, but
+    /// Shortcuts may: a two-step shortcut on the Action Button copies.
+    private var actionButtonSetup: some View {
+        HStack(alignment: .top, spacing: CBSpacing.m) {
+            Image(systemName: "button.vertical.left.press")
+                .font(.cb(size: 15, weight: .medium))
+                .foregroundStyle(CBColors.accent)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Action Button").font(.cb(size: 14, weight: .semibold)).foregroundStyle(CBColors.fg)
+                Text("In Shortcuts, make a shortcut with two steps: \u{201C}Dictate with Flow\u{201D}, then \u{201C}Copy to Clipboard\u{201D}. Then pick it in Settings › Action Button › Shortcut. Hold the button, talk, and stop talking: it's copied.")
+                    .font(.cb(size: 12))
+                    .foregroundStyle(CBColors.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Open Shortcuts") {
+                    if let url = URL(string: "shortcuts://create-shortcut") { UIApplication.shared.open(url) }
+                }
+                .font(.cb(size: 13, weight: .semibold))
+                .buttonStyle(.bordered)
+                .tint(CBColors.accent)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, CBSpacing.l)
+        .padding(.vertical, CBSpacing.m)
     }
 
     private var divider: some View {

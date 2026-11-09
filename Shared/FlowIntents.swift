@@ -11,6 +11,10 @@ import Foundation
 enum FlowIntentBridge {
     /// Copies the finished text the clipboard refused in the background.
     static var copy: (@MainActor () async -> Bool)?
+    /// "Dictate with Flow": starts (or, while running, stops) a dictation and
+    /// returns its text when done. `blocked`: iOS kept the mic from a
+    /// background app.
+    static var dictate: (@MainActor () async -> (blocked: Bool, text: String?))?
     /// Starts or stops Flow. Returns true when iOS blocked the microphone
     /// because the app was in the background.
     static var toggle: (@MainActor () async -> Bool)?
@@ -66,6 +70,45 @@ struct ToggleFlowIntent: AudioRecordingIntent, LiveActivityIntent {
             }
         }
         return .result()
+    }
+}
+
+struct FlowDidNotCatchError: LocalizedError {
+    var errorDescription: String? { "Flow didn't catch anything. Try again." }
+}
+
+/// For Shortcuts: "Dictate with Flow", then "Copy to Clipboard". iOS doesn't
+/// let an app in the background write the clipboard, but Shortcuts may, so a
+/// two-step shortcut on the Action Button copies without opening anything.
+/// Runs until you go quiet; running it again stops at once. Returns the
+/// cleaned-up text.
+struct DictateFlowIntent: AudioRecordingIntent, LiveActivityIntent {
+    static let title: LocalizedStringResource = "Dictate with Flow"
+    static let description = IntentDescription(
+        "Listens until you stop talking (run it again to stop sooner) and gives back the cleaned-up text. Follow it with Copy to Clipboard."
+    )
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        FlowIntentLog.note("DictateFlowIntent.perform, bridge ready: \(FlowIntentBridge.dictate != nil)")
+        guard await FlowIntentBridge.waitForApp(), let dictate = FlowIntentBridge.dictate else {
+            throw FlowNotReadyError()
+        }
+        var outcome = await dictate()
+        if outcome.blocked {
+            try? await Task.sleep(for: .milliseconds(400))
+            outcome = await dictate()
+            if outcome.blocked {
+                FlowIntentLog.note("DictateFlowIntent: still blocked, opening the app")
+                try await continueInForeground(nil, alwaysConfirm: false)
+                outcome = await dictate()
+            }
+        }
+        guard let text = outcome.text, !text.isEmpty else { throw FlowDidNotCatchError() }
+        return .result(value: text)
     }
 }
 

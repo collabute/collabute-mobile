@@ -111,6 +111,19 @@ struct CollabuteApp: App {
         }
         FlowIntentBridge.stop = { [flow] in await flow.stop() }
         FlowIntentBridge.copy = { [flow] in flow.copyPending() }
+        FlowIntentBridge.dictate = { [flow] in
+            FlowDiagnostics.note("intent: dictate, phase \(flow.phase)")
+            if flow.phase.isActive {
+                // The second run stops the first; both return the text.
+                await flow.stop()
+                if case .copied(let text) = flow.phase { return (false, text) }
+                return (false, await flow.waitUntilDone())
+            }
+            flow.copyHandledByShortcut = true
+            await flow.start(autoStop: true)
+            if flow.blockedInBackground { return (true, nil) }
+            return (false, await flow.waitUntilDone())
+        }
         #if DEBUG
         // CB_DEV_PASTE_TEST=1: write the clipboard from the background and log
         // whether iOS took it.
@@ -119,10 +132,20 @@ struct CollabuteApp: App {
                 let task = UIApplication.shared.beginBackgroundTask()
                 try? await Task.sleep(for: .seconds(6))
                 let before = UIPasteboard.general.changeCount
-                UIPasteboard.general.string = "paste test \(Date.now.timeIntervalSince1970)"
+                let marker = "paste test \(Int(Date.now.timeIntervalSince1970))"
+                UIPasteboard.general.string = marker
+                UserDefaults.standard.set(marker, forKey: "dev.pasteMarker")
                 let after = UIPasteboard.general.changeCount
-                FlowDiagnostics.note("paste test: state \(UIApplication.shared.applicationState.rawValue), changeCount \(before) -> \(after)")
+                FlowDiagnostics.note("paste test: wrote in state \(UIApplication.shared.applicationState.rawValue), changeCount \(before) -> \(after)")
                 UIApplication.shared.endBackgroundTask(task)
+            }
+        }
+        if ProcessInfo.processInfo.environment["CB_DEV_PASTE_CHECK"] == "1",
+           let marker = UserDefaults.standard.string(forKey: "dev.pasteMarker") {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                let now = UIPasteboard.general.string ?? "<nil>"
+                FlowDiagnostics.note("paste check in state \(UIApplication.shared.applicationState.rawValue): \(now == marker ? "MATCH" : "no match (\(now.prefix(40)))"), changeCount \(UIPasteboard.general.changeCount)")
             }
         }
         // CB_DEV_FLOW_BACKGROUND=N: on a background launch, record N seconds
