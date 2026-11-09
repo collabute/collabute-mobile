@@ -7,13 +7,16 @@ import SwiftUI
 struct ActivityScreen: View {
     enum Section: String, CaseIterable, Identifiable {
         case inbox = "Inbox"
+        case jobs = "Jobs"
         case routines = "Routines"
         var id: String { rawValue }
     }
 
     @Bindable var inbox: InboxStore
     @Bindable var routines: RoutinesStore
+    @Bindable var jobs: JobsStore
     let onOpen: (TapTarget) -> Void
+    let onOpenJob: (AgentJob) -> Void
     @State var section: Section = .inbox
     @Environment(\.dismiss) private var dismiss
 
@@ -32,6 +35,11 @@ struct ActivityScreen: View {
                         dismiss()
                         onOpen(target)
                     }
+                case .jobs:
+                    JobsList(store: jobs) { job in
+                        dismiss()
+                        onOpenJob(job)
+                    }
                 case .routines:
                     RoutinesView(store: routines)
                 }
@@ -39,7 +47,11 @@ struct ActivityScreen: View {
             .background(CBColors.bg)
             #if DEBUG
             .onAppear {
-                if ProcessInfo.processInfo.environment["CB_DEV_ACTIVITY"] == "routines" { section = .routines }
+                switch ProcessInfo.processInfo.environment["CB_DEV_ACTIVITY"] {
+                case "routines": section = .routines
+                case "jobs": section = .jobs
+                default: break
+                }
             }
             #endif
             .navigationTitle("Activity")

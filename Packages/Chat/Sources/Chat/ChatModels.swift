@@ -116,6 +116,13 @@ public struct ChatSessionSummary: Decodable, Sendable, Hashable, Identifiable {
     public let title: String?
     public let preview: String?
     public let updatedAt: Date?
+
+    public init(id: String, title: String?, preview: String?, updatedAt: Date?) {
+        self.id = id
+        self.title = title
+        self.preview = preview
+        self.updatedAt = updatedAt
+    }
 }
 
 public struct ChatMeetingChatSummary: Decodable, Sendable, Hashable {
