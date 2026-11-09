@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="CalDAV">
+  <rect x="9" y="12" width="46" height="42" rx="9" fill="#ffffff" stroke="#5b4e86" stroke-width="4"/>
+  <path d="M9 21a9 9 0 0 1 9-9h28a9 9 0 0 1 9 9v6H9Z" fill="#7c6bd6"/>
+  <rect x="20" y="6" width="5" height="12" rx="2.5" fill="#5b4e86"/>
+  <rect x="39" y="6" width="5" height="12" rx="2.5" fill="#5b4e86"/>
+  <circle cx="22" cy="37" r="3.2" fill="#5b4e86"/>
+  <circle cx="32" cy="37" r="3.2" fill="#5b4e86"/>
+  <circle cx="42" cy="37" r="3.2" fill="#5b4e86"/>
+  <circle cx="22" cy="46" r="3.2" fill="#5b4e86"/>
+  <circle cx="32" cy="46" r="3.2" fill="#5b4e86"/>
+</svg>

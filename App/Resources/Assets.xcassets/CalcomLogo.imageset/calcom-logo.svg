@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Cal.com">
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#111111"/>
+  <path d="M40.5 25.2A11 11 0 1 0 40.5 38.8" fill="none" stroke="#ffffff" stroke-width="6.5" stroke-linecap="round"/>
+  <circle cx="45.5" cy="41.5" r="3.5" fill="#ffffff"/>
+</svg>
