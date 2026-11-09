@@ -43,6 +43,8 @@ public final class FlowController {
     public private(set) var liveText = ""
     public private(set) var history: [FlowEntry] = []
     public var level: Float { capture?.level ?? 0 }
+    /// When the current dictation began, while listening (for the timer).
+    public var startedAtForDisplay: Date? { phase == .listening ? startedAt : nil }
 
     private let api: FlowAPI
     private let tokens: FlowSpareToken
@@ -70,7 +72,7 @@ public final class FlowController {
     private var lastHeardAt = Date.now
     private var quietStop: Task<Void, Never>?
     private static let historyKey = "flow.history"
-    private static let historyLimit = 20
+    private static let historyLimit = 50
 
     public init(api: FlowAPI) {
         self.api = api
@@ -105,6 +107,7 @@ public final class FlowController {
         FlowDiagnostics.note("start: app state \(UIApplication.shared.applicationState.rawValue), mic \(AVAudioApplication.shared.recordPermission.rawValue)")
         liveText = ""
         heardBefore = ""
+        streamAudio = Data()
         reopenCount = 0
         startedAt = .now
         // An audio-recording intent must show a Live Activity as recording starts.
@@ -133,6 +136,7 @@ public final class FlowController {
         }
         self.capture = capture
         phase = .listening
+        FlowSounds.begin()
         updateActivity(.listening, text: "")
 
         // The microphone is already buffering. The pump waits for the socket,
@@ -146,6 +150,7 @@ public final class FlowController {
             guard (try? await opening.value) != nil else { return }
             for await chunk in capture.chunks {
                 guard let self else { return }
+                self.keepForReplay(chunk)
                 await self.stream?.send(chunk)
             }
         }
@@ -189,6 +194,7 @@ public final class FlowController {
     public func stop() async {
         guard phase == .listening || phase == .starting else { return }
         phase = .finishing
+        FlowSounds.end()
         safetyStop?.cancel()
         quietStop?.cancel()
         quietStop = nil
@@ -243,6 +249,7 @@ public final class FlowController {
         remember(text)
         liveText = text
         phase = .copied(text)
+        FlowSounds.copied()
         endActivity(.copied, text: text, after: 6)
     }
 
@@ -261,12 +268,29 @@ public final class FlowController {
         UIPasteboard.general.string = entry.text
     }
 
+    public func delete(_ entry: FlowEntry) {
+        history.removeAll { $0.id == entry.id }
+        saveHistory()
+    }
+
     public func clearHistory() {
         history = []
         UserDefaults.standard.removeObject(forKey: Self.historyKey)
     }
 
     // MARK: - Streaming
+
+    /// Audio since the current stream's words were last secured: everything
+    /// sent to the current stream, plus what was captured while reconnecting.
+    /// A new stream gets it first, so a stream that fails before it heard
+    /// anything loses no words (≤ 60 s).
+    private var streamAudio = Data()
+    private static let maxReplayBytes = FlowTranscriptionStream.sampleRate * 2 * 60
+
+    private func keepForReplay(_ chunk: Data) {
+        guard streamAudio.count + chunk.count <= Self.maxReplayBytes else { return }
+        streamAudio.append(chunk)
+    }
 
     private func openStream() async throws {
         let began = ContinuousClock.now
@@ -275,6 +299,15 @@ public final class FlowController {
         guard let url = token.webSocketURL else { throw URLError(.badURL) }
         let stream = FlowTranscriptionStream(url: url, token: token.token)
         try await stream.open()
+        // Send what's waiting, then whatever arrived meanwhile, then hand the
+        // stream to the pump (no suspension between the last check and that).
+        var sent = 0
+        while sent < streamAudio.count {
+            let pending = streamAudio.subdata(in: sent..<streamAudio.count)
+            await stream.send(pending)
+            sent += pending.count
+        }
+        if sent > 0 { FlowDiagnostics.note("replayed \(sent) bytes into the new stream") }
         FlowDiagnostics.note("stream open: token \((gotToken - began).ms)ms, socket \((ContinuousClock.now - gotToken).ms)ms")
         flowLog.info("flow stream open: token \((gotToken - began).ms, privacy: .public)ms, socket \((ContinuousClock.now - gotToken).ms, privacy: .public)ms")
         self.stream = stream
@@ -304,6 +337,7 @@ public final class FlowController {
                 // The provider ended the stream before the user stopped: keep
                 // what was heard and carry on in a new stream, as desktop does.
                 heardBefore = joined(heardBefore, text)
+                streamAudio = Data()
                 guard reopenCount < Self.maxReopens else {
                     await stop()
                     return
@@ -320,8 +354,27 @@ public final class FlowController {
                 finishWaiter?.resume(returning: nil)
                 finishWaiter = nil
             } else if phase == .listening {
-                flowLog.error("flow stream failed while listening")
-                if liveText.isEmpty {
+                // A provider hiccup shouldn't end the dictation: keep what was
+                // heard and carry on in a new stream with a fresh token.
+                let failed = stream
+                let failedText = await failed?.text ?? ""
+                // It heard something: keep its words, and only the audio from
+                // here on goes to the next stream. Nothing heard: replay it all.
+                if !failedText.isEmpty { streamAudio = Data() }
+                heardBefore = joined(heardBefore, failedText)
+                await failed?.close()
+                if stream === failed { stream = nil }
+                if reopenCount < Self.maxReopens {
+                    reopenCount += 1
+                    FlowDiagnostics.note("stream failed (\(message.prefix(80))), reconnecting \(reopenCount)")
+                    do {
+                        try await openStream()
+                        return
+                    } catch {
+                        FlowDiagnostics.note("reconnect failed: \(String(describing: error).prefix(120))")
+                    }
+                }
+                if heardBefore.isEmpty {
                     capture?.stop()
                     capture = nil
                     await fail(message)
@@ -367,12 +420,17 @@ public final class FlowController {
         listener?.cancel()
         listener = nil
         phase = .failed(message)
+        FlowSounds.failed()
         endActivity(.failed, text: message, after: 6)
     }
 
     private func remember(_ text: String) {
         history.insert(FlowEntry(id: UUID(), text: text, date: .now), at: 0)
         if history.count > Self.historyLimit { history.removeLast(history.count - Self.historyLimit) }
+        saveHistory()
+    }
+
+    private func saveHistory() {
         if let data = try? JSONEncoder().encode(history) {
             UserDefaults.standard.set(data, forKey: Self.historyKey)
         }
