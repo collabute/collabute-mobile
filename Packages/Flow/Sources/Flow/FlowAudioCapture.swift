@@ -60,7 +60,16 @@ final class FlowAudioCapture: @unchecked Sendable {
         #endif
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
-        try session.setActive(true)
+        do {
+            try session.setActive(true)
+        } catch let error as NSError where error.code == AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue {
+            // From the Action Button the app is in the background, where iOS
+            // won't activate a session that interrupts others ('!int'). A
+            // mixable one is allowed; it ducks whatever else is playing.
+            FlowDiagnostics.note("session can't interrupt from the background; mixing")
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers, .duckOthers])
+            try session.setActive(true)
+        }
 
         observers = [
             NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] note in

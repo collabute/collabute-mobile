@@ -100,21 +100,41 @@ struct FlowLiveActivity: Widget {
                 Image(systemName: flowIcon(context.state.phase, obvee: context.attributes.isObvee))
                     .foregroundStyle(flowTint(context.state.phase))
             } compactTrailing: {
-                if context.state.phase == .listening {
-                    Text(context.state.startedAt, style: .timer)
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Brand.muted)
-                        .frame(maxWidth: 44)
-                } else {
-                    Text(context.state.phase == .copied && !context.attributes.isObvee ? "Copied" : "")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Brand.mint)
-                }
+                CompactTrailing(state: context.state, obvee: context.attributes.isObvee)
             } minimal: {
                 Image(systemName: flowIcon(context.state.phase, obvee: context.attributes.isObvee))
                     .foregroundStyle(flowTint(context.state.phase))
             }
             .keylineTint(Brand.lavender)
+        }
+    }
+}
+
+/// Right side of the compact island: the running time while listening, then
+/// what happened. A timer Text sizes itself for hours, so it gets a fixed width.
+private struct CompactTrailing: View {
+    let state: FlowActivityAttributes.ContentState
+    let obvee: Bool
+
+    var body: some View {
+        switch state.phase {
+        case .listening:
+            Text(timerInterval: state.startedAt...state.startedAt.addingTimeInterval(3_600), countsDown: false, showsHours: false)
+                .font(.system(size: 13, weight: .semibold))
+                .monospacedDigit()
+                .multilineTextAlignment(.trailing)
+                .foregroundStyle(Brand.lavender)
+                .frame(width: 40, alignment: .trailing)
+        case .copied where !obvee:
+            Text("Copied")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Brand.mint)
+        case .failed:
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(Brand.muted)
+        default:
+            Image(systemName: "ellipsis")
+                .foregroundStyle(Brand.muted)
         }
     }
 }

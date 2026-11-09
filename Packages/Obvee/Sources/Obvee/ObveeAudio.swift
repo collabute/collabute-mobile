@@ -52,7 +52,14 @@ final class ObveeAudio: @unchecked Sendable {
         // voiceChat turns on the voice-processing I/O: echo cancellation and
         // gain control, so Obvee doesn't hear itself on the speaker.
         try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-        try session.setActive(true)
+        do {
+            try session.setActive(true)
+        } catch let error as NSError where error.code == AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue {
+            // Started from the Action Button with the app in the background:
+            // iOS only activates a mixable session there.
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers, .duckOthers])
+            try session.setActive(true)
+        }
 
         let input = engine.inputNode
         // Best effort: the simulator has no voice-processing unit.

@@ -337,7 +337,32 @@ public final class AuthService: NSObject {
         }
     }
 
+    /// Refreshes the access token first if it has expired. For work that
+    /// starts without the UI, like the Action Button launching the app in the
+    /// background: restore() has already shown the cached user by then, but
+    /// the token may still be stale.
+    public func ensureFreshToken() async {
+        guard let tokens = store.loadTokens(), tokens.isExpired(buffer: 30), tokens.refreshToken != nil else { return }
+        authLog.info("ensureFreshToken: stale, refreshing")
+        await refresh()
+    }
+
+    private var refreshInFlight: Task<Void, Never>?
+
+    /// One refresh at a time: the server rotates refresh tokens, so two
+    /// concurrent refreshes would race.
     private func refresh() async {
+        if let refreshInFlight {
+            await refreshInFlight.value
+            return
+        }
+        let task = Task { await self.performRefresh() }
+        refreshInFlight = task
+        await task.value
+        refreshInFlight = nil
+    }
+
+    private func performRefresh() async {
         guard let tokens = store.loadTokens(), let refreshToken = tokens.refreshToken else {
             authLog.warning("refresh: no tokens or refreshToken → sessionExpired")
             if let user = store.loadUser() { state = .sessionExpired(user) }
