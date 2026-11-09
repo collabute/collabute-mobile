@@ -9,6 +9,8 @@ import Foundation
 /// How the intents reach the app's Flow controller.
 @MainActor
 enum FlowIntentBridge {
+    /// Copies the finished text the clipboard refused in the background.
+    static var copy: (@MainActor () async -> Bool)?
     /// Starts or stops Flow. Returns true when iOS blocked the microphone
     /// because the app was in the background.
     static var toggle: (@MainActor () async -> Bool)?
@@ -63,6 +65,25 @@ struct ToggleFlowIntent: AudioRecordingIntent, LiveActivityIntent {
                 _ = await toggle()
             }
         }
+        return .result()
+    }
+}
+
+/// The Copy button on the Flow Live Activity, when iOS kept the finished
+/// text off the clipboard while the app was in the background.
+struct CopyFlowIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Copy Flow text"
+    static let isDiscoverable = false
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard await FlowIntentBridge.waitForApp(), let copy = FlowIntentBridge.copy else {
+            throw FlowNotReadyError()
+        }
+        let ok = await copy()
+        FlowIntentLog.note("CopyFlowIntent: \(ok ? "copied" : "still blocked")")
         return .result()
     }
 }

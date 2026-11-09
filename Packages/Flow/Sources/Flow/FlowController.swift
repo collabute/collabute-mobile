@@ -139,6 +139,7 @@ public final class FlowController {
     public func start(autoStop: Bool = false) async {
         guard !phase.isActive else { return }
         blockedInBackground = false
+        pendingCopy = nil
         phase = .starting
         FlowDiagnostics.note("start: app state \(UIApplication.shared.applicationState.rawValue), mic \(AVAudioApplication.shared.recordPermission.rawValue)")
         liveText = ""
@@ -269,13 +270,52 @@ public final class FlowController {
             flowLog.warning("flow clean failed, copying raw transcript")
         }
 
-        UIPasteboard.general.string = text
-        FlowDiagnostics.note("copied \(text.count) chars")
         remember(text)
         liveText = text
         phase = .copied(text)
+        if copyNow(text) {
+            FlowSounds.copied()
+            endActivity(.copied, text: text, after: 6)
+        } else {
+            // iOS ignores clipboard writes from a background app. Keep the
+            // text and leave the island up with a Copy button.
+            pendingCopy = text
+            FlowDiagnostics.note("clipboard blocked in the background; waiting for Copy")
+            holdActivityForCopy(text)
+        }
+    }
+
+    /// Text that couldn't be copied yet (the app was in the background).
+    public private(set) var pendingCopy: String?
+
+    /// Writes the clipboard; true if iOS took it.
+    @discardableResult
+    private func copyNow(_ text: String) -> Bool {
+        let before = UIPasteboard.general.changeCount
+        UIPasteboard.general.string = text
+        let took = UIPasteboard.general.changeCount != before
+        FlowDiagnostics.note("copy \(text.count) chars: \(took ? "ok" : "blocked"), app state \(UIApplication.shared.applicationState.rawValue)")
+        return took
+    }
+
+    /// The island's Copy button, or the app coming to the front.
+    @discardableResult
+    public func copyPending() -> Bool {
+        guard let text = pendingCopy else { return false }
+        guard copyNow(text) else { return false }
+        pendingCopy = nil
         FlowSounds.copied()
-        endActivity(.copied, text: text, after: 6)
+        endActivity(.copied, text: text, after: 2)
+        return true
+    }
+
+    private func holdActivityForCopy(_ text: String) {
+        meter?.cancel()
+        meter = nil
+        guard let activity else { return }
+        let state = FlowActivityAttributes.ContentState(phase: .copied, text: String(text.prefix(160)), startedAt: startedAt, needsCopy: true)
+        let handle = ActivityHandle(activity)
+        Task { await handle.activity.update(.init(state: state, staleDate: nil)) }
     }
 
     /// Mint a spare token so the next dictation starts at once. Call when the
@@ -290,7 +330,7 @@ public final class FlowController {
     }
 
     public func copy(_ entry: FlowEntry) {
-        UIPasteboard.general.string = entry.text
+        copyNow(entry.text)
     }
 
     public func delete(_ entry: FlowEntry) {

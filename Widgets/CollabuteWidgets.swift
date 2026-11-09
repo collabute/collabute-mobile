@@ -82,6 +82,13 @@ struct FlowLiveActivity: Widget {
                                     .frame(maxWidth: .infinity)
                             }
                             .tint(Brand.lavender)
+                        } else if context.state.needsCopy == true {
+                            Button(intent: CopyFlowIntent()) {
+                                Label("Copy", systemImage: "doc.on.doc")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .tint(Brand.mint)
                         } else if context.state.phase == .listening {
                             Button(intent: StopFlowIntent()) {
                                 Label("Stop and copy", systemImage: "stop.fill")
@@ -197,7 +204,7 @@ private struct CompactTrailing: View {
                 .foregroundStyle(Brand.lavender)
                 .frame(width: 40, alignment: .trailing)
         case .copied where !obvee:
-            Text("Copied")
+            Text(state.needsCopy == true ? "Ready" : "Copied")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Brand.mint)
         case .failed:
@@ -223,7 +230,7 @@ private struct FlowLockScreenView: View {
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(flowTitle(state.phase, obvee: obvee))
+                    Text(state.needsCopy == true ? "Ready to copy" : flowTitle(state.phase, obvee: obvee))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Brand.pearl)
                     if state.phase == .listening {
@@ -245,6 +252,16 @@ private struct FlowLockScreenView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("End conversation")
+            } else if !obvee, state.needsCopy == true {
+                Button(intent: CopyFlowIntent()) {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Brand.canvas)
+                        .frame(width: 40, height: 40)
+                        .background(Brand.mint, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy")
             } else if !obvee, state.phase == .listening {
                 Button(intent: StopFlowIntent()) {
                     Image(systemName: "stop.fill")

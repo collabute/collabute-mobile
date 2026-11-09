@@ -110,7 +110,21 @@ struct CollabuteApp: App {
             return flow.blockedInBackground
         }
         FlowIntentBridge.stop = { [flow] in await flow.stop() }
+        FlowIntentBridge.copy = { [flow] in flow.copyPending() }
         #if DEBUG
+        // CB_DEV_PASTE_TEST=1: write the clipboard from the background and log
+        // whether iOS took it.
+        if ProcessInfo.processInfo.environment["CB_DEV_PASTE_TEST"] == "1" {
+            Task { @MainActor in
+                let task = UIApplication.shared.beginBackgroundTask()
+                try? await Task.sleep(for: .seconds(6))
+                let before = UIPasteboard.general.changeCount
+                UIPasteboard.general.string = "paste test \(Date.now.timeIntervalSince1970)"
+                let after = UIPasteboard.general.changeCount
+                FlowDiagnostics.note("paste test: state \(UIApplication.shared.applicationState.rawValue), changeCount \(before) -> \(after)")
+                UIApplication.shared.endBackgroundTask(task)
+            }
+        }
         // CB_DEV_FLOW_BACKGROUND=N: on a background launch, record N seconds
         // through the intent's path, to test what the Action Button does.
         if let raw = ProcessInfo.processInfo.environment["CB_DEV_FLOW_BACKGROUND"], let seconds = Double(raw) {
@@ -312,6 +326,8 @@ struct CollabuteApp: App {
     }
 
     private func handleScenePhase(_ phase: ScenePhase) {
+        // Back in front: copy what the Action Button couldn't.
+        if phase == .active { flow.copyPending() }
         guard case .signedIn = auth.state else { return }
         if phase == .active {
             Task { await realtime.connect() }
