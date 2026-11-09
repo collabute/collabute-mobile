@@ -97,8 +97,11 @@ struct CollabuteApp: App {
         // Launched in the background, the app hasn't restored its session yet.
         FlowIntentBridge.toggle = { [weak auth, flow] in
             FlowDiagnostics.note("intent: toggle, phase \(flow.phase)")
-            if let auth, case .signedOut = auth.state { await auth.restore() }
-            await flow.toggle()
+            if let auth {
+                if case .signedOut = auth.state { await auth.restore() }
+                await auth.ensureFreshToken()
+            }
+            await flow.toggle(autoStop: true)
             return flow.blockedInBackground
         }
         FlowIntentBridge.stop = { [flow] in await flow.stop() }
@@ -139,7 +142,10 @@ struct CollabuteApp: App {
         _obvee = State(initialValue: obvee)
         // The Action Button, Control Center and Siri reach Obvee through these.
         ObveeIntentBridge.toggle = { [weak auth, obvee] in
-            if let auth, case .signedOut = auth.state { await auth.restore() }
+            if let auth {
+                if case .signedOut = auth.state { await auth.restore() }
+                await auth.ensureFreshToken()
+            }
             await obvee.toggle()
             return obvee.blockedInBackground
         }

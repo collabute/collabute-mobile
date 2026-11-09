@@ -49,6 +49,8 @@ public final class FlowController {
     private var capture: FlowAudioCapture?
     private var stream: FlowTranscriptionStream?
     private var pump: Task<Void, Never>?
+    /// Opening the transcription socket; stop() reads its outcome.
+    private var opening: Task<Void, Error>?
     private var listener: Task<Void, Never>?
     private var activity: Activity<FlowActivityAttributes>?
     private var startedAt = Date()
@@ -61,6 +63,12 @@ public final class FlowController {
 
     private static let maxReopens = 3
     private static let maxDuration: Duration = .seconds(10 * 60)
+    /// Auto-stop: quiet this long after words were heard ends the dictation.
+    private static let quietAfterSpeech: TimeInterval = 2.5
+    /// Auto-stop: nothing heard at all for this long gives up.
+    private static let quietBeforeSpeech: TimeInterval = 8
+    private var lastHeardAt = Date.now
+    private var quietStop: Task<Void, Never>?
     private static let historyKey = "flow.history"
     private static let historyLimit = 20
 
@@ -75,11 +83,14 @@ public final class FlowController {
 
     // MARK: - Public controls
 
-    public func toggle() async {
+    /// - Parameter autoStop: stop and copy by itself once the speaker goes
+    ///   quiet. The Action Button and Control Center use it: iOS never tells
+    ///   an app the button was released.
+    public func toggle(autoStop: Bool = false) async {
         if phase.isActive {
             await stop()
         } else {
-            await start()
+            await start(autoStop: autoStop)
         }
     }
 
@@ -87,7 +98,7 @@ public final class FlowController {
     /// was in the background. The Action Button then brings the app forward.
     public private(set) var blockedInBackground = false
 
-    public func start() async {
+    public func start(autoStop: Bool = false) async {
         guard !phase.isActive else { return }
         blockedInBackground = false
         phase = .starting
@@ -124,19 +135,48 @@ public final class FlowController {
         phase = .listening
         updateActivity(.listening, text: "")
 
+        // The microphone is already buffering. The pump waits for the socket,
+        // so a quick second press still sends what was said, and stop() never
+        // leaves a socket opening behind it.
+        let opening = Task<Void, Error> { @MainActor [weak self] in
+            try await self?.openStream()
+        }
+        self.opening = opening
+        pump = Task { [weak self] in
+            guard (try? await opening.value) != nil else { return }
+            for await chunk in capture.chunks {
+                guard let self else { return }
+                await self.stream?.send(chunk)
+            }
+        }
         do {
-            try await openStream()
+            try await opening.value
         } catch {
             FlowDiagnostics.note("open stream failed: \(String(describing: error).prefix(200))")
+            // Stop was already pressed; it reports this.
+            guard phase == .listening else { return }
             capture.stop()
             self.capture = nil
             await fail(Self.message(for: error))
             return
         }
-        pump = Task { [weak self] in
-            for await chunk in capture.chunks {
-                guard let self else { return }
-                await self.stream?.send(chunk)
+        guard phase == .listening else { return }
+        if autoStop {
+            lastHeardAt = .now
+            quietStop = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard let self, self.phase == .listening else { return }
+                    let quiet = Date.now.timeIntervalSince(self.lastHeardAt)
+                    let heardWords = !self.liveText.trimmingCharacters(in: .whitespaces).isEmpty
+                    if quiet >= (heardWords ? Self.quietAfterSpeech : Self.quietBeforeSpeech) {
+                        FlowDiagnostics.note("auto-stop after \(String(format: "%.1f", quiet))s quiet")
+                        // Not cancelled by stop(): its final wait must run.
+                        self.quietStop = nil
+                        await self.stop()
+                        return
+                    }
+                }
             }
         }
         safetyStop = Task { [weak self] in
@@ -150,6 +190,8 @@ public final class FlowController {
         guard phase == .listening || phase == .starting else { return }
         phase = .finishing
         safetyStop?.cancel()
+        quietStop?.cancel()
+        quietStop = nil
         updateActivity(.finishing, text: liveText)
 
         capture?.stop()
@@ -174,6 +216,13 @@ public final class FlowController {
         stream = nil
         listener?.cancel()
         listener = nil
+
+        let opened = await opening?.result
+        opening = nil
+        if case .failure(let error) = opened {
+            await fail(Self.message(for: error))
+            return
+        }
 
         let spoken = heard.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !spoken.isEmpty else {
@@ -240,7 +289,9 @@ public final class FlowController {
     private func handle(_ event: FlowTranscriptionStream.Event) async {
         switch event {
         case .heard(let text):
-            liveText = joined(heardBefore, text)
+            let next = joined(heardBefore, text)
+            if next != liveText { lastHeardAt = .now }
+            liveText = next
             if Date.now.timeIntervalSince(lastActivityUpdate) > 1 {
                 updateActivity(.listening, text: liveText)
             }
@@ -373,7 +424,13 @@ public final class FlowController {
         let state = FlowActivityAttributes.ContentState(phase: phase, text: String(text.prefix(160)), startedAt: startedAt)
         let handle = ActivityHandle(activity)
         Task {
-            await handle.activity.end(.init(state: state, staleDate: nil), dismissalPolicy: .after(.now + seconds))
+            // An ended activity leaves the Dynamic Island at once, so show the
+            // result as an update first and end it after a moment.
+            if seconds > 0 {
+                await handle.activity.update(.init(state: state, staleDate: nil))
+                try? await Task.sleep(for: .seconds(min(seconds, 3)))
+            }
+            await handle.activity.end(.init(state: state, staleDate: nil), dismissalPolicy: .immediate)
         }
     }
 }

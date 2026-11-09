@@ -188,7 +188,8 @@ struct RootView: View {
             Self.devFlowRan = true
             try? await Task.sleep(for: .seconds(1.5))
             selection = .flow
-            await flow.start()
+            // CB_DEV_FLOW_AUTOSTOP=1: as from the Action Button, stop when quiet.
+            await flow.start(autoStop: ProcessInfo.processInfo.environment["CB_DEV_FLOW_AUTOSTOP"] == "1")
             try? await Task.sleep(for: .seconds(seconds))
             await flow.stop()
         }
