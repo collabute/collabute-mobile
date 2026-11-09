@@ -39,11 +39,19 @@ public struct ChatHomeScreen: View {
         let onField = conversation.messages.isEmpty && !conversation.isLoadingHistory
         VStack(spacing: 0) {
             header(phase: phase, onField: onField)
-            ChatThreadView(
-                conversation: conversation,
-                onConnect: onConnect,
-                emptyState: AnyView(starters)
-            )
+            if onField {
+                // Nothing said yet: Today and the starters sit just above the
+                // message box, not in the middle of the page.
+                VStack(alignment: .leading, spacing: 0) {
+                    Spacer(minLength: 0)
+                    starters
+                }
+                .padding(.horizontal, CBSpacing.page)
+                .padding(.bottom, CBSpacing.m)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            } else {
+                ChatThreadView(conversation: conversation, onConnect: onConnect)
+            }
             ChatComposer(conversation: conversation, placeholder: "Ask Collabute…", onVoice: onObveeTap)
         }
         .background(alignment: .top) {
@@ -107,7 +115,6 @@ public struct ChatHomeScreen: View {
 
     private var starters: some View {
         VStack(alignment: .leading, spacing: CBSpacing.s) {
-            Spacer(minLength: 200)
             if let today {
                 today.padding(.bottom, CBSpacing.m)
             }
