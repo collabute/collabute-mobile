@@ -138,6 +138,7 @@ public final class FlowController {
         phase = .listening
         FlowSounds.begin()
         updateActivity(.listening, text: "")
+        startMeter()
 
         // The microphone is already buffering. The pump waits for the socket,
         // so a quick second press still sends what was said, and stop() never
@@ -194,6 +195,10 @@ public final class FlowController {
     public func stop() async {
         guard phase == .listening || phase == .starting else { return }
         phase = .finishing
+        meter?.cancel()
+        meter = nil
+        let finishing = UIApplication.shared.beginBackgroundTask(withName: "flow.finish")
+        defer { if finishing != .invalid { UIApplication.shared.endBackgroundTask(finishing) } }
         FlowSounds.end()
         safetyStop?.cancel()
         quietStop?.cancel()
@@ -325,9 +330,6 @@ public final class FlowController {
             let next = joined(heardBefore, text)
             if next != liveText { lastHeardAt = .now }
             liveText = next
-            if Date.now.timeIntervalSince(lastActivityUpdate) > 1 {
-                updateActivity(.listening, text: liveText)
-            }
         case .finished(let text):
             if phase == .finishing {
                 finishWaiter?.resume(returning: text)
@@ -455,7 +457,10 @@ public final class FlowController {
             FlowDiagnostics.note("live activity: turned off in Settings")
             return
         }
-        let state = FlowActivityAttributes.ContentState(phase: .listening, text: "", startedAt: startedAt)
+        // One island at a time: close any Flow activity a suspended run left.
+        Self.endStaleActivities(except: nil)
+        levels = []
+        let state = FlowActivityAttributes.ContentState(phase: .listening, text: "", startedAt: startedAt, levels: [])
         do {
             activity = try Activity.request(
                 attributes: FlowActivityAttributes(),
@@ -468,27 +473,69 @@ public final class FlowController {
         }
     }
 
+    /// Ends Flow (not Obvee) activities other than `keep`. Called at start and
+    /// on launch, for islands a suspended app never got to close.
+    public static func endStaleActivities(except keep: String?) {
+        for stale in Activity<FlowActivityAttributes>.activities where !stale.attributes.isObvee && stale.id != keep {
+            let handle = ActivityHandle(stale)
+            Task { await handle.activity.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
+    /// The last few voice levels for the island's bars.
+    private var levels: [Double] = []
+    private var meter: Task<Void, Never>?
+    private static let levelCount = 5
+
+    /// While listening, the island follows the voice: a level sample and the
+    /// latest words twice a second.
+    private func startMeter() {
+        meter?.cancel()
+        meter = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(450))
+                guard let self, self.phase == .listening else { return }
+                let sample = Double(min(1, max(0, self.level * 1.4)))
+                self.levels.append((sample * 10).rounded() / 10)
+                if self.levels.count > Self.levelCount { self.levels.removeFirst(self.levels.count - Self.levelCount) }
+                self.updateActivity(.listening, text: self.liveText)
+            }
+        }
+    }
+
     private func updateActivity(_ phase: FlowActivityAttributes.ContentState.Phase, text: String) {
         guard let activity else { return }
         lastActivityUpdate = .now
-        let state = FlowActivityAttributes.ContentState(phase: phase, text: String(text.suffix(160)), startedAt: startedAt)
+        let state = FlowActivityAttributes.ContentState(
+            phase: phase,
+            text: String(text.suffix(160)),
+            startedAt: startedAt,
+            levels: phase == .listening ? levels : nil
+        )
         let handle = ActivityHandle(activity)
         Task { await handle.activity.update(.init(state: state, staleDate: nil)) }
     }
 
     private func endActivity(_ phase: FlowActivityAttributes.ContentState.Phase, text: String, after seconds: TimeInterval) {
+        meter?.cancel()
+        meter = nil
         guard let activity else { return }
         self.activity = nil
         let state = FlowActivityAttributes.ContentState(phase: phase, text: String(text.prefix(160)), startedAt: startedAt)
         let handle = ActivityHandle(activity)
+        // From the Action Button the app is in the background and iOS suspends
+        // it once the microphone is off; keep it awake until the island has
+        // shown the result and closed, or it hangs on "listening".
+        let background = UIApplication.shared.beginBackgroundTask(withName: "flow.island")
         Task {
             // An ended activity leaves the Dynamic Island at once, so show the
             // result as an update first and end it after a moment.
             if seconds > 0 {
                 await handle.activity.update(.init(state: state, staleDate: nil))
-                try? await Task.sleep(for: .seconds(min(seconds, 3)))
+                try? await Task.sleep(for: .seconds(min(seconds, 2.5)))
             }
             await handle.activity.end(.init(state: state, staleDate: nil), dismissalPolicy: .immediate)
+            if background != .invalid { await UIApplication.shared.endBackgroundTask(background) }
         }
     }
 }

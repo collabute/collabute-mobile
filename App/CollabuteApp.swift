@@ -93,6 +93,8 @@ struct CollabuteApp: App {
         let teamAPI = TeamAPI(client: apiClient)
         let flow = FlowController(api: FlowAPI(client: apiClient))
         FlowDiagnostics.note("app launched, state \(UIApplication.shared.applicationState.rawValue)")
+        // A Flow island left open by a run iOS suspended.
+        FlowController.endStaleActivities(except: nil)
         // The Action Button, Control Center and Siri reach Flow through these.
         // Launched in the background, the app hasn't restored its session yet.
         FlowIntentBridge.toggle = { [weak auth, flow] in

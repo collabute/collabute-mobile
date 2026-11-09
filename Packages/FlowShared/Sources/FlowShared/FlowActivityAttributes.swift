@@ -17,11 +17,15 @@ public struct FlowActivityAttributes: ActivityAttributes {
         /// Failed: what went wrong.
         public var text: String
         public var startedAt: Date
+        /// Listening: the last few voice levels (0…1, oldest first), so the
+        /// island's bars move with the voice.
+        public var levels: [Double]?
 
-        public init(phase: Phase, text: String, startedAt: Date) {
+        public init(phase: Phase, text: String, startedAt: Date, levels: [Double]? = nil) {
             self.phase = phase
             self.text = text
             self.startedAt = startedAt
+            self.levels = levels
         }
     }
 
