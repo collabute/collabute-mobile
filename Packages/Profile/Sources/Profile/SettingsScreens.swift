@@ -168,7 +168,13 @@ struct RecordingSettingsScreen: View {
 
 struct NotificationsSettingsScreen: View {
     @Bindable var prefs: SettingsPrefs
+    let teamAPI: TeamAPI
     @Environment(\.dismiss) private var dismiss
+
+    /// Mode per category, as the gateway has it. Nil until loaded.
+    @State private var modes: [NotificationCategoryOption: NotificationDelivery]?
+    @State private var loadError: String?
+    @State private var notice: SettingsNotice?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -176,22 +182,34 @@ struct NotificationsSettingsScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     pageHeader("Notifications", subtitle: nil)
+                    if let notice { SettingsNoticeBanner(notice: notice) }
 
-                    SettingsGroup(label: "Meetings") {
-                        toggleRow(title: "Upcoming meeting", detail: "10 min before each event", binding: $prefs.notifUpcoming)
-                        toggleRow(title: "Auto-join prompt", detail: "Ask before recording", binding: $prefs.notifAutojoin)
-                        toggleRow(title: "Summary ready", detail: "When AI finishes processing", binding: $prefs.notifSummary)
+                    SettingsGroup(
+                        label: "Delivery",
+                        footer: "Right away, gathered into an hourly digest, or not at all. Applies to your inbox and digests, here and on your Mac."
+                    ) {
+                        if let modes {
+                            ForEach(NotificationCategoryOption.allCases.filter { modes[$0] != nil }, id: \.self) { category in
+                                deliveryRow(category, mode: modes[category] ?? .immediate)
+                            }
+                        } else if let loadError {
+                            SettingsRow(systemImage: "exclamationmark.triangle", title: "Couldn't load", detail: loadError, action: { Task { await load() } }) {
+                                Text("Retry").font(.cb(size: 13, weight: .semibold)).foregroundStyle(CBColors.accent)
+                            }
+                        } else {
+                            SettingsRow(title: "Loading", detail: nil) { ProgressView().controlSize(.small) }
+                        }
                     }
+                    .padding(.bottom, CBSpacing.l)
 
-                    SettingsGroup(label: "Tasks & mentions") {
-                        toggleRow(title: "Mentioned in a doc", binding: $prefs.notifMention)
-                        toggleRow(title: "Task assigned to me", binding: $prefs.notifAssigned)
-                        toggleRow(title: "Task due today", binding: $prefs.notifDue)
+                    SettingsGroup(label: "On this iPhone") {
+                        toggleRow(title: "Meeting reminders", detail: "When a meeting on your calendar starts, with Record", binding: $prefs.notifUpcoming)
                     }
+                    .padding(.bottom, CBSpacing.l)
 
                     SettingsGroup(
                         label: "Quiet hours",
-                        footer: "No sound or vibration during these times. Urgent mentions still come through."
+                        footer: "No sound or vibration during these times. Meeting reminders still come through."
                     ) {
                         toggleRow(title: "Enabled", binding: $prefs.quietEnabled)
                         QuietHoursTimeRow(title: "From", minutes: $prefs.quietStartMinutes)
@@ -201,9 +219,69 @@ struct NotificationsSettingsScreen: View {
                     Color.clear.frame(height: 120)
                 }
             }
+            .refreshable { await load() }
         }
         .background(CBColors.bg.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        .task { await load() }
+    }
+
+    private func deliveryRow(_ category: NotificationCategoryOption, mode: NotificationDelivery) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(category.label)
+                    .font(.cb(size: 15, weight: .medium))
+                    .foregroundStyle(CBColors.fg)
+                Text(category.detail)
+                    .font(.cb(size: 12))
+                    .foregroundStyle(CBColors.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Picker(category.label, selection: Binding(
+                get: { mode },
+                set: { set(category, to: $0) }
+            )) {
+                ForEach(category.choices, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+    }
+
+    private func load() async {
+        do {
+            let list = try await teamAPI.notificationPreferences()
+            var next: [NotificationCategoryOption: NotificationDelivery] = [:]
+            for item in list {
+                guard let category = NotificationCategoryOption(rawValue: item.category) else { continue }
+                next[category] = category.effective(NotificationDelivery(rawValue: item.deliveryMode) ?? .immediate)
+            }
+            modes = next
+            loadError = nil
+        } catch {
+            if modes == nil { loadError = userFacingMessage(for: error) }
+        }
+    }
+
+    /// Saves every shown category, like desktop: only ones the gateway listed,
+    /// since an older gateway rejects a save with a category it doesn't know.
+    private func set(_ category: NotificationCategoryOption, to mode: NotificationDelivery) {
+        guard let before = modes, before[category] != mode else { return }
+        var next = before
+        next[category] = mode
+        modes = next
+        let body = NotificationCategoryOption.allCases.compactMap { option in
+            next[option].map { NotificationPreference(category: option.rawValue, deliveryMode: option.effective($0).rawValue) }
+        }
+        Task {
+            do {
+                _ = try await teamAPI.saveNotificationPreferences(body)
+            } catch {
+                modes = before
+                presentNotice(title: "Couldn't save", message: userFacingMessage(for: error), kind: .warning, binding: $notice)
+            }
+        }
     }
 }
 

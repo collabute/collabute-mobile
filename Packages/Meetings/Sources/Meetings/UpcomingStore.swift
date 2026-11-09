@@ -88,6 +88,8 @@ public final class UpcomingStore {
         let pending = await center.pendingNotificationRequests()
         let stale = pending.map(\.identifier).filter { $0.hasPrefix(Self.reminderPrefix) }
         center.removePendingNotificationRequests(withIdentifiers: stale)
+        // Settings › Notifications › Meeting reminders (same key as SettingsPrefs).
+        guard UserDefaults.standard.object(forKey: "notifUpcoming") as? Bool ?? true else { return }
 
         for event in upcoming {
             let fireDate = event.startTime.addingTimeInterval(TimeInterval(-Self.leadMinutes * 60))
