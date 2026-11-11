@@ -105,7 +105,16 @@ struct FlowLiveActivity: Widget {
             } compactTrailing: {
                 CompactTrailing(state: context.state, obvee: context.attributes.isObvee)
             } minimal: {
-                IslandMark(state: context.state, obvee: context.attributes.isObvee, size: 12)
+                // Shared with another activity, the island is tiny and iOS
+                // animates each update late: a still mark reads better than
+                // bars that lag the voice.
+                if context.state.phase == .listening {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Brand.lavender)
+                } else {
+                    IslandMark(state: context.state, obvee: context.attributes.isObvee, size: 12)
+                }
             }
             .keylineTint(Brand.lavender)
         }
@@ -139,22 +148,27 @@ private struct IslandMark: View {
     }
 }
 
-/// Five bars from the last voice levels; a quiet floor so they never vanish.
+/// Five bars shaped by the current voice level. They don't scroll through
+/// past levels (each update would then slide, and iOS plays updates late, so
+/// the bars trailed the voice); they just stand taller or shorter, with no
+/// animation of their own.
 private struct LevelBars: View {
     let levels: [Double]
     let height: CGFloat
 
+    private static let shape: [Double] = [0.55, 0.85, 1, 0.8, 0.5]
+
     var body: some View {
-        let padded = Array(repeating: 0.0, count: max(0, 5 - levels.count)) + levels.suffix(5)
+        let level = levels.last ?? 0
         HStack(alignment: .center, spacing: 2) {
-            ForEach(Array(padded.enumerated()), id: \.offset) { _, level in
+            ForEach(Array(Self.shape.enumerated()), id: \.offset) { _, weight in
                 Capsule()
                     .fill(Brand.lavender)
-                    .frame(width: 3, height: max(4, height * (0.25 + 0.75 * level)))
+                    .frame(width: 3, height: max(4, height * (0.25 + 0.75 * level * weight)))
             }
         }
         .frame(height: height)
-        .animation(.easeOut(duration: 0.35), value: levels)
+        .transaction { $0.animation = nil }
     }
 }
 
