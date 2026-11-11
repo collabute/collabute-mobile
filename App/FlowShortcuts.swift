@@ -15,6 +15,14 @@ struct CollabuteShortcuts: AppShortcutsProvider {
             systemImageName: "waveform"
         )
         AppShortcut(
+            intent: DictateFlowIntent(),
+            phrases: [
+                "Dictate text with \(.applicationName)",
+            ],
+            shortTitle: "Dictate with Flow",
+            systemImageName: "text.bubble"
+        )
+        AppShortcut(
             intent: TalkToObveeIntent(),
             phrases: [
                 "Talk to Obvee in \(.applicationName)",

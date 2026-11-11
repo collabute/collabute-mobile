@@ -90,6 +90,11 @@ public final class ObveeSession {
     /// was in the background. The Action Button then brings the app forward.
     public private(set) var blockedInBackground = false
 
+    /// Runs after the microphone starts and before the session token is
+    /// fetched: the app restores the login here, so a press of the Action
+    /// Button reaches the microphone at once.
+    public var beforeConnect: (@MainActor () async -> Void)?
+
     public func start() async {
         guard !phase.isLive else { return }
         blockedInBackground = false
@@ -117,6 +122,7 @@ public final class ObveeSession {
             return
         }
         self.audio = audio
+        await beforeConnect?()
 
         let token: ObveeAPI.SessionToken
         do {

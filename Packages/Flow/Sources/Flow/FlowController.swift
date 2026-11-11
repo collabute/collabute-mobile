@@ -71,12 +71,48 @@ public final class FlowController {
     private static let quietBeforeSpeech: TimeInterval = 8
     private var lastHeardAt = Date.now
     private var quietStop: Task<Void, Never>?
+
+    /// Runs before the transcription socket opens, alongside the microphone
+    /// starting: the app restores and refreshes the login here, so a press of
+    /// the Action Button reaches the microphone at once (iOS only lets a
+    /// background app start recording right away).
+    public var beforeConnect: (@MainActor () async -> Void)?
+
+    /// Stop and copy by itself once the speaker goes quiet.
+    private func startQuietStop() {
+        guard quietStop == nil else { return }
+        lastHeardAt = .now
+        quietStop = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, self.phase == .listening else { return }
+                let quiet = Date.now.timeIntervalSince(self.lastHeardAt)
+                let heardWords = !self.liveText.trimmingCharacters(in: .whitespaces).isEmpty
+                if quiet >= (heardWords ? Self.quietAfterSpeech : Self.quietBeforeSpeech) {
+                    FlowDiagnostics.note("auto-stop after \(String(format: "%.1f", quiet))s quiet")
+                    // Not cancelled by stop(): its final wait must run.
+                    self.quietStop = nil
+                    await self.stop()
+                    return
+                }
+            }
+        }
+    }
     private static let historyKey = "flow.history"
     private static let historyLimit = 50
 
     public init(api: FlowAPI) {
         self.api = api
         self.tokens = FlowSpareToken(mint: { [api] in try await api.voiceToken() })
+        // Left the app while listening: there's no orb to tap any more, so
+        // finish when the speaker goes quiet, like the Action Button.
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.phase == .listening else { return }
+                FlowDiagnostics.note("left the app while listening; auto-stop on")
+                self.startQuietStop()
+            }
+        }
         if let data = UserDefaults.standard.data(forKey: Self.historyKey),
            let saved = try? JSONDecoder().decode([FlowEntry].self, from: data) {
             history = saved
@@ -103,6 +139,7 @@ public final class FlowController {
     public func start(autoStop: Bool = false) async {
         guard !phase.isActive else { return }
         blockedInBackground = false
+        pendingCopy = nil
         phase = .starting
         FlowDiagnostics.note("start: app state \(UIApplication.shared.applicationState.rawValue), mic \(AVAudioApplication.shared.recordPermission.rawValue)")
         liveText = ""
@@ -129,6 +166,7 @@ public final class FlowController {
                 blockedInBackground = true
                 endActivity(.failed, text: "", after: 0)
                 phase = .idle
+                resolveWaiters(nil)
                 return
             }
             await fail(FlowError.microphoneUnavailable.localizedDescription)
@@ -138,11 +176,13 @@ public final class FlowController {
         phase = .listening
         FlowSounds.begin()
         updateActivity(.listening, text: "")
+        startMeter()
 
         // The microphone is already buffering. The pump waits for the socket,
         // so a quick second press still sends what was said, and stop() never
         // leaves a socket opening behind it.
         let opening = Task<Void, Error> { @MainActor [weak self] in
+            await self?.beforeConnect?()
             try await self?.openStream()
         }
         self.opening = opening
@@ -166,24 +206,7 @@ public final class FlowController {
             return
         }
         guard phase == .listening else { return }
-        if autoStop {
-            lastHeardAt = .now
-            quietStop = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(250))
-                    guard let self, self.phase == .listening else { return }
-                    let quiet = Date.now.timeIntervalSince(self.lastHeardAt)
-                    let heardWords = !self.liveText.trimmingCharacters(in: .whitespaces).isEmpty
-                    if quiet >= (heardWords ? Self.quietAfterSpeech : Self.quietBeforeSpeech) {
-                        FlowDiagnostics.note("auto-stop after \(String(format: "%.1f", quiet))s quiet")
-                        // Not cancelled by stop(): its final wait must run.
-                        self.quietStop = nil
-                        await self.stop()
-                        return
-                    }
-                }
-            }
-        }
+        if autoStop { startQuietStop() }
         safetyStop = Task { [weak self] in
             try? await Task.sleep(for: Self.maxDuration)
             guard let self, self.phase == .listening else { return }
@@ -194,6 +217,10 @@ public final class FlowController {
     public func stop() async {
         guard phase == .listening || phase == .starting else { return }
         phase = .finishing
+        meter?.cancel()
+        meter = nil
+        let finishing = UIApplication.shared.beginBackgroundTask(withName: "flow.finish")
+        defer { if finishing != .invalid { UIApplication.shared.endBackgroundTask(finishing) } }
         FlowSounds.end()
         safetyStop?.cancel()
         quietStop?.cancel()
@@ -244,13 +271,79 @@ public final class FlowController {
             flowLog.warning("flow clean failed, copying raw transcript")
         }
 
-        UIPasteboard.general.string = text
-        FlowDiagnostics.note("copied \(text.count) chars")
         remember(text)
         liveText = text
         phase = .copied(text)
+        let shortcutCopies = copyHandledByShortcut
+        copyHandledByShortcut = false
+        resolveWaiters(text)
+        if copyNow(text) || shortcutCopies {
+            // From "Dictate with Flow", the Shortcut's Copy to Clipboard
+            // step copies it (Shortcuts may write the clipboard; we may not).
+            FlowSounds.copied()
+            endActivity(.copied, text: text, after: 6)
+        } else {
+            // iOS ignores clipboard writes from a background app. Keep the
+            // text and leave the island up with a Copy button.
+            pendingCopy = text
+            FlowDiagnostics.note("clipboard blocked in the background; waiting for Copy")
+            holdActivityForCopy(text)
+        }
+    }
+
+    /// Text that couldn't be copied yet (the app was in the background).
+    public private(set) var pendingCopy: String?
+
+    /// Set by the "Dictate with Flow" Shortcuts action: the Shortcut copies
+    /// the text it returns, so the island can say Copied.
+    public var copyHandledByShortcut = false
+
+    private var doneWaiters: [CheckedContinuation<String?, Never>] = []
+
+    /// The finished text of the current dictation (nil if it failed). Returns
+    /// at once when nothing is running.
+    public func waitUntilDone() async -> String? {
+        guard phase.isActive else {
+            if case .copied(let text) = phase { return text }
+            return nil
+        }
+        return await withCheckedContinuation { doneWaiters.append($0) }
+    }
+
+    private func resolveWaiters(_ text: String?) {
+        let waiters = doneWaiters
+        doneWaiters = []
+        waiters.forEach { $0.resume(returning: text) }
+    }
+
+    /// Writes the clipboard; true if iOS took it.
+    @discardableResult
+    private func copyNow(_ text: String) -> Bool {
+        let before = UIPasteboard.general.changeCount
+        UIPasteboard.general.string = text
+        let took = UIPasteboard.general.changeCount != before
+        FlowDiagnostics.note("copy \(text.count) chars: \(took ? "ok" : "blocked"), app state \(UIApplication.shared.applicationState.rawValue)")
+        return took
+    }
+
+    /// The island's Copy button, or the app coming to the front.
+    @discardableResult
+    public func copyPending() -> Bool {
+        guard let text = pendingCopy else { return false }
+        guard copyNow(text) else { return false }
+        pendingCopy = nil
         FlowSounds.copied()
-        endActivity(.copied, text: text, after: 6)
+        endActivity(.copied, text: text, after: 2)
+        return true
+    }
+
+    private func holdActivityForCopy(_ text: String) {
+        meter?.cancel()
+        meter = nil
+        guard let activity else { return }
+        let state = FlowActivityAttributes.ContentState(phase: .copied, text: String(text.prefix(160)), startedAt: startedAt, needsCopy: true)
+        let handle = ActivityHandle(activity)
+        Task { await handle.activity.update(.init(state: state, staleDate: nil)) }
     }
 
     /// Mint a spare token so the next dictation starts at once. Call when the
@@ -265,7 +358,7 @@ public final class FlowController {
     }
 
     public func copy(_ entry: FlowEntry) {
-        UIPasteboard.general.string = entry.text
+        copyNow(entry.text)
     }
 
     public func delete(_ entry: FlowEntry) {
@@ -325,9 +418,6 @@ public final class FlowController {
             let next = joined(heardBefore, text)
             if next != liveText { lastHeardAt = .now }
             liveText = next
-            if Date.now.timeIntervalSince(lastActivityUpdate) > 1 {
-                updateActivity(.listening, text: liveText)
-            }
         case .finished(let text):
             if phase == .finishing {
                 finishWaiter?.resume(returning: text)
@@ -420,6 +510,8 @@ public final class FlowController {
         listener?.cancel()
         listener = nil
         phase = .failed(message)
+        copyHandledByShortcut = false
+        resolveWaiters(nil)
         FlowSounds.failed()
         endActivity(.failed, text: message, after: 6)
     }
@@ -455,7 +547,10 @@ public final class FlowController {
             FlowDiagnostics.note("live activity: turned off in Settings")
             return
         }
-        let state = FlowActivityAttributes.ContentState(phase: .listening, text: "", startedAt: startedAt)
+        // One island at a time: close any Flow activity a suspended run left.
+        Self.endStaleActivities(except: nil)
+        levels = []
+        let state = FlowActivityAttributes.ContentState(phase: .listening, text: "", startedAt: startedAt, levels: [])
         do {
             activity = try Activity.request(
                 attributes: FlowActivityAttributes(),
@@ -468,27 +563,69 @@ public final class FlowController {
         }
     }
 
+    /// Ends Flow (not Obvee) activities other than `keep`. Called at start and
+    /// on launch, for islands a suspended app never got to close.
+    public static func endStaleActivities(except keep: String?) {
+        for stale in Activity<FlowActivityAttributes>.activities where !stale.attributes.isObvee && stale.id != keep {
+            let handle = ActivityHandle(stale)
+            Task { await handle.activity.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
+    /// The last few voice levels for the island's bars.
+    private var levels: [Double] = []
+    private var meter: Task<Void, Never>?
+    private static let levelCount = 5
+
+    /// While listening, the island follows the voice: a level sample and the
+    /// latest words twice a second.
+    private func startMeter() {
+        meter?.cancel()
+        meter = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(450))
+                guard let self, self.phase == .listening else { return }
+                let sample = Double(min(1, max(0, self.level * 1.4)))
+                self.levels.append((sample * 10).rounded() / 10)
+                if self.levels.count > Self.levelCount { self.levels.removeFirst(self.levels.count - Self.levelCount) }
+                self.updateActivity(.listening, text: self.liveText)
+            }
+        }
+    }
+
     private func updateActivity(_ phase: FlowActivityAttributes.ContentState.Phase, text: String) {
         guard let activity else { return }
         lastActivityUpdate = .now
-        let state = FlowActivityAttributes.ContentState(phase: phase, text: String(text.suffix(160)), startedAt: startedAt)
+        let state = FlowActivityAttributes.ContentState(
+            phase: phase,
+            text: String(text.suffix(160)),
+            startedAt: startedAt,
+            levels: phase == .listening ? levels : nil
+        )
         let handle = ActivityHandle(activity)
         Task { await handle.activity.update(.init(state: state, staleDate: nil)) }
     }
 
     private func endActivity(_ phase: FlowActivityAttributes.ContentState.Phase, text: String, after seconds: TimeInterval) {
+        meter?.cancel()
+        meter = nil
         guard let activity else { return }
         self.activity = nil
         let state = FlowActivityAttributes.ContentState(phase: phase, text: String(text.prefix(160)), startedAt: startedAt)
         let handle = ActivityHandle(activity)
+        // From the Action Button the app is in the background and iOS suspends
+        // it once the microphone is off; keep it awake until the island has
+        // shown the result and closed, or it hangs on "listening".
+        let background = UIApplication.shared.beginBackgroundTask(withName: "flow.island")
         Task {
             // An ended activity leaves the Dynamic Island at once, so show the
             // result as an update first and end it after a moment.
             if seconds > 0 {
                 await handle.activity.update(.init(state: state, staleDate: nil))
-                try? await Task.sleep(for: .seconds(min(seconds, 3)))
+                try? await Task.sleep(for: .seconds(min(seconds, 2.5)))
             }
             await handle.activity.end(.init(state: state, staleDate: nil), dismissalPolicy: .immediate)
+            if background != .invalid { await UIApplication.shared.endBackgroundTask(background) }
         }
     }
 }

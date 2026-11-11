@@ -9,6 +9,12 @@ import Foundation
 /// How the intents reach the app's Flow controller.
 @MainActor
 enum FlowIntentBridge {
+    /// Copies the finished text the clipboard refused in the background.
+    static var copy: (@MainActor () async -> Bool)?
+    /// "Dictate with Flow": starts (or, while running, stops) a dictation and
+    /// returns its text when done. `blocked`: iOS kept the mic from a
+    /// background app.
+    static var dictate: (@MainActor () async -> (blocked: Bool, text: String?))?
     /// Starts or stops Flow. Returns true when iOS blocked the microphone
     /// because the app was in the background.
     static var toggle: (@MainActor () async -> Bool)?
@@ -52,11 +58,75 @@ struct ToggleFlowIntent: AudioRecordingIntent, LiveActivityIntent {
             FlowIntentLog.note("ToggleFlowIntent: no app bridge in this process")
             throw FlowNotReadyError()
         }
+        // Blocked in the background: one quick retry, and only then open the
+        // app so the press still records.
         if await toggle() {
-            FlowIntentLog.note("ToggleFlowIntent: mic blocked in background, opening the app")
-            try await continueInForeground(nil, alwaysConfirm: false)
-            _ = await toggle()
+            FlowIntentLog.note("ToggleFlowIntent: mic blocked in background, retrying")
+            try? await Task.sleep(for: .milliseconds(400))
+            if await toggle() {
+                FlowIntentLog.note("ToggleFlowIntent: still blocked, opening the app")
+                try await continueInForeground(nil, alwaysConfirm: false)
+                _ = await toggle()
+            }
         }
+        return .result()
+    }
+}
+
+struct FlowDidNotCatchError: LocalizedError {
+    var errorDescription: String? { "Flow didn't catch anything. Try again." }
+}
+
+/// For Shortcuts: "Dictate with Flow", then "Copy to Clipboard". iOS doesn't
+/// let an app in the background write the clipboard, but Shortcuts may, so a
+/// two-step shortcut on the Action Button copies without opening anything.
+/// Runs until you go quiet; running it again stops at once. Returns the
+/// cleaned-up text.
+struct DictateFlowIntent: AudioRecordingIntent, LiveActivityIntent {
+    static let title: LocalizedStringResource = "Dictate with Flow"
+    static let description = IntentDescription(
+        "Listens until you stop talking (run it again to stop sooner) and gives back the cleaned-up text. Follow it with Copy to Clipboard."
+    )
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        FlowIntentLog.note("DictateFlowIntent.perform, bridge ready: \(FlowIntentBridge.dictate != nil)")
+        guard await FlowIntentBridge.waitForApp(), let dictate = FlowIntentBridge.dictate else {
+            throw FlowNotReadyError()
+        }
+        var outcome = await dictate()
+        if outcome.blocked {
+            try? await Task.sleep(for: .milliseconds(400))
+            outcome = await dictate()
+            if outcome.blocked {
+                FlowIntentLog.note("DictateFlowIntent: still blocked, opening the app")
+                try await continueInForeground(nil, alwaysConfirm: false)
+                outcome = await dictate()
+            }
+        }
+        guard let text = outcome.text, !text.isEmpty else { throw FlowDidNotCatchError() }
+        return .result(value: text)
+    }
+}
+
+/// The Copy button on the Flow Live Activity, when iOS kept the finished
+/// text off the clipboard while the app was in the background.
+struct CopyFlowIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Copy Flow text"
+    static let isDiscoverable = false
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard await FlowIntentBridge.waitForApp(), let copy = FlowIntentBridge.copy else {
+            throw FlowNotReadyError()
+        }
+        let ok = await copy()
+        FlowIntentLog.note("CopyFlowIntent: \(ok ? "copied" : "still blocked")")
         return .result()
     }
 }

@@ -17,11 +17,19 @@ public struct FlowActivityAttributes: ActivityAttributes {
         /// Failed: what went wrong.
         public var text: String
         public var startedAt: Date
+        /// Listening: the last few voice levels (0…1, oldest first), so the
+        /// island's bars move with the voice.
+        public var levels: [Double]?
+        /// Done, but iOS kept a background app off the clipboard: the island
+        /// offers a Copy button.
+        public var needsCopy: Bool?
 
-        public init(phase: Phase, text: String, startedAt: Date) {
+        public init(phase: Phase, text: String, startedAt: Date, levels: [Double]? = nil, needsCopy: Bool? = nil) {
             self.phase = phase
             self.text = text
             self.startedAt = startedAt
+            self.levels = levels
+            self.needsCopy = needsCopy
         }
     }
 

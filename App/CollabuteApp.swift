@@ -93,19 +93,61 @@ struct CollabuteApp: App {
         let teamAPI = TeamAPI(client: apiClient)
         let flow = FlowController(api: FlowAPI(client: apiClient))
         FlowDiagnostics.note("app launched, state \(UIApplication.shared.applicationState.rawValue)")
+        // A Flow island left open by a run iOS suspended.
+        FlowController.endStaleActivities(except: nil)
         // The Action Button, Control Center and Siri reach Flow through these.
         // Launched in the background, the app hasn't restored its session yet.
-        FlowIntentBridge.toggle = { [weak auth, flow] in
+        // The login is restored while the microphone starts, not before it:
+        // iOS only lets a background app start recording right away.
+        flow.beforeConnect = { [weak auth] in
+            guard let auth else { return }
+            if case .signedOut = auth.state { await auth.restore() }
+            await auth.ensureFreshToken()
+        }
+        FlowIntentBridge.toggle = { [flow] in
             FlowDiagnostics.note("intent: toggle, phase \(flow.phase)")
-            if let auth {
-                if case .signedOut = auth.state { await auth.restore() }
-                await auth.ensureFreshToken()
-            }
             await flow.toggle(autoStop: true)
             return flow.blockedInBackground
         }
         FlowIntentBridge.stop = { [flow] in await flow.stop() }
+        FlowIntentBridge.copy = { [flow] in flow.copyPending() }
+        FlowIntentBridge.dictate = { [flow] in
+            FlowDiagnostics.note("intent: dictate, phase \(flow.phase)")
+            if flow.phase.isActive {
+                // The second run stops the first; both return the text.
+                await flow.stop()
+                if case .copied(let text) = flow.phase { return (false, text) }
+                return (false, await flow.waitUntilDone())
+            }
+            flow.copyHandledByShortcut = true
+            await flow.start(autoStop: true)
+            if flow.blockedInBackground { return (true, nil) }
+            return (false, await flow.waitUntilDone())
+        }
         #if DEBUG
+        // CB_DEV_PASTE_TEST=1: write the clipboard from the background and log
+        // whether iOS took it.
+        if ProcessInfo.processInfo.environment["CB_DEV_PASTE_TEST"] == "1" {
+            Task { @MainActor in
+                let task = UIApplication.shared.beginBackgroundTask()
+                try? await Task.sleep(for: .seconds(6))
+                let before = UIPasteboard.general.changeCount
+                let marker = "paste test \(Int(Date.now.timeIntervalSince1970))"
+                UIPasteboard.general.string = marker
+                UserDefaults.standard.set(marker, forKey: "dev.pasteMarker")
+                let after = UIPasteboard.general.changeCount
+                FlowDiagnostics.note("paste test: wrote in state \(UIApplication.shared.applicationState.rawValue), changeCount \(before) -> \(after)")
+                UIApplication.shared.endBackgroundTask(task)
+            }
+        }
+        if ProcessInfo.processInfo.environment["CB_DEV_PASTE_CHECK"] == "1",
+           let marker = UserDefaults.standard.string(forKey: "dev.pasteMarker") {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                let now = UIPasteboard.general.string ?? "<nil>"
+                FlowDiagnostics.note("paste check in state \(UIApplication.shared.applicationState.rawValue): \(now == marker ? "MATCH" : "no match (\(now.prefix(40)))"), changeCount \(UIPasteboard.general.changeCount)")
+            }
+        }
         // CB_DEV_FLOW_BACKGROUND=N: on a background launch, record N seconds
         // through the intent's path, to test what the Action Button does.
         if let raw = ProcessInfo.processInfo.environment["CB_DEV_FLOW_BACKGROUND"], let seconds = Double(raw) {
@@ -141,11 +183,12 @@ struct CollabuteApp: App {
         })
         _obvee = State(initialValue: obvee)
         // The Action Button, Control Center and Siri reach Obvee through these.
-        ObveeIntentBridge.toggle = { [weak auth, obvee] in
-            if let auth {
-                if case .signedOut = auth.state { await auth.restore() }
-                await auth.ensureFreshToken()
-            }
+        obvee.beforeConnect = { [weak auth] in
+            guard let auth else { return }
+            if case .signedOut = auth.state { await auth.restore() }
+            await auth.ensureFreshToken()
+        }
+        ObveeIntentBridge.toggle = { [obvee] in
             await obvee.toggle()
             return obvee.blockedInBackground
         }
@@ -306,6 +349,8 @@ struct CollabuteApp: App {
     }
 
     private func handleScenePhase(_ phase: ScenePhase) {
+        // Back in front: copy what the Action Button couldn't.
+        if phase == .active { flow.copyPending() }
         guard case .signedIn = auth.state else { return }
         if phase == .active {
             Task { await realtime.connect() }

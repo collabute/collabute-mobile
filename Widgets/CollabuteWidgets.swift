@@ -60,25 +60,21 @@ struct FlowLiveActivity: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label(context.attributes.isObvee ? "Obvee" : "Flow", systemImage: flowIcon(context.state.phase, obvee: context.attributes.isObvee))
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(flowTint(context.state.phase))
+                    HStack(spacing: 8) {
+                        IslandMark(state: context.state, obvee: context.attributes.isObvee, size: 18)
+                        Text(context.attributes.isObvee ? "Obvee" : "Flow")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Brand.pearl)
+                    }
+                    .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    if context.state.phase == .listening {
-                        Text(context.state.startedAt, style: .timer)
-                            .font(.system(size: 14, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Brand.muted)
-                            .frame(maxWidth: 64, alignment: .trailing)
-                    }
+                    CompactTrailing(state: context.state, obvee: context.attributes.isObvee)
+                        .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(flowCaption(context.state, obvee: context.attributes.isObvee))
-                            .font(.system(size: 14))
-                            .foregroundStyle(Brand.pearl)
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 10) {
+                        SpokenText(text: flowCaption(context.state, obvee: context.attributes.isObvee), size: 15, color: context.state.text.isEmpty ? Brand.muted : Brand.pearl, lines: 2)
                         if context.attributes.isObvee, context.state.phase != .failed {
                             Button(intent: EndObveeIntent()) {
                                 Label("End", systemImage: "xmark")
@@ -86,6 +82,13 @@ struct FlowLiveActivity: Widget {
                                     .frame(maxWidth: .infinity)
                             }
                             .tint(Brand.lavender)
+                        } else if context.state.needsCopy == true {
+                            Button(intent: CopyFlowIntent()) {
+                                Label("Copy", systemImage: "doc.on.doc")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .tint(Brand.mint)
                         } else if context.state.phase == .listening {
                             Button(intent: StopFlowIntent()) {
                                 Label("Stop and copy", systemImage: "stop.fill")
@@ -95,19 +98,108 @@ struct FlowLiveActivity: Widget {
                             .tint(Brand.lavender)
                         }
                     }
+                    .padding(.horizontal, 4)
                 }
             } compactLeading: {
-                Image(systemName: flowIcon(context.state.phase, obvee: context.attributes.isObvee))
-                    .foregroundStyle(flowTint(context.state.phase))
+                IslandMark(state: context.state, obvee: context.attributes.isObvee, size: 14)
             } compactTrailing: {
                 CompactTrailing(state: context.state, obvee: context.attributes.isObvee)
             } minimal: {
-                Image(systemName: flowIcon(context.state.phase, obvee: context.attributes.isObvee))
-                    .foregroundStyle(flowTint(context.state.phase))
+                // Shared with another activity, the island is tiny and iOS
+                // animates each update late: a still mark reads better than
+                // bars that lag the voice.
+                if context.state.phase == .listening {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Brand.lavender)
+                } else {
+                    IslandMark(state: context.state, obvee: context.attributes.isObvee, size: 12)
+                }
             }
             .keylineTint(Brand.lavender)
         }
     }
+}
+
+/// Left side of the island: bars that move with the voice while listening,
+/// then what happened.
+private struct IslandMark: View {
+    let state: FlowActivityAttributes.ContentState
+    let obvee: Bool
+    let size: CGFloat
+
+    var body: some View {
+        switch state.phase {
+        case .listening:
+            LevelBars(levels: state.levels ?? [], height: size + 4)
+        case .finishing:
+            Image(systemName: "sparkles")
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(Brand.lavender)
+        case .copied:
+            Image(systemName: obvee ? "waveform" : "checkmark.circle.fill")
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(Brand.mint)
+        case .failed:
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(Brand.coral)
+        }
+    }
+}
+
+/// Five bars shaped by the current voice level. They don't scroll through
+/// past levels (each update would then slide, and iOS plays updates late, so
+/// the bars trailed the voice); they just stand taller or shorter, with no
+/// animation of their own.
+private struct LevelBars: View {
+    let levels: [Double]
+    let height: CGFloat
+
+    private static let shape: [Double] = [0.55, 0.85, 1, 0.8, 0.5]
+
+    var body: some View {
+        let level = levels.last ?? 0
+        HStack(alignment: .center, spacing: 2) {
+            ForEach(Array(Self.shape.enumerated()), id: \.offset) { _, weight in
+                Capsule()
+                    .fill(Brand.lavender)
+                    .frame(width: 3, height: max(4, height * (0.25 + 0.75 * level * weight)))
+            }
+        }
+        .frame(height: height)
+        .transaction { $0.animation = nil }
+    }
+}
+
+/// What was said, right-to-left when it's Persian, Arabic or Hebrew.
+private struct SpokenText: View {
+    let text: String
+    let size: CGFloat
+    let color: Color
+    let lines: Int
+
+    var body: some View {
+        let rtl = isRightToLeft(text)
+        Text(text)
+            .font(.system(size: size))
+            .foregroundStyle(color)
+            .lineLimit(lines)
+            .multilineTextAlignment(rtl ? .trailing : .leading)
+            .frame(maxWidth: .infinity, alignment: rtl ? .trailing : .leading)
+            .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
+    }
+}
+
+private func isRightToLeft(_ text: String) -> Bool {
+    for scalar in text.unicodeScalars {
+        switch scalar.value {
+        case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF: return true
+        case 0x41...0x5A, 0x61...0x7A, 0xC0...0x24F: return false
+        default: continue
+        }
+    }
+    return false
 }
 
 /// Right side of the compact island: the running time while listening, then
@@ -126,15 +218,18 @@ private struct CompactTrailing: View {
                 .foregroundStyle(Brand.lavender)
                 .frame(width: 40, alignment: .trailing)
         case .copied where !obvee:
-            Text("Copied")
+            Text(state.needsCopy == true ? "Ready" : "Copied")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Brand.mint)
         case .failed:
             Image(systemName: "exclamationmark.circle.fill")
                 .foregroundStyle(Brand.muted)
-        default:
-            Image(systemName: "ellipsis")
+        case .finishing:
+            Text("Cleaning")
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Brand.muted)
+        default:
+            EmptyView()
         }
     }
 }
@@ -145,13 +240,11 @@ private struct FlowLockScreenView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            Image(systemName: flowIcon(state.phase, obvee: obvee))
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(flowTint(state.phase))
+            IslandMark(state: state, obvee: obvee, size: 20)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(flowTitle(state.phase, obvee: obvee))
+                    Text(state.needsCopy == true ? "Ready to copy" : flowTitle(state.phase, obvee: obvee))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Brand.pearl)
                     if state.phase == .listening {
@@ -160,10 +253,7 @@ private struct FlowLockScreenView: View {
                             .foregroundStyle(Brand.muted)
                     }
                 }
-                Text(flowCaption(state, obvee: obvee))
-                    .font(.system(size: 13))
-                    .foregroundStyle(Brand.muted)
-                    .lineLimit(2)
+                SpokenText(text: flowCaption(state, obvee: obvee), size: 13, color: Brand.muted, lines: 2)
             }
             Spacer(minLength: 0)
             if obvee, state.phase != .failed {
@@ -176,6 +266,16 @@ private struct FlowLockScreenView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("End conversation")
+            } else if !obvee, state.needsCopy == true {
+                Button(intent: CopyFlowIntent()) {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Brand.canvas)
+                        .frame(width: 40, height: 40)
+                        .background(Brand.mint, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy")
             } else if !obvee, state.phase == .listening {
                 Button(intent: StopFlowIntent()) {
                     Image(systemName: "stop.fill")
@@ -189,23 +289,6 @@ private struct FlowLockScreenView: View {
             }
         }
         .padding(16)
-    }
-}
-
-private func flowIcon(_ phase: FlowActivityAttributes.ContentState.Phase, obvee: Bool = false) -> String {
-    switch phase {
-    case .listening: return obvee ? "ear" : "waveform"
-    case .finishing: return "ellipsis"
-    case .copied: return obvee ? "waveform" : "doc.on.clipboard"
-    case .failed: return obvee ? "checkmark" : "exclamationmark.triangle"
-    }
-}
-
-private func flowTint(_ phase: FlowActivityAttributes.ContentState.Phase) -> Color {
-    switch phase {
-    case .copied: return Brand.mint
-    case .failed: return Brand.coral
-    default: return Brand.lavender
     }
 }
 
@@ -237,9 +320,9 @@ private func flowCaption(_ state: FlowActivityAttributes.ContentState, obvee: Bo
         }
     }
     switch state.phase {
-    case .listening: return "Press the Action Button again to stop."
+    case .listening: return "Talk. It stops when you go quiet."
     case .finishing: return "One moment…"
-    case .copied: return "Paste it anywhere."
+    case .copied: return "Copied. Paste it anywhere."
     case .failed: return "Try again."
     }
 }

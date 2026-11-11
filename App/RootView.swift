@@ -182,6 +182,22 @@ struct RootView: View {
                 try? await Task.sleep(for: .seconds(1.5))
                 showInbox = true
             }
+            // CB_DEV_PASTE_WHILE_RECORDING=1: record with the real mic, and once
+            // the app is in the background write the clipboard while the
+            // microphone is still on.
+            if ProcessInfo.processInfo.environment["CB_DEV_PASTE_WHILE_RECORDING"] == "1", !Self.devFlowRan {
+                Self.devFlowRan = true
+                try? await Task.sleep(for: .seconds(1))
+                await flow.start(autoStop: false)
+                try? await Task.sleep(for: .seconds(7))
+                let marker = "paste test \(Int(Date.now.timeIntervalSince1970))"
+                UIPasteboard.general.string = marker
+                UserDefaults.standard.set(marker, forKey: "dev.pasteMarker")
+                FlowDiagnostics.note("paste test while recording: wrote in state \(UIApplication.shared.applicationState.rawValue)")
+                try? await Task.sleep(for: .seconds(1))
+                await flow.stop()
+                return
+            }
             guard !Self.devFlowRan,
                   let raw = ProcessInfo.processInfo.environment["CB_DEV_FLOW_SECONDS"],
                   let seconds = Double(raw) else { return }
