@@ -1,0 +1,33 @@
+import UIKit
+import SwiftUI
+import Realtime
+
+/// `UIApplicationDelegateAdaptor` bridge for APNs callbacks. SwiftUI apps
+/// don't receive these by default; the adaptor forwards `didRegisterForRemote…`
+/// + `didFailToRegister…` through to `PushService`.
+final class CollabuteAppDelegate: NSObject, UIApplicationDelegate {
+
+    /// Set by `CollabuteApp` once the state-driven `PushService` is alive.
+    @MainActor static weak var pushService: PushService?
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        true
+    }
+
+    func application(
+        _ application: UIApplication,
+        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        Task { await Self.pushService?.didRegister(deviceToken: deviceToken) }
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFailToRegisterForRemoteNotificationsWithError error: Error
+    ) {
+        Self.pushService?.didFailToRegister(error: error)
+    }
+}

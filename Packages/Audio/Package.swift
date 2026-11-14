@@ -1,0 +1,32 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(
+    name: "Audio",
+    platforms: [.iOS(.v26)],
+    products: [
+        .library(name: "Audio", targets: ["Audio"]),
+    ],
+    dependencies: [
+        .package(path: "../Networking"),
+        .package(path: "../DesignSystem"),
+        .package(url: "https://github.com/socketio/socket.io-client-swift", .upToNextMinor(from: "16.1.1")),
+    ],
+    targets: [
+        .target(
+            name: "Audio",
+            dependencies: [
+                .product(name: "Networking", package: "Networking"),
+                .product(name: "DesignSystem", package: "DesignSystem"),
+                .product(name: "SocketIO", package: "socket.io-client-swift"),
+            ]
+        ),
+        .testTarget(
+            name: "AudioTests",
+            dependencies: [
+                "Audio",
+                .product(name: "SocketIO", package: "socket.io-client-swift"),
+            ]
+        ),
+    ]
+)

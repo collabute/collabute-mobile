@@ -1,0 +1,14 @@
+// Release / App Store build: production backend only. The "Guard Release URLs
+// are HTTPS" build phase in project.yml fails the build if these point at a
+// dev, staging or localhost host.
+COLLABUTE_API_URL = https:/$()/api.collabute.ai
+COLLABUTE_WS_URL = https:/$()/api.collabute.ai
+
+// APNs production environment. Xcode signs with the value in the provisioning
+// profile: development when archiving with an Apple Development identity, and
+// production once the archive is exported for App Store Connect.
+APS_ENVIRONMENT = production
+
+SWIFT_OPTIMIZATION_LEVEL = -O
+SWIFT_COMPILATION_MODE = wholemodule
+VALIDATE_PRODUCT = YES

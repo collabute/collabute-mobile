@@ -1,0 +1,336 @@
+import Flow
+import Obvee
+import SwiftUI
+import DesignSystem
+import Auth
+import Networking
+import Chat
+import Meetings
+import Profile
+import Realtime
+import Routines
+
+struct RootView: View {
+    private enum AppTab: Int, Hashable {
+        case chat = 0
+        case meetings = 1
+        case flow = 2
+        case profile = 3
+        case record = 4
+    }
+
+    @Bindable var auth: AuthService
+    var meetingsStore: MeetingsStore
+    var chatHome: ChatConversation
+    var chatClient: ChatClient
+    var chatAPI: ChatAPI
+    var teamAPI: TeamAPI
+    @Bindable var notificationCenter: CBNotificationCenter
+    @Bindable var prefs: SettingsPrefs
+    var flow: FlowController
+    var upcoming: UpcomingStore
+    var inbox: InboxStore
+    var routines: RoutinesStore
+    var jobs: JobsStore
+    var obvee: ObveeSession
+    var makeRecordingSession: () -> RecordingSession
+    var onSignOut: @MainActor () async -> Void
+    @SceneStorage("rootTab") private var selection: AppTab = Self.initialSelection()
+    #if DEBUG
+    private static var devFlowRan = false
+    #endif
+    @State private var recordingSession: RecordingSession?
+    @State private var showInbox = false
+    @State private var showObvee = false
+    /// "Not now" on the expired-session sheet: keep browsing, with a banner
+    /// to sign back in.
+    @State private var expiredSheetDismissed = false
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static func initialSelection() -> AppTab {
+        #if DEBUG
+        if let raw = ProcessInfo.processInfo.environment["CB_DEV_INITIAL_TAB"],
+           let i = Int(raw),
+           let tab = AppTab(rawValue: i),
+           tab != .record {
+            return tab
+        }
+        #endif
+        return .chat
+    }
+
+    var body: some View {
+        ZStack {
+            // One `mainTabs` for signed-in and expired, so an expired session
+            // keeps every tab's navigation and scroll state underneath.
+            if isSignedOut {
+                LoginScreen(auth: auth)
+                    .transition(.opacity)
+            } else {
+                mainTabs
+                    .transition(.opacity)
+                    .overlay(alignment: .bottom) {
+                        if isExpired, !expiredSheetDismissed {
+                            Color.black.opacity(0.55)
+                                .ignoresSafeArea()
+                                .accessibilityHidden(true)
+                                .overlay(alignment: .bottom) {
+                                    SessionExpiredSheet(
+                                        onDismiss: { expiredSheetDismissed = true },
+                                        onReauth: { Task { await auth.login() } }
+                                    )
+                                    .accessibilityAddTraits(.isModal)
+                                }
+                                .transition(.opacity)
+                        }
+                    }
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if isExpired, expiredSheetDismissed { expiredBanner }
+                    }
+            }
+        }
+        .animation(reduceMotion ? nil : CBMotion.settle, value: stateKey)
+        .onChange(of: stateKey) { _, _ in expiredSheetDismissed = false }
+    }
+
+    private var isSignedOut: Bool {
+        switch auth.state {
+        case .signedOut, .signingIn: return true
+        case .signedIn, .sessionExpired: return false
+        }
+    }
+
+    private var isExpired: Bool {
+        if case .sessionExpired = auth.state { return true }
+        return false
+    }
+
+    private var expiredBanner: some View {
+        HStack(spacing: CBSpacing.s) {
+            Image(systemName: "clock").foregroundStyle(CBColors.warning).accessibilityHidden(true)
+            Text("You're signed out. Changes won't be saved.")
+                .font(.cb(size: 13))
+                .foregroundStyle(CBColors.fg)
+            Spacer(minLength: 0)
+            Button("Sign in") { Task { await auth.login() } }
+                .font(.cb(size: 13, weight: .semibold))
+                .foregroundStyle(CBColors.accent)
+                .frame(minHeight: 44)
+        }
+        .padding(.horizontal, CBSpacing.page)
+        .background(CBColors.cardElev)
+    }
+
+    private var mainTabs: some View {
+        TabView(selection: $selection) {
+            // No badge on Collabute — inbox notifications belong on a (future)
+            // Inbox tab, not on the AI assistant tab. A badge here would
+            // only make sense if Collabute had an unread reply from the AI while
+            // the tab was in the background; that flow doesn't exist yet.
+            Tab("Collabute", systemImage: "sparkles", value: AppTab.chat) {
+                ChatHomeScreen(
+                    conversation: chatHome,
+                    onConnect: { _ in selection = .profile },
+                    today: AnyView(TodayMeetingsView(store: upcoming, onRecord: record)),
+                    inboxBadge: inbox.unreadCount,
+                    onInboxTap: { showInbox = true },
+                    onObveeTap: { showObvee = true }
+                )
+                .sheet(isPresented: $showInbox) {
+                    ActivityScreen(inbox: inbox, routines: routines, jobs: jobs, onOpen: openFromInbox, onOpenJob: openJob)
+                        .presentationBackground(CBColors.bg)
+                }
+            }
+
+            Tab("Meetings", systemImage: "waveform", value: AppTab.meetings) {
+                MeetingsScreen(
+                    store: meetingsStore,
+                    makeRecordingSession: makeRecordingSession,
+                    chatClient: chatClient,
+                    chatAPI: chatAPI,
+                    notificationCenter: notificationCenter,
+                    onSettingsTap: { selection = .profile }
+                )
+            }
+            .badge(notificationCenter.unseenMeetingEvents)
+
+            Tab(value: AppTab.record) {
+                Color.clear  // never shown — tap bounces back to previous tab
+            } label: {
+                Label {
+                    Text("Record")
+                } icon: {
+                    Image(systemName: "record.circle.fill")
+                }
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(CBColors.record)
+            }
+
+            Tab("Flow", systemImage: "mic", value: AppTab.flow) {
+                FlowScreen(flow: flow)
+            }
+
+            Tab("Profile", systemImage: "person.circle", value: AppTab.profile) {
+                ProfileScreen(auth: auth, teamAPI: teamAPI, prefs: prefs, onSignOut: onSignOut)
+            }
+        }
+        .tabBarMinimizeBehavior(.onScrollDown)
+        // The default accent is night lavender, which washes out on paper:
+        // keep the themed token unless the user picked their own colour.
+        .tint(prefs.accentHex.uppercased() == "B4A5F5" ? CBColors.accent : prefs.accentColor)
+        .onChange(of: selection) { old, newTab in
+            if newTab == .record {
+                recordingSession = makeRecordingSession()
+                withAnimation(reduceMotion ? nil : CBMotion.fast) { selection = old == .record ? .chat : old }
+                return
+            }
+            switch newTab {
+            case .meetings: notificationCenter.clearMeetingBadge()
+            default: break
+            }
+        }
+        // Obvee started from the Action Button or Siri while the app is open.
+        .onChange(of: obvee.phase.isLive) { _, live in
+            if live, scenePhase == .active { showObvee = true }
+        }
+        .fullScreenCover(isPresented: $showObvee) {
+            ObveeView(session: obvee)
+        }
+        // A meeting opened from a notification, the inbox or a link lands on
+        // the Meetings tab from wherever the user is.
+        .onChange(of: meetingsStore.pendingDeepLinkMeetingId) { _, id in
+            guard id != nil else { return }
+            showInbox = false
+            selection = .meetings
+        }
+        .onChange(of: upcoming.pendingRecordEvent) { _, event in
+            guard let event else { return }
+            upcoming.pendingRecordEvent = nil
+            record(event)
+        }
+        .fullScreenCover(item: $recordingSession) { session in
+            RecordingScreen(session: session)
+                .onDisappear {
+                    recordingSession = nil
+                    Task { await meetingsStore.refresh() }
+                }
+        }
+        #if DEBUG
+        // CB_DEV_FLOW_SECONDS=N opens Flow, records N seconds and stops, for
+        // testing the whole pipeline in the simulator.
+        .task {
+            if ProcessInfo.processInfo.environment["CB_DEV_INITIAL_TAB"] != nil {
+                selection = Self.initialSelection()
+            }
+            if ProcessInfo.processInfo.environment["CB_DEV_OPEN_OBVEE"] == "1" {
+                try? await Task.sleep(for: .seconds(1.5))
+                showObvee = true
+            }
+            if ProcessInfo.processInfo.environment["CB_DEV_OPEN_INBOX"] == "1" {
+                try? await Task.sleep(for: .seconds(1.5))
+                showInbox = true
+            }
+            // CB_DEV_PASTE_WHILE_RECORDING=1: record with the real mic, and once
+            // the app is in the background write the clipboard while the
+            // microphone is still on.
+            if ProcessInfo.processInfo.environment["CB_DEV_PASTE_WHILE_RECORDING"] == "1", !Self.devFlowRan {
+                Self.devFlowRan = true
+                try? await Task.sleep(for: .seconds(1))
+                await flow.start(autoStop: false)
+                try? await Task.sleep(for: .seconds(7))
+                let marker = "paste test \(Int(Date.now.timeIntervalSince1970))"
+                UIPasteboard.general.string = marker
+                UserDefaults.standard.set(marker, forKey: "dev.pasteMarker")
+                FlowDiagnostics.note("paste test while recording: wrote in state \(UIApplication.shared.applicationState.rawValue)")
+                try? await Task.sleep(for: .seconds(1))
+                await flow.stop()
+                return
+            }
+            guard !Self.devFlowRan,
+                  let raw = ProcessInfo.processInfo.environment["CB_DEV_FLOW_SECONDS"],
+                  let seconds = Double(raw) else { return }
+            Self.devFlowRan = true
+            try? await Task.sleep(for: .seconds(1.5))
+            selection = .flow
+            // CB_DEV_FLOW_AUTOSTOP=1: as from the Action Button, stop when quiet.
+            await flow.start(autoStop: ProcessInfo.processInfo.environment["CB_DEV_FLOW_AUTOSTOP"] == "1")
+            try? await Task.sleep(for: .seconds(seconds))
+            await flow.stop()
+        }
+        #endif
+    }
+
+    /// A job's receipt is its own chat session: open it on Home.
+    private func openJob(_ job: AgentJob) {
+        selection = .chat
+        Task { await chatHome.openSession(id: job.conversationId, title: job.title) }
+    }
+
+    private func openFromInbox(_ target: TapTarget) {
+        switch target {
+        case .meeting(let id):
+            selection = .meetings
+            meetingsStore.openMeetingFromDeepLink(id: id)
+        case .url(let url):
+            openURL(url)
+        case .recordEvent(let id, let title, let start, let end, let url):
+            record(upcoming.event(id: id) ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url))
+        case .task, .inbox:
+            break
+        }
+    }
+
+    /// Record a calendar meeting: linked to its event, like desktop.
+    private func record(_ event: CalendarEvent) {
+        let session = makeRecordingSession()
+        session.calendarEvent = event
+        recordingSession = session
+    }
+
+    /// Stable animation key — collapses `AuthState` to a tag that SwiftUI can diff.
+    private var stateKey: Int {
+        switch auth.state {
+        case .signedOut:       return 0
+        case .signingIn:       return 1
+        case .signedIn:        return 2
+        case .sessionExpired:  return 3
+        }
+    }
+
+    private var currentOrganizationName: String? {
+        switch auth.state {
+        case .signedIn(let user), .sessionExpired(let user):
+            user.organizationName
+        case .signedOut, .signingIn:
+            nil
+        }
+    }
+}
+
+#Preview {
+    let auth = AuthService()
+    let client = APIClient { nil }
+    let chatClient = ChatClient { nil }
+    let meetingsAPI = MeetingsAPI(client: client)
+    return RootView(
+        auth: auth,
+        meetingsStore: MeetingsStore(api: meetingsAPI),
+        chatHome: ChatConversation(scope: .home, client: chatClient, api: ChatAPI(client: client)),
+        chatClient: chatClient,
+        chatAPI: ChatAPI(client: client),
+        teamAPI: TeamAPI(client: client),
+        notificationCenter: CBNotificationCenter(),
+        prefs: SettingsPrefs(),
+        flow: FlowController(api: FlowAPI(client: client)),
+        upcoming: UpcomingStore(api: meetingsAPI),
+        inbox: InboxStore(client: client),
+        routines: RoutinesStore(client: client),
+        jobs: JobsStore(client: client),
+        obvee: ObveeSession(api: ObveeAPI(client: client) { nil }),
+        makeRecordingSession: { RecordingSession(api: meetingsAPI, tokenProvider: { nil }) },
+        onSignOut: {}
+    )
+    .preferredColorScheme(.dark)
+}

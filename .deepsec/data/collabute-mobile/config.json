@@ -1,0 +1,24 @@
+{
+  "ignorePaths": [
+    "**/.git/**",
+    "**/.build/**",
+    "**/DerivedData/**",
+    "**/node_modules/**",
+    "**/.deepsec/**",
+    "**/.superdesign/**",
+    "**/*.xcuserstate",
+    "**/Package.resolved"
+  ],
+  "priorityPaths": [
+    "App/",
+    "Packages/Auth/",
+    "Packages/Networking/",
+    "Packages/Realtime/",
+    "Packages/Audio/",
+    "Packages/Chat/",
+    "Packages/Meetings/",
+    "Packages/Tasks/",
+    "Packages/Profile/",
+    "Config/"
+  ]
+}
