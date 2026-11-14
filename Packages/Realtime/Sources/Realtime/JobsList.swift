@@ -5,6 +5,7 @@ import SwiftUI
 public struct JobsList: View {
     @Bindable var store: JobsStore
     let onOpen: (AgentJob) -> Void
+    @State private var stopping: AgentJob?
 
     public init(store: JobsStore, onOpen: @escaping (AgentJob) -> Void) {
         self.store = store
@@ -13,14 +14,20 @@ public struct JobsList: View {
 
     public var body: some View {
         List {
-            if store.jobs.isEmpty, !store.isLoading {
-                Text("No jobs yet. Ask Collabute to do something in the background and it shows up here.")
-                    .font(.cb(size: 14))
-                    .foregroundStyle(CBColors.muted)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, CBSpacing.xxl)
-                    .listRowBackground(Color.clear)
+            if store.jobs.isEmpty {
+                Group {
+                    if store.isLoading {
+                        ProgressView().tint(CBColors.muted).accessibilityLabel("Loading jobs")
+                    } else {
+                        Text("No jobs yet. Ask Collabute to do something in the background and it shows up here.")
+                            .font(.cb(size: 14))
+                            .foregroundStyle(CBColors.muted)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, CBSpacing.xxl)
+                .listRowBackground(Color.clear)
             }
             ForEach(store.jobs) { job in
                 VStack(alignment: .leading, spacing: CBSpacing.s) {
@@ -40,6 +47,10 @@ public struct JobsList: View {
                             }
                             Spacer(minLength: 0)
                         }
+                        .contentShape(Rectangle())
+                        .accessibilityElement(children: .combine)
+                        .accessibilityValue(Self.statusLabel(job.status))
+                        .accessibilityHint("Opens its conversation")
                     }
                     .buttonStyle(.plain)
                     if job.needsYou || job.isActive {
@@ -48,7 +59,7 @@ public struct JobsList: View {
                                 actionButton("Approve", filled: true) { await store.act("approve", on: job) }
                                 actionButton("Deny") { await store.act("deny", on: job) }
                             } else {
-                                actionButton("Stop") { await store.act("cancel", on: job) }
+                                actionButton("Stop") { stopping = job }
                             }
                         }
                         .disabled(store.busy.contains(job.id))
@@ -60,6 +71,19 @@ public struct JobsList: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .overlay(alignment: .bottom) { notice }
+        .confirmationDialog(
+            "Stop \(stopping?.title ?? "this job")?",
+            isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Stop job", role: .destructive) {
+                if let job = stopping { Task { await store.act("cancel", on: job) } }
+                stopping = nil
+            }
+        } message: {
+            Text("Work it hasn't finished is dropped.")
+        }
         .refreshable { await store.load() }
         .task {
             await store.load()
@@ -68,6 +92,36 @@ public struct JobsList: View {
                 try? await Task.sleep(for: .seconds(5))
                 await store.load()
             }
+        }
+    }
+
+    @ViewBuilder
+    private var notice: some View {
+        if let message = store.message {
+            Text(message)
+                .font(.cb(size: 13, weight: .medium))
+                .foregroundStyle(CBColors.fg)
+                .padding(.horizontal, CBSpacing.l)
+                .padding(.vertical, CBSpacing.m)
+                .glassEffect(.regular, in: .capsule)
+                .padding(.bottom, CBSpacing.l)
+                .onAppear { AccessibilityNotification.Announcement(message).post() }
+                .task(id: message) {
+                    try? await Task.sleep(for: .seconds(4))
+                    if store.message == message { store.message = nil }
+                }
+        }
+    }
+
+    static func statusLabel(_ status: String) -> String {
+        switch status {
+        case "needs_you": return "Needs you"
+        case "running": return "Running"
+        case "queued": return "Queued"
+        case "done": return "Done"
+        case "failed": return "Failed"
+        case "cancelled": return "Stopped"
+        default: return status
         }
     }
 
@@ -80,6 +134,7 @@ public struct JobsList: View {
         default: ("minus.circle", CBColors.muted)
         }
         return Image(systemName: symbol).font(.cb(size: 16)).foregroundStyle(color).frame(width: 20).padding(.top, 1)
+            .accessibilityHidden(true)
     }
 
     private func actionButton(_ title: String, filled: Bool = false, action: @escaping () async -> Void) -> some View {
@@ -90,6 +145,8 @@ public struct JobsList: View {
                 .padding(.horizontal, CBSpacing.m)
                 .padding(.vertical, 6)
                 .background(filled ? CBColors.fg : CBColors.secondary, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
     }

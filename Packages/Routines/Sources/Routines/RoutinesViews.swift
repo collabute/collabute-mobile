@@ -11,6 +11,32 @@ public struct RoutinesView: View {
 
     public var body: some View {
         List {
+            if store.active.isEmpty, store.isLoading {
+                Section {
+                    HStack(spacing: CBSpacing.s) {
+                        ProgressView().tint(CBColors.muted)
+                        Text("Loading your routines…").font(.cb(size: 13)).foregroundStyle(CBColors.muted)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .listRowBackground(CBColors.card)
+                } header: {
+                    sectionHeader("Your routines")
+                }
+            } else if store.active.isEmpty, let error = store.loadError {
+                Section {
+                    VStack(alignment: .leading, spacing: CBSpacing.s) {
+                        Text("Couldn't load your routines. \(error)").font(.cb(size: 13)).foregroundStyle(CBColors.mutedStrong)
+                        Button("Try again") { Task { await store.load() } }
+                            .font(.cb(size: 13, weight: .semibold))
+                            .foregroundStyle(CBColors.accent)
+                            .frame(minHeight: 44)
+                            .buttonStyle(.borderless)
+                    }
+                    .listRowBackground(CBColors.card)
+                } header: {
+                    sectionHeader("Your routines")
+                }
+            }
             if !store.active.isEmpty {
                 Section {
                     ForEach(store.active) { schedule in
@@ -45,10 +71,10 @@ public struct RoutinesView: View {
 
     private func routineRow(_ schedule: Schedule) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
+            HStack(alignment: .firstTextBaseline) {
                 Text(schedule.name).font(.cb(size: 15, weight: .semibold)).foregroundStyle(CBColors.fg)
                 if schedule.isPaused {
-                    Text("Paused").font(.cb(size: 11, weight: .medium)).foregroundStyle(CBColors.warning)
+                    Chip("Paused", tint: .warning)
                 }
             }
             Text(schedule.scheduleSpec.label).font(.cb(size: 12)).foregroundStyle(CBColors.mutedStrong)
@@ -58,6 +84,7 @@ public struct RoutinesView: View {
             }
         }
         .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
     }
 
     private func templateRow(_ template: RoutineTemplate) -> some View {
@@ -70,15 +97,25 @@ public struct RoutinesView: View {
             Spacer(minLength: CBSpacing.s)
             if store.isAdded(template) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(CBColors.success)
+                    .frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel("Added")
+            } else if store.busy.contains(template.id) {
+                ProgressView().tint(CBColors.muted)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel("Adding")
             } else {
-                Button("Add") { Task { await store.add(template) } }
-                    .font(.cb(size: 13, weight: .semibold))
-                    .foregroundStyle(CBColors.bg)
-                    .padding(.horizontal, CBSpacing.m)
-                    .padding(.vertical, 6)
-                    .background(CBColors.fg, in: Capsule())
-                    .buttonStyle(.plain)
+                Button { Task { await store.add(template) } } label: {
+                    Text("Add")
+                        .font(.cb(size: 13, weight: .semibold))
+                        .foregroundStyle(CBColors.bg)
+                        .padding(.horizontal, CBSpacing.m)
+                        .padding(.vertical, 6)
+                        .background(CBColors.fg, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.cbPress())
+                .accessibilityLabel("Add \(template.name)")
             }
         }
         .padding(.vertical, 2)
@@ -98,9 +135,10 @@ public struct RoutinesView: View {
                 .padding(.vertical, CBSpacing.m)
                 .glassEffect(.regular, in: .capsule)
                 .padding(.bottom, CBSpacing.l)
+                .onAppear { AccessibilityNotification.Announcement(message).post() }
                 .task(id: message) {
-                    try? await Task.sleep(for: .seconds(3))
-                    store.message = nil
+                    try? await Task.sleep(for: .seconds(4))
+                    if store.message == message { store.message = nil }
                 }
         }
     }
@@ -129,6 +167,7 @@ struct RoutineDetailView: View {
                     set: { paused in Task { await store.setPaused(current, paused: paused) } }
                 ))
                 .tint(CBColors.accent)
+                .disabled(current.status == "completed")
             }
             .listRowBackground(CBColors.card)
 
@@ -136,8 +175,16 @@ struct RoutineDetailView: View {
                 Button {
                     Task { await store.runNow(current) }
                 } label: {
-                    Label("Run now", systemImage: "play.fill").foregroundStyle(CBColors.fg)
+                    HStack {
+                        Label("Run now", systemImage: "play.fill").foregroundStyle(store.canRunNow(current) ? CBColors.fg : CBColors.muted)
+                        if store.busy.contains(current.id) {
+                            Spacer()
+                            ProgressView().tint(CBColors.muted)
+                        }
+                    }
                 }
+                .disabled(!store.canRunNow(current))
+                .accessibilityHint(current.isPaused ? "Resume the routine to run it" : "")
                 DisclosureGroup("What it does", isExpanded: $showPrompt) {
                     Text(current.prompt).font(.cb(size: 13)).foregroundStyle(CBColors.mutedStrong)
                 }
@@ -148,7 +195,18 @@ struct RoutineDetailView: View {
             Section {
                 let runs = store.runs[current.id] ?? []
                 if runs.isEmpty {
-                    Text("No runs yet.").font(.cb(size: 13)).foregroundStyle(CBColors.muted)
+                    if let error = store.runsError[current.id] {
+                        VStack(alignment: .leading, spacing: CBSpacing.xs) {
+                            Text("Couldn't load runs. \(error)").font(.cb(size: 13)).foregroundStyle(CBColors.mutedStrong)
+                            Button("Try again") { Task { await store.loadRuns(current) } }
+                                .font(.cb(size: 13, weight: .semibold))
+                                .foregroundStyle(CBColors.accent)
+                                .frame(minHeight: 44)
+                                .buttonStyle(.borderless)
+                        }
+                    } else {
+                        Text("No runs yet.").font(.cb(size: 13)).foregroundStyle(CBColors.muted)
+                    }
                 }
                 ForEach(runs) { run in
                     VStack(alignment: .leading, spacing: CBSpacing.s) {
@@ -165,6 +223,7 @@ struct RoutineDetailView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                    .accessibilityElement(children: .contain)
                 }
             } header: {
                 Text("RUNS").font(CBTypography.caption).tracking(0.6).foregroundStyle(CBColors.mutedStrong)
@@ -184,11 +243,12 @@ struct RoutineDetailView: View {
         .refreshable { await store.loadRuns(current) }
         .confirmationDialog("Delete \(current.name)?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
-                Task {
-                    await store.delete(current)
-                    dismiss()
-                }
+                let schedule = current
+                dismiss()
+                Task { await store.delete(schedule) }
             }
+        } message: {
+            Text("It stops running. This can't be undone.")
         }
     }
 

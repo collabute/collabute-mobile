@@ -34,7 +34,7 @@ public struct StatusPuck: View {
             switch status {
             case .done:
                 Image(systemName: "checkmark")
-                    .font(.cb(size: size * 0.55, weight: .heavy))
+                    .font(.system(size: size * 0.55, weight: .heavy))
                     .foregroundStyle(CBColors.fg)
             case .inProgress:
                 RoundedRectangle(cornerRadius: 1)
@@ -48,6 +48,8 @@ public struct StatusPuck: View {
                 EmptyView()
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(status.label)
     }
 
     private var ring: Color {

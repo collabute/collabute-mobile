@@ -12,7 +12,9 @@ import UIKit
 // Apple's iOS 26 docs state the new content-area gesture is meant to work
 // even with a hidden back button, but only when its delegate doesn't gate
 // on bar visibility. We install a delegate that simply checks for a
-// poppable stack, restoring both gestures app-wide.
+// poppable stack, restoring both gestures app-wide. A swipe that starts
+// while a push or pop is still animating corrupts the stack (frozen screen),
+// so it waits for the transition to finish.
 extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
     open override func viewDidLoad() {
         super.viewDidLoad()
@@ -21,6 +23,6 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
     }
 
     public func gestureRecognizerShouldBegin(_: UIGestureRecognizer) -> Bool {
-        viewControllers.count > 1
+        viewControllers.count > 1 && transitionCoordinator == nil
     }
 }

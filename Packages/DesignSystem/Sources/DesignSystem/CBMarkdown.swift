@@ -17,7 +17,7 @@ public struct CBMarkdown: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: CBSpacing.m) {
-            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(Self.cachedBlocks(text).enumerated()), id: \.offset) { _, block in
                 view(for: block)
             }
         }
@@ -28,7 +28,7 @@ public struct CBMarkdown: View {
     }
 
     /// True when the first letter in the text is from a right-to-left script.
-    public static func isRightToLeft(_ text: String) -> Bool {
+    nonisolated public static func isRightToLeft(_ text: String) -> Bool {
         for scalar in text.unicodeScalars where scalar.properties.isAlphabetic {
             switch scalar.value {
             case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF: return true
@@ -40,7 +40,7 @@ public struct CBMarkdown: View {
 
     // MARK: - Blocks
 
-    enum Block {
+    enum Block: Sendable {
         case heading(level: Int, text: String)
         case paragraph(String)
         case bullets([String])
@@ -50,7 +50,7 @@ public struct CBMarkdown: View {
         case rule
     }
 
-    static func blocks(_ text: String) -> [Block] {
+    nonisolated static func blocks(_ text: String) -> [Block] {
         var blocks: [Block] = []
         var paragraph: [String] = []
         var bullets: [String] = []
@@ -109,13 +109,13 @@ public struct CBMarkdown: View {
         return blocks
     }
 
-    private static func headingLevel(_ line: String) -> Int? {
+    nonisolated private static func headingLevel(_ line: String) -> Int? {
         let hashes = line.prefix(while: { $0 == "#" }).count
         guard (1...4).contains(hashes), line.dropFirst(hashes).first == " " else { return nil }
         return hashes
     }
 
-    private static func numberedItem(_ line: String) -> String? {
+    nonisolated private static func numberedItem(_ line: String) -> String? {
         let digits = line.prefix(while: \.isNumber)
         guard !digits.isEmpty, digits.count <= 3 else { return nil }
         let rest = line.dropFirst(digits.count)
@@ -178,11 +178,51 @@ public struct CBMarkdown: View {
         }
     }
 
-    /// Inline Markdown (bold, italic, code, links).
-    public static func inline(_ text: String) -> AttributedString {
-        (try? AttributedString(
+    /// Inline Markdown (bold, italic, code, links). Links keep only web and
+    /// mail schemes: AI output can't hand the user a `javascript:`, `tel:`,
+    /// `file:` or another app's URL. Parsed once per distinct text, so a
+    /// streamed answer only re-parses the block that is still growing.
+    nonisolated public static func inline(_ text: String) -> AttributedString {
+        let key = text as NSString
+        if let hit = inlineCache.object(forKey: key) { return hit.value }
+        var parsed = (try? AttributedString(
             markdown: text,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
         )) ?? AttributedString(text)
+        let unsafe = parsed.runs.compactMap { run in run.link.map { isSafeLink($0) ? nil : run.range } ?? nil }
+        for range in unsafe { parsed[range].link = nil }
+        inlineCache.setObject(Box(parsed), forKey: key)
+        return parsed
     }
+
+    nonisolated public static func isSafeLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return ["http", "https", "mailto"].contains(scheme)
+    }
+
+    nonisolated static func cachedBlocks(_ text: String) -> [Block] {
+        let key = text as NSString
+        if let hit = blockCache.object(forKey: key) { return hit.value }
+        let parsed = blocks(text)
+        blockCache.setObject(Box(parsed), forKey: key)
+        return parsed
+    }
+
+    private final class Box<Value>: @unchecked Sendable {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
+    // NSCache is thread-safe; entries are immutable boxes.
+    nonisolated(unsafe) private static let inlineCache: NSCache<NSString, Box<AttributedString>> = {
+        let cache = NSCache<NSString, Box<AttributedString>>()
+        cache.countLimit = 600
+        return cache
+    }()
+
+    nonisolated(unsafe) private static let blockCache: NSCache<NSString, Box<[Block]>> = {
+        let cache = NSCache<NSString, Box<[Block]>>()
+        cache.countLimit = 120
+        return cache
+    }()
 }

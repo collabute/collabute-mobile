@@ -25,11 +25,15 @@ public struct Avatar: View {
         let idx = Int(seed.magnitude % UInt(avatarPalette.count))
         return Text(initials)
             .font(.cb(size: size * 0.38, weight: .semibold))
+            .dynamicTypeSize(.large)
+            .minimumScaleFactor(0.6)
             .foregroundStyle(avatarPalette[idx])
             .frame(width: size, height: size)
             .background(avatarPalette[idx].opacity(0.18), in: Circle())
             .background(CBColors.cardElev, in: Circle())
             .overlay(Circle().strokeBorder(CBColors.bg, lineWidth: 1.5))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(name)
     }
 }
 
@@ -55,12 +59,15 @@ public struct AvatarStack: View {
             if extra > 0 {
                 Text("+\(extra)")
                     .font(.cb(size: size * 0.34, weight: .semibold))
+                    .dynamicTypeSize(.large)
                     .foregroundStyle(CBColors.mutedStrong)
                     .frame(width: size, height: size)
                     .background(CBColors.cardElev, in: Circle())
                     .overlay(Circle().strokeBorder(CBColors.bg, lineWidth: 1.5))
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ListFormatter.localizedString(byJoining: names.count > visible.count ? names.prefix(max) + ["\(extra) more"] : names))
     }
 }
 

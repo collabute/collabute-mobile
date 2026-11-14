@@ -12,5 +12,6 @@ let package = Package(
             name: "DesignSystem",
             resources: [.process("Resources")]
         ),
+        .testTarget(name: "DesignSystemTests", dependencies: ["DesignSystem"]),
     ]
 )

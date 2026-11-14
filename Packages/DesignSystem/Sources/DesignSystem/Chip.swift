@@ -18,15 +18,18 @@ public struct Chip: View {
             if let systemImage {
                 Image(systemName: systemImage)
                     .font(.cb(size: 10, weight: .semibold))
+                    .accessibilityHidden(true)
             }
             Text(label)
         }
         .font(.cb(size: 11, weight: .semibold))
         .foregroundStyle(colors.fg)
         .padding(.horizontal, 8)
-        .frame(height: 22)
+        .padding(.vertical, 3)
+        .frame(minHeight: 22)
         .background(colors.bg, in: Capsule())
         .overlay(Capsule().strokeBorder(colors.border, lineWidth: 0.5))
+        .accessibilityElement(children: .combine)
     }
 
     private struct Palette {

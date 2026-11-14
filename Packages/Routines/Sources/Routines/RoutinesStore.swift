@@ -9,6 +9,13 @@ public final class RoutinesStore {
     public private(set) var schedules: [Schedule] = []
     public private(set) var runs: [String: [ScheduleRun]] = [:]
     public private(set) var isLoading = false
+    /// Set when the list couldn't load and there's nothing to show.
+    public private(set) var loadError: String?
+    /// Run history that couldn't load, by schedule id.
+    public private(set) var runsError: [String: String] = [:]
+    /// Templates being added and routines being changed, so their buttons
+    /// can't fire twice.
+    public private(set) var busy: Set<String> = []
     public var message: String?
 
     private let client: APIClient
@@ -47,8 +54,9 @@ public final class RoutinesStore {
         do {
             let response: ListResponse = try await client.get("/api/schedules")
             schedules = response.schedules
+            loadError = nil
         } catch {
-            if schedules.isEmpty { message = UserFacingError.message(for: error) }
+            if schedules.isEmpty { loadError = UserFacingError.message(for: error) }
         }
     }
 
@@ -63,6 +71,9 @@ public final class RoutinesStore {
 
     /// Adds a routine from the gallery, like desktop's buildCreateScheduleRequest.
     public func add(_ template: RoutineTemplate) async {
+        guard !busy.contains(template.id), !isAdded(template) else { return }
+        busy.insert(template.id)
+        defer { busy.remove(template.id) }
         let body = CreateBody(
             kind: template.recurring ? "RECURRING" : "ONE_SHOT",
             name: template.name,
@@ -81,37 +92,69 @@ public final class RoutinesStore {
     }
 
     public func setPaused(_ schedule: Schedule, paused: Bool) async {
-        guard let i = schedules.firstIndex(where: { $0.id == schedule.id }), valid(schedule.id) else { return }
+        guard let i = schedules.firstIndex(where: { $0.id == schedule.id }), valid(schedule.id),
+              !busy.contains(schedule.id) else { return }
+        busy.insert(schedule.id)
+        defer { busy.remove(schedule.id) }
         let previous = schedules[i].status
         schedules[i].status = paused ? "paused" : "active"
         do {
             let updated: Schedule = try await client.patch("/api/schedules/\(schedule.id)", body: StatusBody(status: paused ? "paused" : "active"))
             if let j = schedules.firstIndex(where: { $0.id == schedule.id }) { schedules[j] = updated }
         } catch {
-            schedules[i].status = previous
+            // The list may have reloaded while the request was out: find the
+            // routine again rather than trusting the old index.
+            if let j = schedules.firstIndex(where: { $0.id == schedule.id }) { schedules[j].status = previous }
             message = UserFacingError.message(for: error)
         }
     }
 
     public func delete(_ schedule: Schedule) async {
-        guard valid(schedule.id) else { return }
-        schedules.removeAll { $0.id == schedule.id }
+        guard valid(schedule.id), let index = schedules.firstIndex(where: { $0.id == schedule.id }) else { return }
+        let removed = schedules.remove(at: index)
         do {
-            _ = try await client.delete("/api/schedules/\(schedule.id)", as: Empty.self)
+            try await Self.expectingNoContent { _ = try await client.delete("/api/schedules/\(schedule.id)", as: Empty.self) }
+            runs[schedule.id] = nil
         } catch let error as APIError where error.isNotFound {
         } catch {
-            message = UserFacingError.message(for: error)
-            await load()
+            if !schedules.contains(where: { $0.id == removed.id }) {
+                schedules.insert(removed, at: min(index, schedules.count))
+            }
+            message = "Couldn't delete \(removed.name). \(UserFacingError.message(for: error))"
+        }
+    }
+
+    /// The gateway answers DELETE with 204 and no body, which the API client
+    /// can't decode into a value; the request itself succeeded.
+    static func expectingNoContent(_ request: () async throws -> Void) async throws {
+        do {
+            try await request()
+        } catch let error as APIError {
+            if case .decoding = error { return }
+            throw error
         }
     }
 
     public func loadRuns(_ schedule: Schedule) async {
-        guard valid(schedule.id), let response: RunsResponse = try? await client.get("/api/schedules/\(schedule.id)/runs") else { return }
-        runs[schedule.id] = response.runs
+        guard valid(schedule.id) else { return }
+        do {
+            let response: RunsResponse = try await client.get("/api/schedules/\(schedule.id)/runs")
+            runs[schedule.id] = response.runs
+            runsError[schedule.id] = nil
+        } catch {
+            runsError[schedule.id] = UserFacingError.message(for: error)
+        }
+    }
+
+    /// The gateway refuses to run a paused routine or a finished one-shot.
+    public func canRunNow(_ schedule: Schedule) -> Bool {
+        schedule.status != "paused" && schedule.status != "completed" && !busy.contains(schedule.id)
     }
 
     public func runNow(_ schedule: Schedule) async {
-        guard valid(schedule.id) else { return }
+        guard valid(schedule.id), canRunNow(schedule) else { return }
+        busy.insert(schedule.id)
+        defer { busy.remove(schedule.id) }
         do {
             let response: RunNowResponse = try await client.post("/api/schedules/\(schedule.id)/run", body: Empty())
             runs[schedule.id, default: []].insert(response.run, at: 0)
