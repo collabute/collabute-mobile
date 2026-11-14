@@ -410,10 +410,10 @@ private struct LiveTranscriptView: View {
                             .padding(.vertical, 16)
                     }
                 }
-                .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .scrollTargetLayout()
             }
+            .contentMargins(.horizontal, 24, for: .scrollContent)
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom)
             .scrollIndicators(.hidden)

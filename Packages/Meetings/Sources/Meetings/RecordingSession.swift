@@ -290,6 +290,9 @@ public final class RecordingSession: Identifiable {
         }
         guard startAttempt == attempt else { return await abandonStart(meetingId: meeting.id) }
 
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["CB_DEV_FAKE_TRANSCRIPT"] == "1" { playFakeTranscript(meetingId: meeting.id) }
+        #endif
         // Owed an end from here on: if the app is killed mid-recording, the
         // next launch ends it.
         Self.pendingEnds.mark(meeting.id, pending: true)
@@ -299,6 +302,35 @@ public final class RecordingSession: Identifiable {
         state = .recording
         recLog.info("recording meeting=\(meeting.id, privacy: .public)")
     }
+
+    #if DEBUG
+    /// CB_DEV_FAKE_TRANSCRIPT=1: plays interim and final lines and a live
+    /// speaker name through the real transcript model, for simulator checks.
+    private func playFakeTranscript(meetingId: String) {
+        let script: [(String, String, String, Bool)] = [
+            ("l1", "me", "So the launch", false), ("l1", "me", "So the launch moves to Thursday.", true),
+            ("l2", "them-1", "That works if", false), ("l2", "them-1", "That works if design signs off today.", true),
+            ("l3", "them-1", "uh", false), ("l3", "them-1", "", true),
+            ("l4", "me", "I'll ask Dana", false), ("l4", "me", "I'll ask Dana right after this.", true),
+        ]
+        transcriptPumpTask?.cancel()
+        transcriptPumpTask = Task { [weak self] in
+            var index = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(700))
+                guard let self else { return }
+                let (id, speaker, text, isFinal) = script[index % script.count]
+                let round = index / script.count
+                self.transcript.upsert(LiveTranscriptSegment(
+                    id: "\(id)-\(round)", meetingId: meetingId, text: text, speaker: speaker,
+                    startTime: 0, endTime: 0, confidence: 1, isFinal: isFinal, source: "microphone"
+                ))
+                if index == 3 { self.transcript.apply(LiveSpeakerNames(meetingId: meetingId, names: ["them-1": "Dana"])) }
+                index += 1
+            }
+        }
+    }
+    #endif
 
     /// Undoes a start that won't record: no capture, no socket, and no empty
     /// meeting left in the list.
@@ -479,7 +511,7 @@ public final class RecordingSession: Identifiable {
             let message = UserFacingError.message(for: error)
             recLog.warning("end call failed: \(String(describing: type(of: error)), privacy: .public)")
             if MeetingEndRetry.shouldRetry(after: error) {
-                Self.retryEnd(meetingId: id, api: api)
+                Self.retryEnd(meetingId: id, api: api, body: body)
                 state = .failed(message: "Your recording is saved, but Collabute couldn't finish processing it yet. It will keep trying in the background. \(message)")
             } else {
                 Self.pendingEnds.mark(id, pending: false)
@@ -508,14 +540,14 @@ public final class RecordingSession: Identifiable {
         }
     }
 
-    private static func retryEnd(meetingId: String, api: MeetingsAPI, immediately: Bool = false) {
+    private static func retryEnd(meetingId: String, api: MeetingsAPI, body: MeetingsAPI.EndMeetingBody = .init(), immediately: Bool = false) {
         guard retrying.insert(meetingId).inserted else { return }
         let store = pendingEnds
         store.mark(meetingId, pending: true)
         Task { @MainActor in
             let outcome = await MeetingEndRetry.run(immediately: immediately) {
                 _ = try await MeetingEndRetry.withDeadline(MeetingEndRetry.retryDeadline) {
-                    try await api.endMeeting(id: meetingId)
+                    try await api.endMeeting(id: meetingId, body: body)
                 }
             }
             retrying.remove(meetingId)
@@ -569,13 +601,15 @@ public final class RecordingSession: Identifiable {
     /// Tells a user who isn't looking that audio stopped being saved.
     private func notifyIfBackgrounded(_ notice: Notice) {
         guard UIApplication.shared.applicationState != .active else { return }
-        let minutes = Int(elapsed) / 60, seconds = Int(elapsed) % 60
+        let unsaved = notice == .streamLost ? heldSeconds + (streamClient?.lostSeconds ?? 0) : 0
+        let saved = Int(max(0, elapsed - unsaved))
+        let minutes = saved / 60, seconds = saved % 60
         let upTo = String(format: "%d:%02d", minutes, seconds)
         let content = UNMutableNotificationContent()
         switch notice {
         case .streamLost:
             content.title = "Recording isn't being saved"
-            content.body = "Collabute lost its connection. The first \(upTo) of the meeting is saved; open Collabute to stop the recording."
+            content.body = "Collabute lost its connection. About \(upTo) of the meeting reached Collabute; open Collabute to stop the recording."
         case .captureLost:
             content.title = "Recording paused"
             content.body = "The microphone stopped. The first \(upTo) of the meeting is saved; open Collabute to resume."
