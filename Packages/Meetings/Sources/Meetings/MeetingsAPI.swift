@@ -9,8 +9,7 @@ public struct MeetingsAPI: Sendable {
     }
 
     public func list(page: Int = 1, limit: Int = 100, status: MeetingStatus? = nil) async throws -> [MeetingListItem] {
-        let response = try await listPage(page: page, limit: limit, status: status)
-        return response.meetings
+        try await self.page(page, limit: limit, status: status).meetings
     }
 
     public func listAll(limit: Int = 100, status: MeetingStatus? = nil) async throws -> [MeetingListItem] {
@@ -19,7 +18,7 @@ public struct MeetingsAPI: Sendable {
         var items: [MeetingListItem] = []
 
         repeat {
-            let response = try await listPage(page: page, limit: limit, status: status)
+            let response = try await self.page(page, limit: limit, status: status)
             items.append(contentsOf: response.meetings)
             totalPages = max(response.totalPages, 1)
             guard !response.meetings.isEmpty else { break }
@@ -29,18 +28,37 @@ public struct MeetingsAPI: Sendable {
         return items
     }
 
-    private func listPage(page: Int, limit: Int, status: MeetingStatus?) async throws -> MeetingListResponse {
-        var path = "/api/meetings?page=\(page)&limit=\(limit)"
-        if let status { path += "&status=\(status.rawValue)" }
-        return try await client.get(path)
+    /// One page of the meeting list. The service caps `limit` at 100.
+    public func page(_ page: Int, limit: Int = 50, status: MeetingStatus? = nil) async throws -> MeetingPage {
+        var items = [("page", String(max(page, 1))), ("limit", String(min(max(limit, 1), 100)))]
+        if let status { items.append(("status", status.rawValue)) }
+        let response: MeetingListResponse = try await client.get("/api/meetings?" + Self.query(items))
+        return MeetingPage(
+            meetings: response.meetings,
+            total: response.total,
+            page: response.page,
+            totalPages: response.totalPages
+        )
     }
 
+    /// Search runs on the server (title, summary, transcript); 1 to 300
+    /// characters, up to 50 results.
     public func search(query: String, limit: Int = 20) async throws -> [MeetingListItem] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
         guard !trimmed.isEmpty else { return [] }
-        let encodedQuery = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
-        let response: MeetingSearchResponse = try await client.get("/api/meetings/search?q=\(encodedQuery)&limit=\(limit)")
+        let path = "/api/meetings/search?" + Self.query([("q", trimmed), ("limit", String(min(max(limit, 1), 50)))])
+        let response: MeetingSearchResponse = try await client.get(path)
         return response.meetings
+    }
+
+    /// A form-safe query string. `.urlQueryAllowed` leaves `&`, `=` and `+`
+    /// alone, which would split or rewrite a search like "R&D" or "C++".
+    static func query(_ items: [(String, String)]) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        return items.map { name, value in
+            let encoded = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+            return "\(name)=\(encoded)"
+        }.joined(separator: "&")
     }
 
     public func detail(id: String) async throws -> MeetingDetail {
@@ -103,14 +121,20 @@ public struct MeetingsAPI: Sendable {
         }
     }
 
-    public func update(id: String, body: UpdateMeetingBody) async throws -> MeetingDetail {
+    /// PATCH answers with the list shape (no participants or brief).
+    public func update(id: String, body: UpdateMeetingBody) async throws -> MeetingListItem {
         try validatePathId(id, name: "meetingId")
         return try await client.patch("/api/meetings/\(id)", body: body)
     }
 
+    /// The service answers 200 with no body; an undecodable success is still
+    /// a success.
     public func delete(id: String) async throws {
         try validatePathId(id, name: "meetingId")
-        _ = try await client.delete("/api/meetings/\(id)", as: EmptyResponse.self)
+        do {
+            _ = try await client.delete("/api/meetings/\(id)", as: EmptyResponse.self)
+        } catch APIError.decoding(_) {
+        }
     }
 }
 
@@ -191,6 +215,12 @@ extension MeetingsAPI {
     public func shareLink(meetingId: String) async -> MeetingShareLink? {
         guard (try? validatePathId(meetingId, name: "meetingId")) != nil else { return nil }
         return try? await client.get("/api/meetings/\(meetingId)/share-link", as: MeetingShareLink.self)
+    }
+
+    /// Turns the link off; anyone holding it loses access.
+    public func deleteShareLink(meetingId: String) async throws {
+        try validatePathId(meetingId, name: "meetingId")
+        _ = try await client.delete("/api/meetings/\(meetingId)/share-link", as: EmptyResponse.self)
     }
 
     private struct ShareLinkBody: Encodable, Sendable {
