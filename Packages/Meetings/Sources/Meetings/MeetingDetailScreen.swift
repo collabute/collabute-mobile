@@ -43,7 +43,7 @@ public struct MeetingDetailScreen: View {
         self.store = store
         self.notificationCenter = notificationCenter
         self.currentUserFirstName = currentUserFirstName
-        _detailStore = State(initialValue: MeetingDetailStore(meetingId: meeting.id, api: store.api))
+        _detailStore = State(initialValue: MeetingDetailStore(meetingId: meeting.id, api: store.api, currentUserFirstName: currentUserFirstName))
         if let chatClient, let chatAPI {
             _chat = State(initialValue: ChatConversation(scope: .meeting(id: meeting.id), client: chatClient, api: chatAPI))
         }
@@ -75,10 +75,7 @@ public struct MeetingDetailScreen: View {
         return chat == nil ? all.filter { $0 != .chat } : all
     }
 
-    private var blocks: [TranscriptBlock] {
-        TranscriptSpeakers(participants: detail?.participants ?? [], currentUserFirstName: currentUserFirstName)
-            .blocks(detailStore.transcript?.segments ?? [])
-    }
+    private var isMeetingRoom: Bool { (detail?.mode ?? meeting.mode) == .meetingRoom }
 
     private var actionsBySegment: [String: [DetectedAction]] {
         Dictionary(grouping: detailStore.pendingActions.filter { $0.span.segmentId != nil }, by: { $0.span.segmentId! })
@@ -89,7 +86,9 @@ public struct MeetingDetailScreen: View {
     public var body: some View {
         VStack(spacing: 0) {
             topBar
-            if tab == .chat, let chat {
+            if detailStore.isGone {
+                goneState
+            } else if tab == .chat, let chat {
                 // The chat scrolls on its own, with the composer pinned below it.
                 VStack(alignment: .leading, spacing: CBSpacing.m) {
                     header
@@ -122,10 +121,16 @@ public struct MeetingDetailScreen: View {
             if notificationCenter?.activeMeetingId == meeting.id { notificationCenter?.activeMeetingId = nil }
         }
         .onChange(of: overviewStream?.isStreaming) { _, streaming in
-            if streaming == true, tab == .transcript, blocks.isEmpty { tab = .overview }
+            if streaming == true, tab == .transcript, detailStore.transcriptLayout.blocks.isEmpty { tab = .overview }
             if streaming == false { Task { await detailStore.loadDetail(); await detailStore.loadActions() } }
         }
         .onChange(of: meeting.status) { _, _ in Task { await detailStore.load() } }
+        .onChange(of: detailStore.isGone) { _, gone in
+            if gone { store.removeMeeting(id: meeting.id) }
+        }
+        .onChange(of: detailStore.notice) { _, notice in
+            if let notice { AccessibilityNotification.Announcement(notice).post() }
+        }
         .sheet(isPresented: $showShare) {
             MeetingShareSheet(meetingId: meeting.id, title: detail?.title ?? meeting.displayTitle, api: store.api)
                 .presentationDetents([.medium, .large])
@@ -140,7 +145,7 @@ public struct MeetingDetailScreen: View {
             Button("Delete", role: .destructive) {
                 Task {
                     if await detailStore.delete() {
-                        await store.refresh()
+                        store.removeMeeting(id: meeting.id)
                         dismiss()
                     }
                 }
@@ -157,7 +162,7 @@ public struct MeetingDetailScreen: View {
             GlassPillButton(systemImage: "chevron.left") { dismiss() }
                 .accessibilityLabel("Back")
             Spacer()
-            if access?.canShare ?? true, brief != nil {
+            if access?.canShare ?? true, brief != nil, !detailStore.isGone {
                 GlassPillButton(systemImage: "square.and.arrow.up") { showShare = true }
                     .accessibilityLabel("Share")
             }
@@ -181,8 +186,11 @@ public struct MeetingDetailScreen: View {
                     .foregroundStyle(CBColors.fg)
                     .frame(width: 40, height: 40)
                     .glassEffect(.regular.interactive(), in: .circle)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("More")
+            .disabled(detailStore.isGone)
         }
         .padding(.horizontal, CBSpacing.page)
         .padding(.vertical, CBSpacing.s)
@@ -200,8 +208,20 @@ public struct MeetingDetailScreen: View {
                     .multilineTextAlignment(CBMarkdown.isRightToLeft(title) ? .trailing : .leading)
                     .frame(maxWidth: .infinity, alignment: CBMarkdown.isRightToLeft(title) ? .trailing : .leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
             } else {
                 SkeletonBlock(height: 26, cornerRadius: 6).frame(maxWidth: 240)
+                    .accessibilityLabel("Loading title")
+            }
+            if isMeetingRoom {
+                Text("Meeting Room")
+                    .font(.cb(size: 12, weight: .medium))
+                    .foregroundStyle(CBColors.mutedStrong)
+                    .padding(.horizontal, CBSpacing.m)
+                    .padding(.vertical, 4)
+                    .overlay(Capsule().strokeBorder(CBColors.hairStrong, lineWidth: 1))
+                    .accessibilityLabel("Meeting Room")
+                    .accessibilityHint(MeetingMode.roomExplanation)
             }
             Text(metaLine)
                 .font(.cb(size: 13))
@@ -215,6 +235,7 @@ public struct MeetingDetailScreen: View {
                 }
                 if let quality = detail?.qualityScore { qualityPill(quality) }
                 if status == .inProgress { pill("Live now", color: CBColors.record) }
+                if status == .processing { pill("Processing", color: CBColors.muted) }
                 if status == .failed { pill("Couldn't process", color: CBColors.destructive) }
             }
             if let sharedBy = access?.sharedBy, access?.kind != "participant" {
@@ -278,8 +299,14 @@ public struct MeetingDetailScreen: View {
                             .fill(tab == t ? CBColors.fg : Color.clear)
                             .frame(height: 1.5)
                     }
+                    .frame(minHeight: 44, alignment: .bottom)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(t == .overview && !detailStore.pendingActions.isEmpty
+                    ? "\(t.rawValue), \(detailStore.pendingActions.count) suggested actions"
+                    : t.rawValue)
+                .accessibilityAddTraits(tab == t ? [.isSelected, .isButton] : .isButton)
             }
             Spacer()
         }
@@ -305,7 +332,8 @@ public struct MeetingDetailScreen: View {
                     brief: brief,
                     isStreaming: overviewStream?.isStreaming == true,
                     streamError: overviewStream?.errorMessage,
-                    isProcessing: status == .processing || status == .transcriptReady || status == .inProgress,
+                    isProcessing: status == .processing || status == .transcriptReady,
+                    isLive: status == .inProgress,
                     canRegenerate: access?.canRegenerateSummary ?? true,
                     isRegenerating: detailStore.isRegenerating,
                     actions: detailStore.shownActions,
@@ -326,10 +354,13 @@ public struct MeetingDetailScreen: View {
                 EmptyView()
             case .transcript:
                 MeetingTranscriptView(
-                    blocks: blocks,
+                    layout: detailStore.transcriptLayout,
                     meetingStart: detail?.actualStart ?? meeting.actualStart ?? detail?.createdAt,
                     durationSeconds: detailStore.transcript?.durationSeconds,
                     fallbackText: detailStore.transcript?.fullText,
+                    state: detailStore.transcriptState,
+                    isLive: status == .inProgress,
+                    isMeetingRoom: isMeetingRoom,
                     actionsBySegment: actionsBySegment,
                     focusSegmentId: $focusSegmentId,
                     onAsk: { block in
@@ -340,10 +371,32 @@ public struct MeetingDetailScreen: View {
                             }
                         }
                     },
-                    onActionTap: { _ in withAnimation(CBMotion.fast) { tab = .overview } }
+                    onActionTap: { _ in withAnimation(CBMotion.fast) { tab = .overview } },
+                    onRetry: { Task { await detailStore.loadTranscript() } }
                 )
             }
         }
+    }
+
+    private var goneState: some View {
+        VStack(spacing: CBSpacing.m) {
+            Spacer()
+            Image(systemName: "trash.slash").font(.cb(size: 28)).foregroundStyle(CBColors.muted)
+            Text("This meeting isn't available")
+                .font(.cb(size: 16, weight: .semibold))
+                .foregroundStyle(CBColors.fg)
+            Text("It was deleted, or it's no longer shared with you.")
+                .font(.cb(size: 14))
+                .foregroundStyle(CBColors.muted)
+                .multilineTextAlignment(.center)
+            Button("Back to meetings") { dismiss() }
+                .font(.cb(size: 15, weight: .semibold))
+                .foregroundStyle(CBColors.accent)
+                .frame(minHeight: 44)
+            Spacer()
+        }
+        .padding(.horizontal, CBSpacing.page)
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Notice
@@ -357,6 +410,7 @@ public struct MeetingDetailScreen: View {
                 .padding(.horizontal, CBSpacing.l)
                 .padding(.vertical, CBSpacing.m)
                 .glassEffect(.regular, in: .capsule)
+                .padding(.horizontal, CBSpacing.page)
                 .padding(.bottom, CBSpacing.xl)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .task(id: notice) {
@@ -370,9 +424,9 @@ public struct MeetingDetailScreen: View {
         let title = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
         do {
-            _ = try await store.api.update(id: meeting.id, body: .init(title: title))
+            _ = try await store.api.update(id: meeting.id, body: .init(title: String(title.prefix(200))))
             await detailStore.loadDetail()
-            await store.refresh()
+            if let detail = detailStore.detail { store.applyDetailSnapshot(detail) }
         } catch {
             detailStore.notice = UserFacingError.message(for: error)
         }

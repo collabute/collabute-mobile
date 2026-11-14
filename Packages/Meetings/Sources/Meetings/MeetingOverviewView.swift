@@ -8,6 +8,7 @@ struct MeetingOverviewView: View {
     let isStreaming: Bool
     let streamError: String?
     let isProcessing: Bool
+    var isLive = false
     let canRegenerate: Bool
     let isRegenerating: Bool
     let actions: [DetectedAction]
@@ -43,8 +44,11 @@ struct MeetingOverviewView: View {
                         }
                         .font(.cb(size: 12, weight: .medium))
                         .foregroundStyle(CBColors.muted)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .disabled(isRegenerating)
+                    .accessibilityLabel(isRegenerating ? "Rewriting the summary" : "Regenerate summary")
                 }
             }
             if let brief, !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -64,6 +68,13 @@ struct MeetingOverviewView: View {
                             .foregroundStyle(CBColors.accent)
                     }
                 }
+            } else if isLive {
+                HStack(spacing: 6) {
+                    Circle().fill(CBColors.record).frame(width: 6, height: 6)
+                    Text("Recording in progress. The notes are written when the meeting ends.")
+                        .font(.cb(size: 13)).foregroundStyle(CBColors.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else if isProcessing || isStreaming {
                 VStack(alignment: .leading, spacing: CBSpacing.s) {
                     HStack(spacing: 6) {
@@ -74,6 +85,8 @@ struct MeetingOverviewView: View {
                     SkeletonBlock(height: 12).frame(maxWidth: 240)
                     SkeletonBlock(height: 12).frame(maxWidth: 260)
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Writing up the notes")
             } else {
                 Text("No summary for this meeting.")
                     .font(.cb(size: 13)).foregroundStyle(CBColors.muted)
@@ -155,6 +168,7 @@ struct MeetingOverviewView: View {
                         .foregroundStyle(CBColors.bg)
                         .padding(.horizontal, CBSpacing.l)
                         .padding(.vertical, CBSpacing.s)
+                        .frame(minHeight: 44)
                         .background(CBColors.fg, in: RoundedRectangle(cornerRadius: CBRadius.s, style: .continuous))
                     }
                     Button { onDismiss(action) } label: {
@@ -163,7 +177,10 @@ struct MeetingOverviewView: View {
                             .foregroundStyle(CBColors.mutedStrong)
                             .padding(.horizontal, CBSpacing.m)
                             .padding(.vertical, CBSpacing.s)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("Dismiss \(action.proposal.title)")
                 }
                 .disabled(busy)
                 .padding(.top, CBSpacing.xs)
@@ -229,8 +246,8 @@ struct MeetingOverviewView: View {
                 Image(systemName: "arrow.up.right").font(.cb(size: 11)).foregroundStyle(CBColors.muted)
             }
         }
-        if let link = step.link {
-            Link(destination: link) { row }
+        if let link = step.link, link.scheme == "https" || link.scheme == "http" {
+            Link(destination: link) { row.frame(minHeight: 44) }
         } else {
             row
         }
@@ -241,5 +258,7 @@ struct MeetingOverviewView: View {
             .font(CBTypography.caption)
             .tracking(0.6)
             .foregroundStyle(CBColors.mutedStrong)
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isHeader)
     }
 }

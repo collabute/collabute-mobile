@@ -34,8 +34,11 @@ struct MeetingNotesView: View {
                     }
                     .font(.cb(size: 12, weight: .medium))
                     .foregroundStyle(CBColors.muted)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .disabled(isWorking)
+                .accessibilityLabel("Refresh prep")
             }
             if !prep.subjects.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -78,8 +81,11 @@ struct MeetingNotesView: View {
                                 .foregroundStyle(CBColors.bg)
                                 .frame(width: 34, height: 34)
                                 .background(CBColors.fg, in: Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .disabled(isWorking || answer.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .accessibilityLabel("Send answer")
                     }
                 }
             }
@@ -93,6 +99,7 @@ struct MeetingNotesView: View {
         VStack(alignment: .leading, spacing: CBSpacing.m) {
             sectionLabel("Your notes")
             TextField("Write anything you want to keep from this meeting…", text: $notes, axis: .vertical)
+                .accessibilityLabel("Your notes")
                 .font(CBTypography.body)
                 .foregroundStyle(CBColors.fg)
                 .lineSpacing(4)
@@ -111,5 +118,7 @@ struct MeetingNotesView: View {
             .font(CBTypography.caption)
             .tracking(0.6)
             .foregroundStyle(CBColors.mutedStrong)
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isHeader)
     }
 }
