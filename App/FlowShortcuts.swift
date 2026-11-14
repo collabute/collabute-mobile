@@ -25,7 +25,6 @@ struct CollabuteShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: TalkToObveeIntent(),
             phrases: [
-                "Talk to \(.applicationName)",
                 "Talk to Obvee in \(.applicationName)",
                 "Ask Obvee in \(.applicationName)",
                 "Obvee in \(.applicationName)",

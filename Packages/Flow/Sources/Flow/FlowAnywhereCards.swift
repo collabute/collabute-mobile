@@ -60,12 +60,6 @@ struct FlowAnywhereCards: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, CBSpacing.xs)
-            if way == .obvee {
-                Text("To say just \u{201C}Hey Obvee\u{201D}:")
-                    .font(.cb(size: bodySize, weight: .semibold))
-                    .foregroundStyle(CBColors.fg)
-                    .padding(.horizontal, CBSpacing.xs)
-            }
             steps(way)
                 .padding(.horizontal, CBSpacing.xs)
             Spacer(minLength: 0)
@@ -101,7 +95,7 @@ struct FlowAnywhereCards: View {
         case .controlCenter:
             return "A Flow button one swipe away, in any app. Tap it, talk, and your words are copied."
         case .obvee:
-            return "Talk to Obvee, your agent, without opening the app. Right now, just say **\u{201C}Siri, talk to Obvee.\u{201D}**"
+            return "Say **\u{201C}Hey Obvee\u{201D}** from anywhere and Obvee starts listening. Your iPhone lets you set up your own phrase in Settings."
         }
     }
 
@@ -122,7 +116,7 @@ struct FlowAnywhereCards: View {
         case .obvee:
             return [
                 "Open **Settings \u{203A} Accessibility \u{203A} Vocal Shortcuts** and tap **Add Action**.",
-                "Choose **Siri Request** and type **Talk to Obvee in Collabute**.",
+                "Under **Shortcuts**, choose **Talk to Obvee**.",
                 "Type **Hey Obvee** as the phrase, then say it three times.",
             ]
         }

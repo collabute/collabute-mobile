@@ -77,10 +77,6 @@ targets:
       path: App/Resources/Info.plist
       properties:
         CFBundleDisplayName: Collabute
-        # Lets Siri route "talk to Obvee" to this app's App Shortcuts.
-        INAlternativeAppNames:
-          - INAlternativeAppName: Obvee
-            INAlternativeAppNamePronunciationHint: ob vee
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # Backend URLs — `$(VAR)` substitution happens at build time from the
