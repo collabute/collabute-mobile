@@ -377,9 +377,14 @@ final class OAuthPresentationAnchor: NSObject, ASWebAuthenticationPresentationCo
         }
         // Fallback: any connected window. ASWebAuthenticationSession will
         // still present correctly as long as some window is attached.
-        return UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.windows.first }
-            .first ?? ASPresentationAnchor()
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let window = scenes.lazy.compactMap({ $0.windows.first }).first {
+            return window
+        }
+        guard let scene = scenes.first else {
+            preconditionFailure("Web sign-in presented with no window scene")
+        }
+        return ASPresentationAnchor(windowScene: scene)
     }
 }
 
