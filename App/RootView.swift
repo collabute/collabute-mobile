@@ -221,6 +221,9 @@ struct RootView: View {
         // CB_DEV_FLOW_SECONDS=N opens Flow, records N seconds and stops, for
         // testing the whole pipeline in the simulator.
         .task {
+            if ProcessInfo.processInfo.environment["CB_DEV_INITIAL_TAB"] != nil {
+                selection = Self.initialSelection()
+            }
             if ProcessInfo.processInfo.environment["CB_DEV_OPEN_OBVEE"] == "1" {
                 try? await Task.sleep(for: .seconds(1.5))
                 showObvee = true
