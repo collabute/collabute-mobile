@@ -17,7 +17,7 @@ public struct CBMarkdown: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: CBSpacing.m) {
-            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(Self.cachedBlocks(text).enumerated()), id: \.offset) { _, block in
                 view(for: block)
             }
         }
@@ -178,11 +178,51 @@ public struct CBMarkdown: View {
         }
     }
 
-    /// Inline Markdown (bold, italic, code, links).
+    /// Inline Markdown (bold, italic, code, links). Links keep only web and
+    /// mail schemes: AI output can't hand the user a `javascript:`, `tel:`,
+    /// `file:` or another app's URL. Parsed once per distinct text, so a
+    /// streamed answer only re-parses the block that is still growing.
     public static func inline(_ text: String) -> AttributedString {
-        (try? AttributedString(
+        let key = text as NSString
+        if let hit = inlineCache.object(forKey: key) { return hit.value }
+        var parsed = (try? AttributedString(
             markdown: text,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
         )) ?? AttributedString(text)
+        let unsafe = parsed.runs.compactMap { run in run.link.map { isSafeLink($0) ? nil : run.range } ?? nil }
+        for range in unsafe { parsed[range].link = nil }
+        inlineCache.setObject(Box(parsed), forKey: key)
+        return parsed
     }
+
+    public static func isSafeLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return ["http", "https", "mailto"].contains(scheme)
+    }
+
+    static func cachedBlocks(_ text: String) -> [Block] {
+        let key = text as NSString
+        if let hit = blockCache.object(forKey: key) { return hit.value }
+        let parsed = blocks(text)
+        blockCache.setObject(Box(parsed), forKey: key)
+        return parsed
+    }
+
+    private final class Box<Value>: @unchecked Sendable {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
+    // NSCache is thread-safe; entries are immutable boxes.
+    nonisolated(unsafe) private static let inlineCache: NSCache<NSString, Box<AttributedString>> = {
+        let cache = NSCache<NSString, Box<AttributedString>>()
+        cache.countLimit = 600
+        return cache
+    }()
+
+    nonisolated(unsafe) private static let blockCache: NSCache<NSString, Box<[Block]>> = {
+        let cache = NSCache<NSString, Box<[Block]>>()
+        cache.countLimit = 120
+        return cache
+    }()
 }
