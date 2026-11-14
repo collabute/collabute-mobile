@@ -50,7 +50,7 @@ public struct LoginScreen: View {
                 .foregroundStyle(CBColors.fg)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text("Sign in with any email to create or access your Collabute account. Meetings, tasks and Obvee follow you from your desktop.")
+            Text("Sign in with any email to create or access your Collabute account. Meetings, chat and Obvee follow you from your desktop.")
                 .font(CBTypography.body)
                 .foregroundStyle(CBColors.muted)
                 .lineSpacing(4)

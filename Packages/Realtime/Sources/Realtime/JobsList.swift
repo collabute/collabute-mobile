@@ -18,6 +18,18 @@ public struct JobsList: View {
                 Group {
                     if store.isLoading {
                         ProgressView().tint(CBColors.muted).accessibilityLabel("Loading jobs")
+                    } else if let error = store.loadError {
+                        VStack(spacing: CBSpacing.s) {
+                            Text("Couldn't load your jobs. \(error)")
+                                .font(.cb(size: 14))
+                                .foregroundStyle(CBColors.muted)
+                                .multilineTextAlignment(.center)
+                            Button("Try again") { Task { await store.load() } }
+                                .font(.cb(size: 14, weight: .semibold))
+                                .foregroundStyle(CBColors.accent)
+                                .frame(minHeight: 44)
+                                .buttonStyle(.borderless)
+                        }
                     } else {
                         Text("No jobs yet. Ask Collabute to do something in the background and it shows up here.")
                             .font(.cb(size: 14))

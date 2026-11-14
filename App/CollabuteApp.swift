@@ -419,7 +419,7 @@ struct CollabuteApp: App {
             endAccount()
         }
         activeAccount = account
-        stores.meetings.setCacheOwner(owner)
+        stores.meetings.setAccount(userId: user.id, organizationId: user.organizationId)
     }
 
     /// Drops everything the previous account left in this process and on the
@@ -430,6 +430,8 @@ struct CollabuteApp: App {
         flow.reset()
         flow.clearHistory()
         notificationCenter.clearAll()
+        stores.meetings.reset()
+        stores.upcoming.reset()
         let fresh = AccountStores(apiClient: apiClient, meetingsAPI: meetingsAPI, chatClient: chatClient, chatAPI: chatAPI)
         fresh.wire(notificationCenter)
         stores = fresh
