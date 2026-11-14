@@ -4,21 +4,19 @@ import OSLog
 
 private let captureLog = Logger(subsystem: "com.collabute.mobile", category: "Capture")
 
-/// Captures microphone audio, converts to 16 kHz mono Float32, chunks it every
-/// 500 ms, and publishes chunks via an `AsyncStream`.
+/// Captures microphone audio, converts to mono Float32 at `sampleRate`, and
+/// publishes 500 ms chunks through an `AsyncStream`.
 ///
-/// **Pipeline**
-/// 1. `AVAudioEngine` input-node tap emits hardware-format `AVAudioPCMBuffer`.
-/// 2. `AVAudioConverter` resamples to 16 kHz mono Float32.
-/// 3. A lock-protected accumulator collects samples until `samplesPerChunk`
-///    (8 000 for 500 ms @ 16 kHz), then publishes a chunk.
-///
-/// **Hardening**
-/// - `.playAndRecord` / `.voiceChat` with Bluetooth + speaker + mixWithOthers.
-/// - Session interruption → pause; ended-shouldResume → resume.
-/// - Route change (headphones (un)plugged) → tap reinstalled with new format.
-/// - `AVAudioEngineConfigurationChange` → converter rebuilt in place.
-/// - Safe to call `start/stop` repeatedly; state transitions actor-serialised.
+/// - `.playAndRecord` / `.voiceChat` with Bluetooth, so AirPods and car
+///   microphones work; `.mixWithOthers` so starting a recording doesn't stop
+///   whatever else is playing.
+/// - An interruption (call, Siri, alarm) pauses; when it ends with
+///   `.shouldResume` capture picks up again, otherwise `events()` says the
+///   user has to resume.
+/// - A route or engine configuration change reinstalls the tap for the new
+///   input format; a media services reset rebuilds the engine.
+/// - Every transition is reported on `events()` so the UI never says
+///   "Recording" while nothing is captured.
 public actor AudioCaptureService {
 
     public enum CaptureError: Error, Sendable {
@@ -32,29 +30,37 @@ public actor AudioCaptureService {
         case idle, running, paused, failed
     }
 
-    // MARK: - Configuration
+    /// What happened to a running capture.
+    public enum Event: Equatable, Sendable {
+        /// Another app or a call took the microphone.
+        case interrupted
+        /// Capture is running again after an interruption or a rebuild.
+        case resumed
+        /// The interruption ended but iOS didn't hand the microphone back by
+        /// itself; `resume()` tries again.
+        case needsResume
+        /// The microphone can't be brought back.
+        case failed(String)
+    }
 
     // `sampleRate` is set in init and never mutated, so it's safe to read
-    // from any actor — used by RecordingSession to decide whether to rebuild
+    // from any actor; RecordingSession uses it to decide whether to rebuild
     // the capture service when the user toggles hi-fi mode.
     public nonisolated let sampleRate: Double
     public let channels: AVAudioChannelCount = 1
     public let chunkDurationSeconds: Double = 0.5
-    private var samplesPerChunk: Int { Int(sampleRate * chunkDurationSeconds) }
-
-    // MARK: - State
 
     public private(set) var state: State = .idle
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     private let processor: BufferProcessor
+    private var eventContinuation: AsyncStream<Event>.Continuation?
+    /// Paused by an interruption rather than by the user.
+    private var pausedBySystem = false
 
-    private var interruptionObserver: NSObjectProtocol?
-    private var routeObserver: NSObjectProtocol?
-    private var configObserver: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
 
     public init(sampleRate: Double = 16_000) {
         self.sampleRate = sampleRate
-        // samplesPerChunk = sampleRate * 0.5s chunk window.
         self.processor = BufferProcessor(
             sampleRate: sampleRate,
             channels: 1,
@@ -65,11 +71,7 @@ public actor AudioCaptureService {
     // MARK: - Permission
 
     public nonisolated static func requestMicrophonePermission() async -> Bool {
-        await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            AVAudioApplication.requestRecordPermission { granted in
-                cont.resume(returning: granted)
-            }
-        }
+        await AVAudioApplication.requestRecordPermission()
     }
 
     public nonisolated static func currentPermission() -> AVAudioApplication.recordPermission {
@@ -82,81 +84,83 @@ public actor AudioCaptureService {
         processor.makeStream()
     }
 
-    /// Normalized 0…1 RMS level per input buffer. Use to drive a live waveform.
+    /// Normalized 0…1 level per input buffer, for a live meter.
     public func levels() -> AsyncStream<Double> {
         processor.makeLevelStream()
     }
 
+    public func events() -> AsyncStream<Event> {
+        let (stream, continuation) = AsyncStream.makeStream(of: Event.self, bufferingPolicy: .bufferingNewest(8))
+        eventContinuation?.finish()
+        eventContinuation = continuation
+        return stream
+    }
+
     public func start(meetingId: String) async throws {
-        guard state != .running else {
-            captureLog.info("start ignored — already running")
+        guard state == .idle || state == .failed else {
+            captureLog.info("start ignored, state \(String(describing: self.state), privacy: .public)")
             return
         }
-        let permName: String = {
-            switch Self.currentPermission() {
-            case .denied: return "denied"
-            case .granted: return "granted"
-            case .undetermined: return "undetermined"
-            @unknown default: return "unknown"
-            }
-        }()
-        captureLog.info("start meeting=\(meetingId, privacy: .public) permission=\(permName, privacy: .public)")
-
         if Self.currentPermission() != .granted {
-            captureLog.info("requesting mic permission (current=\(permName, privacy: .public))")
-            let granted = await Self.requestMicrophonePermission()
-            captureLog.info("mic permission result granted=\(granted)")
-            if !granted { throw CaptureError.permissionDenied }
+            guard await Self.requestMicrophonePermission() else { throw CaptureError.permissionDenied }
         }
 
         processor.reset(meetingId: meetingId)
         do {
             try configureAudioSession()
-            captureLog.info("audio session active sampleRate=\(AVAudioSession.sharedInstance().sampleRate) input=\(AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName ?? "none", privacy: .public)")
+            try installTapAndStart()
         } catch {
-            captureLog.error("configureAudioSession failed: \(error.localizedDescription, privacy: .public)")
-            throw error
-        }
-        do {
-            try rebuildTapAndStart()
-            installObservers()
-            captureLog.info("engine started running=\(self.engine.isRunning) inputFormat=\(self.engine.inputNode.outputFormat(forBus: 0).debugDescription, privacy: .public)")
-        } catch {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-            removeObservers()
+            teardownEngine()
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            captureLog.error("rebuildTapAndStart failed: \(error.localizedDescription, privacy: .public)")
+            captureLog.error("capture start failed: \(error.localizedDescription, privacy: .public)")
             throw error
         }
+        installObservers()
+        pausedBySystem = false
         state = .running
+        captureLog.info("capture started at \(self.sampleRate) Hz, input \(AVAudioSession.sharedInstance().currentRoute.inputs.first?.portType.rawValue ?? "none", privacy: .public)")
     }
 
     public func pause() {
         guard state == .running else { return }
         engine.pause()
+        pausedBySystem = false
         state = .paused
     }
 
     public func resume() throws {
-        guard state == .paused else { return }
-        do { try engine.start() }
-        catch { throw CaptureError.engineStartFailed(error.localizedDescription) }
+        guard state == .paused || state == .failed else { return }
+        do {
+            try configureAudioSession()
+            if engineHasTap {
+                try engine.start()
+            } else {
+                try installTapAndStart()
+            }
+        } catch let error as CaptureError {
+            throw error
+        } catch {
+            throw CaptureError.engineStartFailed(error.localizedDescription)
+        }
+        pausedBySystem = false
         state = .running
+        eventContinuation?.yield(.resumed)
     }
 
+    /// Stops capture and ends the chunk stream after the last (partial) chunk.
     public func stop() {
-        guard state != .idle || interruptionObserver != nil || routeObserver != nil || configObserver != nil else { return }
-        captureLog.info("stop")
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        processor.finish()
+        guard state != .idle || !observers.isEmpty else { return }
+        captureLog.info("capture stop")
         removeObservers()
+        teardownEngine()
+        processor.finish()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         state = .idle
+        eventContinuation?.finish()
+        eventContinuation = nil
     }
 
-    // MARK: - Session
+    // MARK: - Session and engine
 
     private func configureAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
@@ -166,113 +170,159 @@ public actor AudioCaptureService {
                 mode: .voiceChat,
                 options: [.allowBluetoothHFP, .defaultToSpeaker, .mixWithOthers]
             )
-            try session.setPreferredSampleRate(sampleRate)
-            try session.setPreferredIOBufferDuration(0.02)
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
+            try? session.setPreferredSampleRate(sampleRate)
+            try? session.setPreferredIOBufferDuration(0.02)
+            try session.setActive(true)
         } catch {
             throw CaptureError.sessionActivationFailed(error.localizedDescription)
         }
     }
 
-    // MARK: - Tap lifecycle
+    private var engineHasTap = false
 
-    private func rebuildTapAndStart() throws {
+    private func installTapAndStart() throws {
         let inputNode = engine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
-
         guard let outputFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: sampleRate,
             channels: channels,
             interleaved: false
-        ), let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
+        ), let tap = processor.makeTapHandler(input: inputFormat, output: outputFormat) else {
             throw CaptureError.converterSetupFailed
         }
-
-        processor.updateFormats(input: inputFormat, output: outputFormat, converter: converter)
-
         inputNode.removeTap(onBus: 0)
-        // Latch logged via the processor's first-buffer hook (set in process()),
-        // so we don't have to mutate captured state from the audio-thread closure.
-        processor.armFirstBufferLog()
-        inputNode.installTap(onBus: 0, bufferSize: 4_096, format: inputFormat) {
-            [processor] buffer, _ in
-            processor.process(buffer)
-        }
-
+        inputNode.installTap(onBus: 0, bufferSize: 4_096, format: inputFormat, block: tap)
+        engineHasTap = true
         engine.prepare()
-        do { try engine.start() }
-        catch {
-            captureLog.error("engine.start() failed: \(error.localizedDescription, privacy: .public)")
+        do {
+            try engine.start()
+        } catch {
             throw CaptureError.engineStartFailed(error.localizedDescription)
         }
+    }
+
+    private func teardownEngine() {
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        engineHasTap = false
     }
 
     // MARK: - Observers
 
     private func installObservers() {
+        removeObservers()
         let nc = NotificationCenter.default
         let session = AVAudioSession.sharedInstance()
 
-        interruptionObserver = nc.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: session, queue: .main
+        observers.append(nc.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: session, queue: nil
         ) { [weak self] notification in
-            // Extract the Sendable fields synchronously before hopping actors.
             let info = notification.userInfo ?? [:]
             let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt
             let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt
-            guard let self else { return }
-            Task { await self.handleInterruption(rawType: rawType, rawOptions: rawOptions) }
-        }
-
-        routeObserver = nc.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: session, queue: .main
+            Task { await self?.handleInterruption(rawType: rawType, rawOptions: rawOptions) }
+        })
+        observers.append(nc.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: session, queue: nil
+        ) { [weak self] notification in
+            let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { await self?.handleRouteChange(rawReason: rawReason) }
+        })
+        observers.append(nc.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
-            guard let self else { return }
-            Task { await self.handleRouteChange() }
-        }
-
-        configObserver = nc.addObserver(
-            forName: .AVAudioEngineConfigurationChange,
-            object: engine, queue: .main
+            Task { await self?.rebuildIfNeeded(reason: "configuration change") }
+        })
+        observers.append(nc.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil
         ) { [weak self] _ in
-            guard let self else { return }
-            Task { await self.handleRouteChange() }
-        }
+            Task { await self?.handleMediaServicesReset() }
+        })
     }
 
     private func removeObservers() {
-        let nc = NotificationCenter.default
-        [interruptionObserver, routeObserver, configObserver]
-            .compactMap { $0 }
-            .forEach(nc.removeObserver)
-        interruptionObserver = nil; routeObserver = nil; configObserver = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
     }
 
-    private func handleInterruption(rawType: UInt?, rawOptions: UInt?) async {
-        guard let raw = rawType, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+    private func handleInterruption(rawType: UInt?, rawOptions: UInt?) {
+        guard let rawType, let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
         switch type {
         case .began:
-            if state == .running { pause() }
+            guard state == .running else { return }
+            captureLog.info("capture interrupted")
+            engine.pause()
+            pausedBySystem = true
+            state = .paused
+            eventContinuation?.yield(.interrupted)
         case .ended:
-            if let rawOptions {
-                let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
-                if options.contains(.shouldResume), state == .paused {
-                    try? resume()
-                }
+            guard state == .paused, pausedBySystem else { return }
+            let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions ?? 0)
+            guard options.contains(.shouldResume) else {
+                eventContinuation?.yield(.needsResume)
+                return
+            }
+            do {
+                try resume()
+                captureLog.info("capture resumed after interruption")
+            } catch {
+                captureLog.error("resume after interruption failed: \(error.localizedDescription, privacy: .public)")
+                eventContinuation?.yield(.needsResume)
             }
         @unknown default:
             break
         }
     }
 
-    private func handleRouteChange() async {
+    private func handleRouteChange(rawReason: UInt?) {
+        guard let rawReason, let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else { return }
+        switch reason {
+        case .newDeviceAvailable, .oldDeviceUnavailable, .override, .routeConfigurationChange, .wakeFromSleep:
+            rebuildIfNeeded(reason: "route change \(rawReason)")
+        default:
+            break
+        }
+    }
+
+    /// Reinstalls the tap when the engine stopped or the input format moved
+    /// under it (AirPods connecting or disconnecting, a headset plugged in).
+    private func rebuildIfNeeded(reason: String) {
         guard state == .running else { return }
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        do { try rebuildTapAndStart() }
-        catch { state = .failed }
+        if engine.isRunning, engineHasTap { return }
+        captureLog.info("capture rebuild: \(reason, privacy: .public)")
+        teardownEngine()
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            try installTapAndStart()
+        } catch {
+            captureLog.error("capture rebuild failed: \(error.localizedDescription, privacy: .public)")
+            state = .failed
+            eventContinuation?.yield(.failed("The microphone stopped (\(AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName ?? "no input")). Tap resume to try again."))
+        }
+    }
+
+    /// The media server restarted: every engine and session setting is gone.
+    private func handleMediaServicesReset() {
+        guard state == .running || state == .paused else { return }
+        let wasRunning = state == .running
+        captureLog.error("media services were reset")
+        removeObservers()
+        engineHasTap = false
+        engine = AVAudioEngine()
+        installObservers()
+        guard wasRunning else {
+            state = .paused
+            eventContinuation?.yield(.needsResume)
+            return
+        }
+        do {
+            try configureAudioSession()
+            try installTapAndStart()
+            eventContinuation?.yield(.resumed)
+        } catch {
+            state = .failed
+            eventContinuation?.yield(.failed("The microphone stopped after an audio system reset. Tap resume to try again."))
+        }
     }
 }
