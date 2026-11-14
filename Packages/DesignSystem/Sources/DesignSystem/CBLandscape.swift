@@ -20,7 +20,7 @@ public enum CBDayPhase: String, CaseIterable, Sendable {
     public var ink: Color {
         switch self {
         case .morning: return Color(hex: 0x1d2b3f)
-        case .night:   return CBColors.fg
+        case .night:   return Color(hex: 0xefe8f2)
         default:       return CBColors.plum
         }
     }
@@ -28,7 +28,7 @@ public enum CBDayPhase: String, CaseIterable, Sendable {
     public var inkMuted: Color { ink.opacity(0.74) }
 
     /// Text on a button filled with `ink`.
-    public var onInk: Color { self == .night ? CBColors.bg : CBColors.pearl }
+    public var onInk: Color { self == .night ? Color(hex: 0x0d0d0d) : CBColors.pearl }
 
     /// Vertical focus of the photo (0 top … 1 bottom), as on desktop.
     var focusY: CGFloat {
@@ -39,12 +39,22 @@ public enum CBDayPhase: String, CaseIterable, Sendable {
         default:         return 0.68
         }
     }
+}
 
-    var image: UIImage? {
-        guard let url = Bundle.module.url(forResource: "landscape-\(rawValue)", withExtension: "heic") else {
-            return nil
-        }
-        return UIImage(contentsOfFile: url.path)
+/// Each photo is a 2560 px HEIC (about 14 MB once decoded). Decode it once,
+/// up front, and keep only the phase on screen, instead of decoding the file
+/// on every body evaluation.
+@MainActor
+enum CBLandscapeImages {
+    private static var cached: (phase: CBDayPhase, image: UIImage)?
+
+    static func image(for phase: CBDayPhase) -> UIImage? {
+        if let cached, cached.phase == phase { return cached.image }
+        guard let url = Bundle.module.url(forResource: "landscape-\(phase.rawValue)", withExtension: "heic"),
+              let file = UIImage(contentsOfFile: url.path) else { return nil }
+        let image = file.preparingForDisplay() ?? file
+        cached = (phase, image)
+        return image
     }
 }
 
@@ -61,7 +71,7 @@ public struct CBLandscape: View {
 
     public var body: some View {
         GeometryReader { geo in
-            if let image = phase.image {
+            if let image = CBLandscapeImages.image(for: phase) {
                 let scale = max(geo.size.width / image.size.width, geo.size.height / image.size.height)
                 let w = image.size.width * scale
                 let h = image.size.height * scale

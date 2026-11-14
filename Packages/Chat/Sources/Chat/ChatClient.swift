@@ -1,8 +1,18 @@
 import Foundation
 import Networking
 
-/// Server-sent events from the chat endpoints: `data: {json}` lines, with
-/// `:` comment lines as keepalives (meeting-service sends one every 15 s).
+/// The stream ended before the server said it was done: the connection
+/// dropped mid-answer.
+public enum ChatStreamError: Error, Sendable, Equatable {
+    case interrupted
+
+    public var userMessage: String { "The answer was cut off. Try again." }
+}
+
+/// Server-sent events from the chat endpoints: one `data: {json}` event per
+/// SSE event, with `:` comment lines as keepalives (meeting-service sends one
+/// every 15 s on long turns). Every turn ends with a `done` or `error` event;
+/// a stream that closes without one was cut off.
 public struct ChatClient: Sendable {
     public typealias TokenProvider = @Sendable () async -> String?
 
@@ -34,40 +44,68 @@ public struct ChatClient: Sendable {
 
                     let (bytes, response) = try await session.bytes(for: request)
                     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                        switch http.statusCode {
-                        case 401: throw APIError.unauthorized
-                        case 403: throw APIError.forbidden
-                        case 429: throw APIError.rateLimited(retryAfter: nil)
-                        default: throw APIError.server(status: http.statusCode, message: "Chat request failed")
-                        }
+                        throw Self.error(forStatus: http.statusCode)
                     }
 
-                    let decoder = JSONDecoder()
-                    var data = ""
-                    for try await line in bytes.lines {
-                        if line.hasPrefix(":") { continue }
-                        if line.hasPrefix("data:") {
-                            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                            data += data.isEmpty ? payload : "\n" + payload
-                            // Meeting-service writes one JSON object per data line.
-                            if let event = try? decoder.decode(ChatStreamEvent.self, from: Data(data.utf8)) {
-                                continuation.yield(event)
-                                data = ""
-                                if event.type == "done" || event.type == "error" { break }
-                            }
-                        } else if line.isEmpty {
-                            data = ""
-                        }
+                    var decoder = ChatEventDecoder()
+                    var parser = SSEParser()
+                    for try await byte in bytes {
+                        guard let payload = parser.feed(byte), let event = decoder.decode(payload) else { continue }
+                        continuation.yield(event)
+                        if event.isTerminal { break }
                     }
+                    if !decoder.sawTerminal, let payload = parser.finish(), let event = decoder.decode(payload) {
+                        continuation.yield(event)
+                    }
+                    try Task.checkCancellation()
+                    guard decoder.sawTerminal else { throw ChatStreamError.interrupted }
                     continuation.finish()
                 } catch is CancellationError {
                     continuation.finish()
+                } catch let error as URLError where error.code == .cancelled {
+                    continuation.finish()
+                } catch let error as URLError {
+                    continuation.finish(throwing: Self.error(for: error))
                 } catch {
                     continuation.finish(throwing: error)
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    static func error(forStatus status: Int) -> APIError {
+        switch status {
+        case 401: return .unauthorized
+        case 403: return .forbidden
+        case 404: return .notFound
+        case 429: return .rateLimited(retryAfter: nil)
+        default: return .server(status: status, message: "Chat request failed")
+        }
+    }
+
+    static func error(for error: URLError) -> APIError {
+        switch error.code {
+        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed: return .offline
+        default: return .transport(error.localizedDescription)
+        }
+    }
+}
+
+/// Turns SSE payloads into events. A payload that isn't a chat event is
+/// skipped (and counted in debug builds) instead of stalling the stream.
+struct ChatEventDecoder {
+    private let decoder = JSONDecoder()
+    private(set) var sawTerminal = false
+    private(set) var skipped = 0
+
+    mutating func decode(_ payload: String) -> ChatStreamEvent? {
+        guard let event = try? decoder.decode(ChatStreamEvent.self, from: Data(payload.utf8)) else {
+            skipped += 1
+            return nil
+        }
+        if event.isTerminal { sawTerminal = true }
+        return event
     }
 }
 
@@ -143,6 +181,6 @@ public struct ChatAPI: Sendable {
     func artifactURL(id: String) async throws -> URL? {
         try validatePathId(id, name: "artifactId")
         let response: ArtifactResponse = try await client.get("/api/chat/artifacts/\(id)")
-        return response.fileUrl.flatMap(URL.init(string:))
+        return response.fileUrl.flatMap(URL.init(string:)).flatMap { $0.scheme?.lowercased() == "https" ? $0 : nil }
     }
 }

@@ -25,5 +25,11 @@ let package = Package(
                 .product(name: "Realtime", package: "Realtime"),
             ]
         ),
+        .testTarget(
+            name: "MeetingsTests",
+            dependencies: [
+                "Meetings",
+            ]
+        ),
     ]
 )

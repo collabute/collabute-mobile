@@ -34,7 +34,10 @@ public final class JobsStore {
     public private(set) var jobs: [AgentJob] = []
     public private(set) var isLoading = false
     public private(set) var busy: Set<String> = []
+    /// An approve/deny/cancel that failed.
     public var message: String?
+    /// Why the list could not load; set only while there is nothing to show.
+    public private(set) var loadError: String?
 
     private let client: APIClient
 
@@ -50,12 +53,27 @@ public final class JobsStore {
     public func load() async {
         isLoading = true
         defer { isLoading = false }
-        if let response: ListResponse = try? await client.get("/api/agent-jobs") {
+        do {
+            let response: ListResponse = try await client.get("/api/agent-jobs")
             jobs = response.jobs.sorted {
                 ($0.needsYou ? 0 : $0.isActive ? 1 : 2, -($0.createdAt?.timeIntervalSince1970 ?? 0))
                     < ($1.needsYou ? 0 : $1.isActive ? 1 : 2, -($1.createdAt?.timeIntervalSince1970 ?? 0))
             }
+            loadError = nil
+        } catch APIError.cancelled {
+            return
+        } catch {
+            loadError = jobs.isEmpty ? UserFacingError.message(for: error) : nil
         }
+    }
+
+    /// Forget everything: the account signed out.
+    public func reset() {
+        jobs = []
+        busy = []
+        isLoading = false
+        message = nil
+        loadError = nil
     }
 
     /// approve, deny or cancel.

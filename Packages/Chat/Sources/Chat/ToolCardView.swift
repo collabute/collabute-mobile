@@ -21,6 +21,10 @@ struct ToolCardView: View {
             EmptyView()
         } else if card.isLoading {
             working
+        } else if card.type == "tool_error" {
+            Label(ChatToolLabels.label(for: card.name, state: .error), systemImage: "exclamationmark.triangle")
+                .font(.cb(size: 13))
+                .foregroundStyle(CBColors.warning)
         } else if let error = card.error, !card.needsConfirmation {
             Label(error, systemImage: "exclamationmark.triangle")
                 .font(.cb(size: 13))
@@ -42,16 +46,20 @@ struct ToolCardView: View {
 
     private var working: some View {
         HStack(spacing: CBSpacing.s) {
+            ProgressView().controlSize(.mini).tint(CBColors.accent)
+            Image(systemName: ChatToolLabels.symbol(for: card.name))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(CBColors.accent)
+                .accessibilityHidden(true)
             if let title = card.artifactTitle {
-                ProgressView().controlSize(.mini).tint(CBColors.accent)
                 Text("Making \(title)…")
             } else {
-                ProgressView().controlSize(.mini).tint(CBColors.accent)
-                Text(Self.humanize(card.name))
+                Text(ChatToolLabels.label(for: card.name) + "…")
             }
         }
         .font(.cb(size: 13))
         .foregroundStyle(CBColors.muted)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Approval
@@ -129,16 +137,19 @@ struct ToolCardView: View {
                         .font(.cb(size: 13, weight: .semibold))
                         .foregroundStyle(CBColors.bg)
                         .padding(.horizontal, CBSpacing.l)
-                        .padding(.vertical, CBSpacing.s)
+                        .frame(minHeight: 44)
                         .background(CBColors.fg, in: RoundedRectangle(cornerRadius: CBRadius.s, style: .continuous))
                 }
+                .buttonStyle(.cbPress())
                 Button { Task { await conversation.confirm(cardId: card.id, in: messageId, approve: false) } } label: {
                     Text("Decline")
                         .font(.cb(size: 13, weight: .medium))
                         .foregroundStyle(CBColors.mutedStrong)
                         .padding(.horizontal, CBSpacing.m)
-                        .padding(.vertical, CBSpacing.s)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.cbPress())
             }
         case .working:
             HStack(spacing: CBSpacing.s) {
@@ -174,7 +185,7 @@ struct ToolCardView: View {
                                 Text(detail).font(.cb(size: 12)).foregroundStyle(CBColors.muted)
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .padding(CBSpacing.m)
                         .background(CBColors.secondary, in: RoundedRectangle(cornerRadius: CBRadius.s, style: .continuous))
                     }
@@ -201,6 +212,8 @@ struct ToolCardView: View {
                 Button(reconnect ? "Reconnect" : "Connect") { onConnect(card.result?["integrationType"]?.string ?? "") }
                     .font(.cb(size: 13, weight: .semibold))
                     .foregroundStyle(CBColors.accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
         }
         .padding(CBSpacing.l)
@@ -223,7 +236,11 @@ struct ToolCardView: View {
                 Button {
                     Task {
                         openingFile = true
-                        if let url = await conversation.artifactURL(id: id) { openURL(url) }
+                        if let url = await conversation.artifactURL(id: id) {
+                            openURL(url)
+                        } else if conversation.notice == nil {
+                            conversation.notice = "That file isn't ready to open yet."
+                        }
                         openingFile = false
                     }
                 } label: {
@@ -231,6 +248,10 @@ struct ToolCardView: View {
                 }
                 .font(.cb(size: 13, weight: .semibold))
                 .foregroundStyle(CBColors.accent)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .disabled(openingFile)
+                .accessibilityLabel("Open \(title)")
             }
         }
         .padding(CBSpacing.l)
@@ -241,6 +262,24 @@ struct ToolCardView: View {
 
     private var listItems: [(String, String?)]? {
         guard let object = card.result?.object else { return nil }
+        switch card.type {
+        case "web_search_results":
+            return (object["results"]?.array ?? []).prefix(5).compactMap { item in
+                guard let title = item["title"]?.string, !title.isEmpty else { return nil }
+                return (title, item["url"]?.string.flatMap { URL(string: $0)?.host() }.map { $0.replacingOccurrences(of: "www.", with: "") })
+            }
+        case "people_search_results":
+            return (object["people"]?.array ?? []).prefix(5).compactMap { item in
+                guard let name = item["name"]?.string, !name.isEmpty else { return nil }
+                let role = [item["title"]?.string, item["company"]?.string].compactMap { $0 }.joined(separator: ", ")
+                return (name, role.isEmpty ? nil : role)
+            }
+        case "web_page", "person_profile":
+            // The answer quotes what matters; the raw page or profile adds nothing.
+            return nil
+        default:
+            break
+        }
         for (_, value) in object.sorted(by: { $0.key < $1.key }) {
             guard let array = value.array, let first = array.first, first.object != nil else { continue }
             return array.prefix(5).compactMap { item in
@@ -255,16 +294,18 @@ struct ToolCardView: View {
 
     private func list(_ items: [(String, String?)]) -> some View {
         VStack(alignment: .leading, spacing: CBSpacing.s) {
-            Text(Self.humanize(card.type).uppercased())
+            Text((ChatToolLabels.labels[card.name] != nil ? ChatToolLabels.label(for: card.name, state: .complete) : Self.humanize(card.type)).uppercased())
                 .font(.cb(size: 10, weight: .semibold))
                 .tracking(0.5)
                 .foregroundStyle(CBColors.muted)
+                .accessibilityAddTraits(.isHeader)
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 HStack(alignment: .firstTextBaseline) {
-                    Text(item.0).font(.cb(size: 13)).foregroundStyle(CBColors.fgSoft).lineLimit(1)
+                    Text(item.0).font(.cb(size: 13)).foregroundStyle(CBColors.fgSoft).lineLimit(2)
                     Spacer()
-                    if let detail = item.1 { Text(detail).font(.cb(size: 11)).foregroundStyle(CBColors.muted) }
+                    if let detail = item.1 { Text(detail).font(.cb(size: 11)).foregroundStyle(CBColors.muted).lineLimit(1) }
                 }
+                .accessibilityElement(children: .combine)
             }
         }
         .padding(CBSpacing.l)
@@ -273,7 +314,7 @@ struct ToolCardView: View {
 
     // MARK: - Helpers
 
-    static func humanize(_ value: String) -> String {
+    nonisolated static func humanize(_ value: String) -> String {
         // ALL_CAPS ("COMPLETED", "IN_PROGRESS") is a word, not camelCase.
         let source = value == value.uppercased() ? value.lowercased() : value
         var out = ""
@@ -285,7 +326,7 @@ struct ToolCardView: View {
         return trimmed.prefix(1).uppercased() + trimmed.dropFirst()
     }
 
-    static func prettyDate(_ value: String) -> String {
+    nonisolated static func prettyDate(_ value: String) -> String {
         // Unix seconds or milliseconds.
         if let number = Double(value), number > 1_000_000_000 {
             let date = Date(timeIntervalSince1970: number > 100_000_000_000 ? number / 1000 : number)
@@ -295,10 +336,8 @@ struct ToolCardView: View {
         if value == value.uppercased(), value.rangeOfCharacter(from: .letters) != nil, !value.contains(" ") || value.count < 24 {
             return humanize(value)
         }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let plain = ISO8601DateFormatter()
-        guard let date = iso.date(from: value) ?? plain.date(from: value) else { return value }
+        guard let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
+            ?? (try? Date.ISO8601FormatStyle().parse(value)) else { return value }
         return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
     }
 }

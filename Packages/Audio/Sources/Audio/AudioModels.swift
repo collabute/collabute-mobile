@@ -58,14 +58,39 @@ public struct LiveTranscriptSegment: Sendable, Hashable, Identifiable {
     public let confidence: Double
     public let isFinal: Bool
     public let source: String   // "microphone" | "system"
+    /// A name for a meeting-room voice, from the server or from a later
+    /// `transcript:speaker-names` map.
+    public let speakerDisplayName: String?
 
     public init(
         id: String, meetingId: String, text: String, speaker: String,
-        startTime: Double, endTime: Double, confidence: Double, isFinal: Bool, source: String
+        startTime: Double, endTime: Double, confidence: Double, isFinal: Bool, source: String,
+        speakerDisplayName: String? = nil
     ) {
         self.id = id; self.meetingId = meetingId; self.text = text; self.speaker = speaker
         self.startTime = startTime; self.endTime = endTime
         self.confidence = confidence; self.isFinal = isFinal; self.source = source
+        self.speakerDisplayName = speakerDisplayName
+    }
+
+    func named(_ name: String) -> LiveTranscriptSegment {
+        LiveTranscriptSegment(
+            id: id, meetingId: meetingId, text: text, speaker: speaker,
+            startTime: startTime, endTime: endTime, confidence: confidence,
+            isFinal: isFinal, source: source, speakerDisplayName: name
+        )
+    }
+}
+
+/// `transcript:speaker-names` (meeting-service `SpeakerNamesPayload`): the
+/// full map of names found so far for meeting-room voices, by speaker label.
+public struct LiveSpeakerNames: Sendable, Hashable {
+    public let meetingId: String
+    public let names: [String: String]
+
+    public init(meetingId: String, names: [String: String]) {
+        self.meetingId = meetingId
+        self.names = names
     }
 }
 
@@ -87,6 +112,12 @@ public enum WSEvents {
         public static let meetingStarted     = "meeting:started"
         public static let meetingModeChanged = "meeting:mode-changed"
         public static let transcriptRealtime = "transcript:realtime"
+        public static let speakerNames       = "transcript:speaker-names"
         public static let error              = "error"
     }
+
+    /// Sent in `meeting:join` `capabilities`. With it the server also sends
+    /// interim lines and empty "clear" finals (meeting-service
+    /// `TRANSCRIPT_INTERIM_CAPABILITY`).
+    public static let transcriptInterimCapability = "transcript-interim"
 }

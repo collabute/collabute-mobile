@@ -21,18 +21,11 @@ public enum AppTheme: String, CaseIterable, Sendable {
     }
 }
 
-// AIModel / AITone enums were removed in build 18 together with the AI
-// assistant settings page. The previous raw values (Sonnet 4.5, Opus 4,
-// Haiku 4.5) were surfaced in the UI but the backend doesn't yet expose a
-// model selector, so the picker was misleading. Chat routes via whatever
-// default the backend configures.
-
 /// Single observable store for all device-local user preferences.
 ///
 /// Backed by `UserDefaults`. Every setter writes through synchronously so
-/// state survives app restarts. A server-side preferences endpoint is on the
-/// Phase 7 wishlist — when that lands, this class becomes the write-through
-/// cache in front of it.
+/// state survives app restarts. Storage keys are spelled out and must never
+/// change: a renamed key silently resets the user's choice.
 @Observable
 @MainActor
 public final class SettingsPrefs {
@@ -44,21 +37,25 @@ public final class SettingsPrefs {
     public var accentHex: String {
         didSet { set(accentHex, for: .accentHex) }
     }
-    public var dynamicType: Bool {
-        didSet { set(dynamicType, for: .dynamicType) }
-    }
-    public var increaseContrast: Bool {
-        didSet { set(increaseContrast, for: .increaseContrast) }
-    }
+
+    /// Text size always follows iOS (Settings › Accessibility › Display &
+    /// Text Size). The in-app switch that could pin the app to one size was
+    /// removed; this stays for the app root's `.dynamicTypeSize` call.
+    public var dynamicType: Bool { true }
+    /// Contrast follows the iOS Increase Contrast setting.
+    public var increaseContrast: Bool { false }
 
     // MARK: - Recording
-    public var autoTranscribe: Bool  { didSet { set(autoTranscribe,  for: .autoTranscribe) } }
-    public var diarize: Bool         { didSet { set(diarize,         for: .diarize) } }
-    public var hiFi: Bool            { didSet { set(hiFi,            for: .hiFi) } }
-    public var pillEnabled: Bool     { didSet { set(pillEnabled,     for: .pillEnabled) } }
-    public var autoSummary: Bool     { didSet { set(autoSummary,     for: .autoSummary) } }
-    public var extractActions: Bool  { didSet { set(extractActions,  for: .extractActions) } }
-    public var pushTasks: Bool       { didSet { set(pushTasks,       for: .pushTasks) } }
+    // Fixed values the recorder is built with. The switches that changed them
+    // were removed: turning transcription off lost the recording, 48 kHz broke
+    // live transcription (the service listens at 16 kHz), and the service
+    // ignores the diarization flag and the end-of-meeting options.
+    public var autoTranscribe: Bool { true }
+    public var diarize: Bool { true }
+    public var hiFi: Bool { false }
+    public var autoSummary: Bool { true }
+    public var extractActions: Bool { true }
+    public var pushTasks: Bool { true }
 
     // MARK: - Notifications
     public var notifUpcoming: Bool   { didSet { set(notifUpcoming,   for: .notifUpcoming) } }
@@ -69,13 +66,9 @@ public final class SettingsPrefs {
     public var notifDue: Bool        { didSet { set(notifDue,        for: .notifDue) } }
     public var quietEnabled: Bool    { didSet { set(quietEnabled,    for: .quietEnabled) } }
 
-    // MARK: - Permissions (mirror only; source of truth = system)
-    public var bgAudio: Bool         { didSet { set(bgAudio,         for: .bgAudio) } }
-    public var siriHandoff: Bool     { didSet { set(siriHandoff,     for: .siriHandoff) } }
-
     // MARK: - Quiet hours window (minutes since midnight, [0, 1440))
-    public var quietStartMinutes: Int { didSet { set(quietStartMinutes, for: .quietStartMinutes) } }
-    public var quietEndMinutes: Int   { didSet { set(quietEndMinutes,   for: .quietEndMinutes) } }
+    public var quietStartMinutes: Int { didSet { set(Self.clampMinutes(quietStartMinutes), for: .quietStartMinutes) } }
+    public var quietEndMinutes: Int   { didSet { set(Self.clampMinutes(quietEndMinutes),   for: .quietEndMinutes) } }
 
     // MARK: - Derived helpers
     /// Accent color, parsed from `accentHex`. Falls back to the default lavender
@@ -108,22 +101,20 @@ public final class SettingsPrefs {
         }
     }
 
-    public init() {
-        let d = UserDefaults.standard
+    private let defaults: UserDefaults
+
+    public convenience init() {
+        self.init(defaults: .standard)
+    }
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        Self.migrate(defaults)
+        let d = defaults
         // Appearance
         self.theme = AppTheme(rawValue: d.string(forKey: Key.theme.rawValue) ?? "") ?? .dark
-        self.accentHex = d.string(forKey: Key.accentHex.rawValue) ?? "B4A5F5"
-        self.dynamicType = d.object(forKey: Key.dynamicType.rawValue) as? Bool ?? true
-        self.increaseContrast = d.bool(forKey: Key.increaseContrast.rawValue)
-
-        // Recording
-        self.autoTranscribe = d.object(forKey: Key.autoTranscribe.rawValue) as? Bool ?? true
-        self.diarize        = d.object(forKey: Key.diarize.rawValue)        as? Bool ?? true
-        self.hiFi           = d.bool(forKey: Key.hiFi.rawValue)
-        self.pillEnabled    = d.object(forKey: Key.pillEnabled.rawValue)    as? Bool ?? true
-        self.autoSummary    = d.object(forKey: Key.autoSummary.rawValue)    as? Bool ?? true
-        self.extractActions = d.object(forKey: Key.extractActions.rawValue) as? Bool ?? true
-        self.pushTasks      = d.object(forKey: Key.pushTasks.rawValue)      as? Bool ?? true
+        let accent = d.string(forKey: Key.accentHex.rawValue) ?? ""
+        self.accentHex = UInt32(accent, radix: 16) == nil ? "B4A5F5" : accent
 
         // Notifications
         self.notifUpcoming  = d.object(forKey: Key.notifUpcoming.rawValue)  as? Bool ?? true
@@ -134,28 +125,52 @@ public final class SettingsPrefs {
         self.notifDue       = d.bool(forKey: Key.notifDue.rawValue)
         self.quietEnabled   = d.object(forKey: Key.quietEnabled.rawValue)   as? Bool ?? true
 
-        // Permissions mirror
-        self.bgAudio     = d.bool(forKey: Key.bgAudio.rawValue)
-        self.siriHandoff = d.bool(forKey: Key.siriHandoff.rawValue)
-
         // Quiet hours default: 10:00 PM → 7:00 AM
-        self.quietStartMinutes = d.object(forKey: Key.quietStartMinutes.rawValue) as? Int ?? (22 * 60)
-        self.quietEndMinutes   = d.object(forKey: Key.quietEndMinutes.rawValue)   as? Int ?? (7 * 60)
+        self.quietStartMinutes = Self.clampMinutes(d.object(forKey: Key.quietStartMinutes.rawValue) as? Int ?? (22 * 60))
+        self.quietEndMinutes   = Self.clampMinutes(d.object(forKey: Key.quietEndMinutes.rawValue)   as? Int ?? (7 * 60))
     }
 
     // MARK: - Persistence plumbing
 
-    private enum Key: String {
-        case theme, accentHex, dynamicType, increaseContrast
-        case autoTranscribe, diarize, hiFi, pillEnabled
-        case autoSummary, extractActions, pushTasks
-        case notifUpcoming, notifAutojoin, notifSummary
-        case notifMention, notifAssigned, notifDue, quietEnabled
-        case bgAudio, siriHandoff
-        case quietStartMinutes, quietEndMinutes
+    /// Raw values are the UserDefaults keys used since the first release.
+    enum Key: String, CaseIterable {
+        case theme = "theme"
+        case accentHex = "accentHex"
+        case notifUpcoming = "notifUpcoming"
+        case notifAutojoin = "notifAutojoin"
+        case notifSummary = "notifSummary"
+        case notifMention = "notifMention"
+        case notifAssigned = "notifAssigned"
+        case notifDue = "notifDue"
+        case quietEnabled = "quietEnabled"
+        case quietStartMinutes = "quietStartMinutes"
+        case quietEndMinutes = "quietEndMinutes"
+    }
+
+    static let schemaVersionKey = "settingsPrefs.schemaVersion"
+    static let schemaVersion = 1
+
+    /// Keys of settings that no longer exist. Version 1 drops them so an old
+    /// choice (Dynamic Type off, 48 kHz, transcription off) can't linger.
+    static let retiredKeys = [
+        "dynamicType", "increaseContrast",
+        "autoTranscribe", "diarize", "hiFi", "pillEnabled",
+        "autoSummary", "extractActions", "pushTasks",
+        "bgAudio", "siriHandoff",
+    ]
+
+    static func migrate(_ defaults: UserDefaults) {
+        let version = defaults.integer(forKey: schemaVersionKey)
+        guard version < schemaVersion else { return }
+        for key in retiredKeys { defaults.removeObject(forKey: key) }
+        defaults.set(schemaVersion, forKey: schemaVersionKey)
+    }
+
+    static func clampMinutes(_ value: Int) -> Int {
+        ((value % 1440) + 1440) % 1440
     }
 
     private func set(_ value: Any?, for key: Key) {
-        UserDefaults.standard.set(value, forKey: key.rawValue)
+        defaults.set(value, forKey: key.rawValue)
     }
 }

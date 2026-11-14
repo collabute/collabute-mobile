@@ -1,15 +1,19 @@
 import SwiftUI
 
-/// Thin wrapper over SwiftUI `Toggle` with the Collabute accent tint.
+/// Thin wrapper over SwiftUI `Toggle` with the Collabute accent tint. Pass
+/// `label` when the visible name sits outside the knob, so VoiceOver reads
+/// the switch with its name.
 public struct SwitchKnob: View {
     @Binding var isOn: Bool
+    let label: String
 
-    public init(isOn: Binding<Bool>) {
+    public init(isOn: Binding<Bool>, label: String = "") {
         self._isOn = isOn
+        self.label = label
     }
 
     public var body: some View {
-        Toggle("", isOn: $isOn)
+        Toggle(label, isOn: $isOn)
             .labelsHidden()
             .tint(CBColors.accent)
     }
@@ -18,7 +22,7 @@ public struct SwitchKnob: View {
 #Preview("SwitchKnob") {
     @Previewable @State var a = true
     @Previewable @State var b = false
-    return ZStack {
+    ZStack {
         CBColors.bg.ignoresSafeArea()
         HStack(spacing: 20) {
             SwitchKnob(isOn: $a)

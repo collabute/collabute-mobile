@@ -20,9 +20,10 @@ enum FlowIntentBridge {
     static var toggle: (@MainActor () async -> Bool)?
     static var stop: (@MainActor () async -> Void)?
 
-    /// The intent can arrive while the app is still launching in the background.
+    /// The intent can arrive while the app is still launching in the background;
+    /// a cold launch gets up to 5 s.
     static func waitForApp() async -> Bool {
-        for _ in 0..<40 {
+        for _ in 0..<100 {
             if toggle != nil { return true }
             try? await Task.sleep(for: .milliseconds(50))
         }
@@ -160,7 +161,7 @@ enum ObveeIntentBridge {
     static var stop: (@MainActor () async -> Void)?
 
     static func waitForApp() async -> Bool {
-        for _ in 0..<40 {
+        for _ in 0..<100 {
             if toggle != nil { return true }
             try? await Task.sleep(for: .milliseconds(50))
         }

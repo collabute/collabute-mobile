@@ -57,7 +57,6 @@ public struct ChatComposer: View {
                     .lineLimit(1...6)
                     .focused($focused)
                     .padding(.vertical, 10)
-                    .submitLabel(.send)
                 sendButton
             }
             .padding(.horizontal, CBSpacing.m)
@@ -68,10 +67,18 @@ public struct ChatComposer: View {
         .padding(.bottom, CBSpacing.s)
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: Self.maxFiles, matching: .images)
         .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
             Task {
-                for item in items {
-                    guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-                    add(ChatAttachment(filename: "Photo.jpg", mediaType: "image/jpeg", data: data))
+                for (index, item) in items.enumerated() {
+                    guard let data = try? await item.loadTransferable(type: Data.self) else {
+                        notice = "Couldn't read that photo."
+                        continue
+                    }
+                    guard let jpeg = await Self.jpeg(from: data) else {
+                        notice = "That photo isn't in a format Collabute can send."
+                        continue
+                    }
+                    add(ChatAttachment(filename: items.count > 1 ? "Photo \(index + 1).jpg" : "Photo.jpg", mediaType: "image/jpeg", data: jpeg))
                 }
                 photoItems = []
             }
@@ -81,11 +88,34 @@ public struct ChatComposer: View {
             for url in urls {
                 let access = url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
-                guard let data = try? Data(contentsOf: url) else { continue }
+                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                guard size <= Self.maxBytes else { notice = "\(url.lastPathComponent) is over 10 MB."; continue }
+                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+                    notice = "Couldn't read \(url.lastPathComponent)."
+                    continue
+                }
                 let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
                 add(ChatAttachment(filename: url.lastPathComponent, mediaType: type, data: data))
             }
         }
+    }
+
+    /// Library photos are usually HEIC: send what the name and type say, a
+    /// JPEG, no larger than 2048 px on its long side.
+    nonisolated static func jpeg(from data: Data) async -> Data? {
+        await Task.detached(priority: .userInitiated) {
+            guard let image = UIImage(data: data) else { return nil }
+            let longSide = max(image.size.width, image.size.height) * image.scale
+            guard longSide > 2048 else { return image.jpegData(compressionQuality: 0.85) }
+            let factor = 2048 / longSide
+            let target = CGSize(width: image.size.width * image.scale * factor, height: image.size.height * image.scale * factor)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let resized = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: target))
+            }
+            return resized.jpegData(compressionQuality: 0.85)
+        }.value
     }
 
     private var plusMenu: some View {
@@ -103,12 +133,15 @@ public struct ChatComposer: View {
             }
         } label: {
             Image(systemName: "plus")
-                .font(.cb(size: 16, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(CBColors.fg)
                 .frame(width: 34, height: 34)
                 .background(CBColors.secondary, in: Circle())
+                .contentShape(.interaction, Circle().inset(by: -5))
         }
         .padding(.bottom, 4)
+        .accessibilityLabel("Add")
+        .accessibilityHint(allowsAttachments ? "Attach photos or files, or mention an integration" : "Mention an integration")
     }
 
     private var voiceMode: Bool { onVoice != nil && !canSend && !conversation.isStreaming }
@@ -128,11 +161,12 @@ public struct ChatComposer: View {
             }
         } label: {
             Image(systemName: voiceMode ? "waveform" : conversation.isStreaming ? "stop.fill" : "arrow.up")
-                .font(.cb(size: 14, weight: .bold))
+                .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(voiceMode ? CBColors.onAccent : CBColors.bg)
                 .frame(width: 34, height: 34)
                 .background(voiceMode ? CBColors.accent : canSend || conversation.isStreaming ? CBColors.fg : CBColors.muted.opacity(0.5), in: Circle())
                 .contentTransition(.symbolEffect(.replace))
+                .contentShape(.interaction, Circle().inset(by: -5))
         }
         .disabled(!voiceMode && !canSend && !conversation.isStreaming)
         .padding(.bottom, 4)
@@ -158,14 +192,21 @@ public struct ChatComposer: View {
     }
 
     private func chip(_ label: String, remove: @escaping () -> Void) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             Text(label).lineLimit(1)
-            Button(action: remove) { Image(systemName: "xmark").font(.cb(size: 9, weight: .bold)) }
+            Button(action: remove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove \(label)")
         }
         .font(.cb(size: 12, weight: .medium))
         .foregroundStyle(CBColors.fgSoft)
-        .padding(.horizontal, CBSpacing.m)
-        .padding(.vertical, 6)
+        .padding(.leading, CBSpacing.m)
+        .padding(.trailing, 2)
         .background(CBColors.secondary, in: Capsule())
     }
 

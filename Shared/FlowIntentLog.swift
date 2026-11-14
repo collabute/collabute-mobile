@@ -12,7 +12,9 @@ enum FlowIntentLog {
         let data = Data(line.utf8)
         if let handle = try? FileHandle(forWritingTo: url) {
             defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
+            if let size = try? handle.seekToEnd(), size > 64 * 1024 {
+                try? handle.truncate(atOffset: 0)
+            }
             try? handle.write(contentsOf: data)
         } else {
             try? data.write(to: url)

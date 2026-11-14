@@ -39,24 +39,55 @@ public struct AuthTokens: Codable, Sendable, Hashable {
         self.expiresAt = expiresAt
     }
 
+    /// Tokens just received from the gateway. The expiry is measured on this
+    /// device's clock: the JWT's lifetime (`exp - iat`, both server time)
+    /// added to `receivedAt`, so a device clock that is minutes off neither
+    /// expires every token on arrival nor keeps a dead one alive. Without
+    /// usable claims the token is trusted for 15 minutes at most.
+    public static func issued(
+        accessToken: String,
+        refreshToken: String?,
+        receivedAt: Date = Date(),
+        defaultLifetime: TimeInterval = 15 * 60
+    ) -> AuthTokens {
+        let claims = parseJwtClaims(accessToken)
+        let lifetime: TimeInterval
+        if let exp = claims?.exp, let iat = claims?.iat, exp > iat {
+            lifetime = exp - iat
+        } else if let exp = claims?.exp {
+            lifetime = min(max(0, exp - receivedAt.timeIntervalSince1970), defaultLifetime)
+        } else {
+            lifetime = defaultLifetime
+        }
+        return AuthTokens(
+            accessToken: accessToken,
+            refreshToken: refreshToken,
+            expiresIn: Int(lifetime),
+            expiresAt: receivedAt.addingTimeInterval(lifetime)
+        )
+    }
+
     /// Returns true if the access token is expired or within `buffer` of expiring.
-    public func isExpired(buffer: TimeInterval = 30) -> Bool {
+    public func isExpired(buffer: TimeInterval = 30, now: Date = Date()) -> Bool {
         guard let expiresAt else { return false }
-        return Date().addingTimeInterval(buffer) >= expiresAt
+        return now.addingTimeInterval(buffer) >= expiresAt
     }
 
     /// Parse the `exp` claim out of a JWT. Returns `nil` on any failure.
+    /// A scheduling hint only: the gateway is authoritative about validity.
     public static func parseJwtExpiry(_ token: String) -> Date? {
-        let parts = token.split(separator: ".")
-        guard parts.count == 3 else { return nil }
-        let payload = String(parts[1])
-        guard let data = base64UrlDecode(payload) else { return nil }
-        struct JWTPayload: Decodable {
-            let exp: TimeInterval?
-        }
-        guard let jwtPayload = try? JSONDecoder().decode(JWTPayload.self, from: data),
-              let exp = jwtPayload.exp else { return nil }
-        return Date(timeIntervalSince1970: exp)
+        parseJwtClaims(token)?.exp.map { Date(timeIntervalSince1970: $0) }
+    }
+
+    struct Claims: Decodable {
+        let exp: TimeInterval?
+        let iat: TimeInterval?
+    }
+
+    static func parseJwtClaims(_ token: String) -> Claims? {
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, let data = base64UrlDecode(String(parts[1])) else { return nil }
+        return try? JSONDecoder().decode(Claims.self, from: data)
     }
 
     private static func base64UrlDecode(_ input: String) -> Data? {
@@ -81,14 +112,16 @@ public enum AuthError: Error, Sendable, Equatable {
     public var userMessage: String {
         switch self {
         case .cancelled: return "Sign-in was cancelled."
-        case .invalidCallback: return "The sign-in link looked malformed — please try again."
+        case .invalidCallback: return "The sign-in link looked malformed. Please try again."
         case .invalidState: return "The sign-in response couldn't be verified. Please try again."
         case .missingToken: return "No session token was returned. Please try again."
+        case .exchangeFailed(let status, _) where status == 0:
+            return "Couldn't reach Collabute. Check your connection and try again."
         case .exchangeFailed:
             return "Couldn't complete sign-in. Please try again."
         case .server:
             return "Couldn't complete sign-in. Please try again."
-        case .keychain(let s): return "Couldn't save your session (Keychain error \(s))."
+        case .keychain: return "Couldn't save your session on this device. Please try again."
         case .unknown: return "Something went wrong. Please try again."
         }
     }

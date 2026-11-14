@@ -21,5 +21,12 @@ let package = Package(
                 .product(name: "Networking", package: "Networking"),
             ]
         ),
+        .testTarget(
+            name: "ProfileTests",
+            dependencies: [
+                "Profile",
+                .product(name: "Auth", package: "Auth"),
+            ]
+        ),
     ]
 )

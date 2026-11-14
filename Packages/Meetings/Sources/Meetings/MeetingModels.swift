@@ -165,9 +165,10 @@ public struct TranscriptSegmentResponse: Codable, Sendable, Identifiable, Hashab
     public let speakerLabel: String?
     public let speakerId: String?
     public let speakerDisplayName: String?
+    public let confidence: Double?
 
     private enum CodingKeys: String, CodingKey {
-        case id, text, startTime, endTime, speakerLabel, speakerId, speakerDisplayName
+        case id, text, startTime, endTime, speakerLabel, speakerId, speakerDisplayName, confidence
     }
 
     public init(from decoder: Decoder) throws {
@@ -178,18 +179,76 @@ public struct TranscriptSegmentResponse: Codable, Sendable, Identifiable, Hashab
         speakerLabel = try c.decodeIfPresent(String.self, forKey: .speakerLabel)
         speakerId = try c.decodeIfPresent(String.self, forKey: .speakerId)
         speakerDisplayName = try c.decodeIfPresent(String.self, forKey: .speakerDisplayName)
-        // Some segments (older or merged transcripts) come without an id.
-        id = try c.decodeIfPresent(String.self, forKey: .id)
-            ?? "seg-\(Int(startTime * 1000))-\(Int(endTime * 1000))-\(speakerLabel ?? "")"
+        confidence = try c.decodeIfPresent(Double.self, forKey: .confidence)
+        // The saved transcript has no segment ids; MeetingTranscriptResponse
+        // assigns them from the line's position.
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+    }
+
+    init(segment: TranscriptSegmentResponse, id: String) {
+        self.id = id
+        text = segment.text
+        startTime = segment.startTime
+        endTime = segment.endTime
+        speakerLabel = segment.speakerLabel
+        speakerId = segment.speakerId
+        speakerDisplayName = segment.speakerDisplayName
+        confidence = segment.confidence
     }
 }
 
+/// GET /api/meetings/:id/transcript (meeting-service transcription.service
+/// getTranscription). Segments arrive in the order they were heard
+/// (sequence_number); that order is kept as is.
 public struct MeetingTranscriptResponse: Codable, Sendable, Hashable {
+    public let id: String?
     public let meetingId: String
     public let fullText: String
     public let segments: [TranscriptSegmentResponse]
     public let durationSeconds: Double?
     public let wordCount: Int?
+    public let language: String?
+    public let confidence: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, meetingId, fullText, segments, durationSeconds, wordCount, language, confidence
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+        meetingId = try c.decode(String.self, forKey: .meetingId)
+        fullText = try c.decodeIfPresent(String.self, forKey: .fullText) ?? ""
+        durationSeconds = try c.decodeIfPresent(Double.self, forKey: .durationSeconds)
+        wordCount = try c.decodeIfPresent(Int.self, forKey: .wordCount)
+        language = try c.decodeIfPresent(String.self, forKey: .language)
+        confidence = try c.decodeIfPresent(Double.self, forKey: .confidence)
+        let raw = try c.decodeIfPresent([TranscriptSegmentResponse].self, forKey: .segments) ?? []
+        segments = Self.withUniqueIds(raw)
+    }
+
+    /// Stored start times are float4 epoch seconds, so several lines can share
+    /// one; ids made from times collide. A missing or repeated id becomes the
+    /// line's position, which is stable for a saved transcript.
+    static func withUniqueIds(_ segments: [TranscriptSegmentResponse]) -> [TranscriptSegmentResponse] {
+        var seen = Set<String>()
+        return segments.enumerated().map { index, segment in
+            var id = segment.id.isEmpty ? "seg-\(index)" : segment.id
+            if seen.contains(id) { id = "seg-\(index)-\(id)" }
+            seen.insert(id)
+            return id == segment.id ? segment : TranscriptSegmentResponse(segment: segment, id: id)
+        }
+    }
+}
+
+/// One page of GET /api/meetings, newest created first.
+public struct MeetingPage: Sendable {
+    public let meetings: [MeetingListItem]
+    public let total: Int
+    public let page: Int
+    public let totalPages: Int
+
+    public var hasMore: Bool { page < totalPages }
 }
 
 struct MeetingListResponse: Codable, Sendable {
@@ -204,6 +263,10 @@ struct MeetingSearchResponse: Codable, Sendable {
     let query: String
     let meetings: [MeetingListItem]
     let total: Int
+}
+
+public extension MeetingMode {
+    static let roomExplanation = "Recorded in a room on one device. Voices are labeled Speaker 1, Speaker 2, and named when people introduce themselves."
 }
 
 // MARK: - Display helpers
@@ -223,6 +286,21 @@ public extension MeetingListItem {
     }
 
     var startDateForGrouping: Date { actualStart ?? scheduledStart ?? createdAt }
+
+    /// Recorded on one device in a room (desktop's "Meeting Room" badge).
+    var isMeetingRoom: Bool { mode == .meetingRoom }
+
+    /// A list row for a meeting that only exists as a detail so far, such as
+    /// one opened from a notification before the list has loaded it.
+    init(detail: MeetingDetail) {
+        self.init(
+            id: detail.id, title: detail.title, source: detail.source, status: detail.status,
+            scheduledStart: detail.scheduledStart, actualStart: detail.actualStart, actualEnd: detail.actualEnd,
+            createdAt: detail.createdAt, participantCount: detail.participantCount, taskCount: detail.taskCount,
+            hasTranscription: detail.hasTranscription, mode: detail.mode,
+            participantsPreview: detail.participantsPreview, viewerAccess: detail.viewerAccess
+        )
+    }
 
     /// Synthesizes a placeholder meeting the user can navigate into the
     /// instant they tap stop — before the backend has acknowledged endMeeting

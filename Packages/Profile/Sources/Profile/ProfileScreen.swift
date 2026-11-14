@@ -20,6 +20,7 @@ public struct ProfileScreen: View {
     @State private var isLoadingMembers = false
     @State private var membersLoadError: String?
     @State private var showSignOutConfirm = false
+    @Environment(\.openURL) private var openURL
 
     public init(
         auth: AuthService,
@@ -195,7 +196,7 @@ public struct ProfileScreen: View {
                 )
                 pushRow(
                     systemImage: "creditcard",
-                    title: "Plan & billing",
+                    title: "Plan",
                     detail: displayPlan ?? "View plan",
                     route: .billing
                 )
@@ -209,24 +210,15 @@ public struct ProfileScreen: View {
                     route: .appearance
                 )
                 pushRow(
-                    systemImage: "mic",
-                    title: "Recording",
-                    detail: recordingSummary,
-                    route: .recording
-                )
-                pushRow(
                     systemImage: "bell",
                     title: "Notifications",
-                    detail: "Delivery, reminders, quiet hours",
+                    detail: "Reminders, delivery, quiet hours",
                     route: .notifications
                 )
-                // AI assistant row removed in build 18 — the model/tone
-                // picker was surfacing model names we don't route to yet.
-                // Re-add once the backend exposes a real model selector.
                 pushRow(
                     systemImage: "lock.shield",
                     title: "Permissions",
-                    detail: "Mic, notifications, calendar",
+                    detail: "Microphone, notifications",
                     route: .permissions
                 )
             }
@@ -244,6 +236,9 @@ public struct ProfileScreen: View {
                     title: TimeZone.current.identifier.replacingOccurrences(of: "_", with: " "),
                     detail: "Detected from device"
                 )
+                linkRow(systemImage: "questionmark.circle", title: "Help & support", url: Self.supportURL)
+                linkRow(systemImage: "hand.raised", title: "Privacy Policy", url: Self.privacyURL)
+                linkRow(systemImage: "doc.text", title: "Terms and Conditions", url: Self.termsURL)
             }
 
             SettingsGroup {
@@ -281,19 +276,35 @@ public struct ProfileScreen: View {
         Self.cacheOwner(for: auth.state)
     }
 
-    private static func cacheOwner(for state: AuthState) -> String? {
+    /// One person in one workspace: connector status is per person, so a
+    /// teammate signing in on the same phone never sees someone else's.
+    static func cacheOwner(for state: AuthState) -> String? {
         switch state {
         case .signedIn(let user), .sessionExpired(let user):
-            return user.organizationId ?? user.id
+            return "\(user.organizationId ?? "personal")/\(user.id)"
         case .signedOut, .signingIn:
             return nil
         }
     }
 
-    private var recordingSummary: String {
-        let transcribe = prefs.autoTranscribe ? "Auto-transcribe on" : "Manual only"
-        let pill = prefs.pillEnabled ? "Pill on" : "Pill off"
-        return "\(transcribe) · \(pill)"
+    static let supportURL = URL(string: "https://collabute.ai/support")!
+    static let privacyURL = URL(string: "https://collabute.ai/privacy-policy")!
+    static let termsURL = URL(string: "https://collabute.ai/terms-and-conditions")!
+
+    private func linkRow(systemImage: String, title: String, url: URL) -> some View {
+        SettingsRow(
+            systemImage: systemImage,
+            title: title,
+            action: { openURL(url) },
+            trailing: {
+                Image(systemName: "arrow.up.right")
+                    .font(.cb(size: 12, weight: .semibold))
+                    .foregroundStyle(CBColors.muted)
+                    .accessibilityHidden(true)
+            }
+        )
+        .accessibilityAddTraits(.isLink)
+        .accessibilityHint("Opens in your browser")
     }
 
     /// Tappable row. Passes the action DOWN into SettingsRow so the Button
@@ -362,7 +373,6 @@ public struct ProfileScreen: View {
 
 public enum ProfileRoute: Hashable {
     case appearance
-    case recording
     case notifications
     case integrations
     case permissions
@@ -372,7 +382,6 @@ public enum ProfileRoute: Hashable {
     init?(debugName: String) {
         switch debugName {
         case "appearance":    self = .appearance
-        case "recording":     self = .recording
         case "notifications": self = .notifications
         case "integrations":  self = .integrations
         case "permissions":   self = .permissions
@@ -397,10 +406,9 @@ public enum ProfileRoute: Hashable {
     ) -> some View {
         switch self {
         case .appearance:    AppearanceScreen(prefs: prefs)
-        case .recording:     RecordingSettingsScreen(prefs: prefs)
-        case .notifications: NotificationsSettingsScreen(prefs: prefs, teamAPI: teamAPI)
+        case .notifications: NotificationsSettingsScreen(prefs: prefs, permissions: permissions, teamAPI: teamAPI)
         case .integrations:  ConnectorsScreen(teamAPI: teamAPI, cacheOwner: cacheOwner)
-        case .permissions:   PermissionsScreen(prefs: prefs, permissions: permissions)
+        case .permissions:   PermissionsScreen(permissions: permissions)
         case .members:
             TeamMembersScreen(
                 members: members,

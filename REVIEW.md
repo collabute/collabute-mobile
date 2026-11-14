@@ -1,4 +1,10 @@
-# Collabute iOS — Code Review
+# Collabute iOS — Code Review (historical, April 2026)
+
+> **Historical.** This review describes the code as of 2026-04-21. Much of it has since been fixed or
+> deleted: the MeetingsScreen compile break (S1), the Release URL and `aps-environment` issues (S4–S6), the
+> shared Safari session (S11), and every Tasks and Fixtures item (those packages no longer exist). Line
+> numbers no longer match. Don't act on a finding here without re-checking the current code. The live
+> release checklist is [docs/APP_STORE_SUBMISSION.md](docs/APP_STORE_SUBMISSION.md).
 
 **Date:** 2026-04-21 **Reviewer:** Claude **Scope:** All ~9k Swift lines under `App/` + 10 SPM packages (excluding vendored `.build/` dep sources). **Mode:** Findings only, no code changes.
 

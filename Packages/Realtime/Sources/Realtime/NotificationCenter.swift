@@ -50,12 +50,30 @@ public final class CBNotificationCenter {
     /// fresh task list fetch.
     public var onTaskExtracted: (@MainActor (String) -> Void)?
 
-    /// Deep-link handler: app navigates to the right detail surface.
-    public var onNavigate: (@MainActor (TapTarget) -> Void)?
+    /// Deep-link handler: app navigates to the right detail surface. A tap
+    /// that arrived before this was set (a cold launch from a notification)
+    /// is delivered as soon as it is.
+    @ObservationIgnored public var onNavigate: (@MainActor (TapTarget) -> Void)? {
+        didSet {
+            guard let onNavigate, let pending = pendingNavigation else { return }
+            pendingNavigation = nil
+            onNavigate(pending)
+        }
+    }
+    @ObservationIgnored private var pendingNavigation: TapTarget?
     /// A live inbox item, for the Inbox screen's store.
     public var onInboxNotification: (@MainActor (InboxNotification) -> Void)?
 
     public init() {}
+
+    /// Routes a notification tap, holding it until the app has wired `onNavigate`.
+    public func navigate(to target: TapTarget) {
+        if let onNavigate {
+            onNavigate(target)
+        } else {
+            pendingNavigation = target
+        }
+    }
 
     // MARK: - Event intake
 
@@ -66,11 +84,14 @@ public final class CBNotificationCenter {
             onInboxNotification?(n)
             inbox.insert(n, at: 0)
             if inbox.count > 200 { inbox.removeLast(inbox.count - 200) }
+            // The gateway also pushes every inbox item over APNs; whichever
+            // lands second is dropped (see PushService.willPresent).
             postNativeNotification(
                 type: "inbox",
                 title: n.title,
                 subtitle: n.description,
-                tapTarget: tapTarget(for: n)
+                tapTarget: Self.tapTarget(for: n),
+                notificationId: n.id
             )
 
         case .meetingStatusChanged(let change):
@@ -144,24 +165,20 @@ public final class CBNotificationCenter {
                 )
             }
 
-        case .taskUpdated(let taskId, let status, _):
+        case .taskUpdated(let taskId, _, _):
+            // Broadcast to the whole organization for every task change: a
+            // badge count, never a banner.
             unseenTaskEvents += 1
-            postNativeNotification(
-                type: "task_updated",
-                title: "Task updated",
-                subtitle: "Status is now \(status)",
-                tapTarget: .task(id: taskId)
-            )
             onTaskUpdated?(taskId)
 
-        case .taskExtracted(_, let taskId, let title, let assignee, _):
+        case .taskExtracted(let meetingId, let taskId, let title, let assignee, _):
             unseenTaskEvents += 1
             let subtitle = assignee.map { "Assigned to \($0)" } ?? "New task"
             postNativeNotification(
                 type: "task_extracted",
                 title: title,
                 subtitle: subtitle,
-                tapTarget: .task(id: taskId)
+                tapTarget: TapTarget.validId(meetingId).map { .meeting(id: $0) }
             )
             onTaskExtracted?(taskId)
 
@@ -207,19 +224,23 @@ public final class CBNotificationCenter {
 
     // MARK: - Private helpers
 
-    private func tapTarget(for notification: InboxNotification) -> TapTarget? {
-        switch notification.sourceType {
-        case "meeting": return notification.sourceId.map { .meeting(id: $0) }
-        case "task":    return notification.sourceId.map { .task(id: $0) }
-        default:        return .inbox
+    /// The gateway sends `sourceType` upper-case (`MEETING`, `EXTERNAL_TASK`).
+    static func tapTarget(for notification: InboxNotification) -> TapTarget {
+        let id = TapTarget.validId(notification.sourceId)
+        switch notification.sourceType?.uppercased() {
+        case "MEETING": if let id { return .meeting(id: id) }
+        case "EXTERNAL_TASK", "TASK": if let id { return .task(id: id) }
+        default: break
         }
+        return TapTarget.safeURL(notification.actionUrl).map { .url($0) } ?? .inbox
     }
 
     private func postNativeNotification(
         type: String,
         title: String,
         subtitle: String?,
-        tapTarget: TapTarget?
+        tapTarget: TapTarget?,
+        notificationId: String? = nil
     ) {
         let content = UNMutableNotificationContent()
         content.title = title
@@ -231,13 +252,25 @@ public final class CBNotificationCenter {
         if let tapTarget {
             userInfo.merge(tapTarget.notificationUserInfo) { current, _ in current }
         }
+        if let notificationId { userInfo["notificationId"] = notificationId }
         content.userInfo = userInfo
 
         let request = UNNotificationRequest(
-            identifier: "collabute.realtime.\(UUID().uuidString)",
+            identifier: notificationId.map { "inbox:\($0)" } ?? "collabute.realtime.\(UUID().uuidString)",
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        let center = UNUserNotificationCenter.current()
+        guard let notificationId else {
+            center.add(request)
+            return
+        }
+        Task {
+            let delivered = await center.deliveredNotifications()
+            let alreadyShown = delivered.contains {
+                $0.request.content.userInfo["notificationId"] as? String == notificationId
+            }
+            if !alreadyShown { try? await center.add(request) }
+        }
     }
 }

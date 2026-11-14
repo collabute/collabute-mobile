@@ -3,14 +3,36 @@ import OSLog
 
 public typealias TokenProvider = @Sendable () async -> String?
 
+/// What the session owner did about a 401: a fresh token to retry with, a
+/// definitive rejection (the user must sign in again), or a refresh that
+/// could not run right now (offline, gateway down).
+public enum TokenRefreshOutcome: Sendable, Equatable {
+    case refreshed(String)
+    case rejected
+    case unavailable
+}
+
+/// Called once per request when the gateway answers 401. Receives the token
+/// that was rejected so a refresh that already happened is not repeated.
+public typealias UnauthorizedHandler = @Sendable (_ rejectedToken: String?) async -> TokenRefreshOutcome
+
 private let apiLog = Logger(subsystem: "com.collabute.mobile", category: "APIClient")
 
-/// Validates that a string is safe to embed as a URL path segment.
-/// Rejects empty strings and any containing path separators or control chars.
+private let pathIdAllowed: CharacterSet = {
+    var set = CharacterSet()
+    set.insert(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+    set.insert(charactersIn: "-._~:@=+!$'()*,")
+    return set
+}()
+
+/// Validates that a string is safe to embed as one URL path segment: ASCII
+/// unreserved characters plus a few sub-delimiters, never `.`/`..`, never a
+/// separator, query, fragment, percent escape, whitespace or bidi control.
 public func validatePathId(_ id: String, name: String = "id") throws(APIError) {
     guard !id.isEmpty else { throw .invalidParameter("\(name) must not be empty") }
-    let invalid = CharacterSet(charactersIn: "/\\?#%\t\n\r")
-    guard id.rangeOfCharacter(from: invalid) == nil else {
+    guard id.utf8.count <= 512 else { throw .invalidParameter("\(name) is too long") }
+    guard id != ".", id != ".." else { throw .invalidParameter("\(name) is not a valid segment") }
+    guard id.unicodeScalars.allSatisfy({ pathIdAllowed.contains($0) }) else {
         throw .invalidParameter("\(name) contains invalid characters")
     }
 }
@@ -20,32 +42,44 @@ public func validatePathId(_ id: String, name: String = "id") throws(APIError) {
 /// Responsibilities:
 /// - Prepends the base URL from `CBEnvironment.apiURL`.
 /// - Injects `Authorization: Bearer <token>` via the async provider.
+/// - On 401, asks the session owner for a fresh token once and retries.
+/// - Retries idempotent requests (GET, PUT, DELETE) on transient failures.
 /// - Maps HTTP status codes into `APIError`.
 /// - Unwraps the `{ success: true, data: T }` envelope used by most backend
 ///   services (falls back to raw JSON when absent).
 public actor APIClient {
     public nonisolated static let defaultSession: URLSession = {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 20
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 60
         config.waitsForConnectivity = false
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: config)
     }()
 
     private let baseURL: URL
     private let session: URLSession
     private let tokenProvider: TokenProvider
+    private let unauthorizedHandler: UnauthorizedHandler?
+    private let maxTransientRetries: Int
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
 
     public init(
         baseURL: URL = CBEnvironment.apiURL,
         session: URLSession = APIClient.defaultSession,
-        tokenProvider: @escaping TokenProvider
+        tokenProvider: @escaping TokenProvider,
+        unauthorizedHandler: UnauthorizedHandler? = nil,
+        maxTransientRetries: Int = 2
     ) {
         self.baseURL = baseURL
         self.session = session
         self.tokenProvider = tokenProvider
+        self.unauthorizedHandler = unauthorizedHandler
+        self.maxTransientRetries = max(0, maxTransientRetries)
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { dec in
@@ -100,76 +134,142 @@ public actor APIClient {
 
     private struct Empty: Encodable {}
 
+    /// Joins the base URL and a caller path that may carry a query string.
+    /// String concatenation, not `appendingPathComponent`, which would
+    /// percent-encode the `?`.
+    static func makeURL(base: URL, path: String) -> URL? {
+        let baseString = base.absoluteString.hasSuffix("/")
+            ? String(base.absoluteString.dropLast())
+            : base.absoluteString
+        let normalizedPath = path.hasPrefix("/") ? path : "/" + path
+        guard !normalizedPath.hasPrefix("//"), let url = URL(string: baseString + normalizedPath),
+              url.host == base.host, url.scheme == base.scheme else { return nil }
+        return url
+    }
+
+    static func isIdempotent(_ method: String) -> Bool {
+        ["GET", "HEAD", "PUT", "DELETE"].contains(method)
+    }
+
+    /// Exponential backoff with jitter: ~0.5s, ~1s, ~2s.
+    static func retryDelay(attempt: Int) -> Duration {
+        let base = 0.5 * pow(2.0, Double(max(0, attempt - 1)))
+        return .milliseconds(Int((base + Double.random(in: 0..<0.25)) * 1000))
+    }
+
     private func request<Body: Encodable, T: Decodable>(
         method: String,
         path: String,
         body: Body?
     ) async throws -> T {
-        // Use string concatenation rather than URL.appendingPathComponent,
-        // which treats its argument as a single path segment and would
-        // percent-encode `?` in query strings (yielding a spurious 404).
-        let baseString = baseURL.absoluteString.hasSuffix("/")
-            ? String(baseURL.absoluteString.dropLast())
-            : baseURL.absoluteString
-        let normalizedPath = path.hasPrefix("/") ? path : "/" + path
-        guard let url = URL(string: baseString + normalizedPath) else {
+        guard let url = Self.makeURL(base: baseURL, path: path) else {
             throw APIError.invalidParameter("Invalid API route")
         }
-        let logPath = Self.redactedLogPath(normalizedPath)
-        var req = URLRequest(url: url)
-        req.httpMethod = method
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let logPath = Self.redactedLogPath(url.path)
+        let bodyData = try body.map { try encoder.encode($0) }
+        let retriesAllowed = Self.isIdempotent(method) ? maxTransientRetries : 0
 
-        let token = await tokenProvider()
-        if let token {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
+        var token = await tokenProvider()
+        var triedRefresh = false
+        var attempt = 0
 
-        if let body = body {
-            req.httpBody = try encoder.encode(body)
-        }
+        while true {
+            if Task.isCancelled { throw APIError.cancelled }
+            var req = URLRequest(url: url)
+            req.httpMethod = method
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let bodyData {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = bodyData
+            }
+            if let token {
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
 
-        // Log route path only — never full URL, query, fragment, or body
-        // (auth endpoints return bearer tokens in the response envelope).
-        apiLog.debug("\(method) \(logPath, privacy: .public) (auth: \(token != nil ? "yes" : "no", privacy: .public))")
+            // Route path only: never the query, fragment, headers or body
+            // (auth endpoints return bearer tokens in the response envelope).
+            apiLog.debug("\(method, privacy: .public) \(logPath, privacy: .public) (auth: \(token != nil ? "yes" : "no", privacy: .public))")
 
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: req)
-        } catch let urlError as URLError where urlError.code == .notConnectedToInternet
-                                           || urlError.code == .networkConnectionLost {
-            apiLog.error("Network offline: \(logPath, privacy: .public)")
-            throw APIError.offline
-        } catch {
-            apiLog.error("Transport error on \(logPath, privacy: .public): \(error.localizedDescription, privacy: .private)")
-            throw APIError.transport(error.localizedDescription)
-        }
+            let data: Data
+            let http: HTTPURLResponse
+            do {
+                let (responseData, response) = try await session.data(for: req)
+                guard let httpResponse = response as? HTTPURLResponse else {
+                    throw APIError.server(status: 0, message: "Missing HTTP response")
+                }
+                data = responseData
+                http = httpResponse
+            } catch {
+                let mapped = APIError.from(transportError: error)
+                if mapped.isTransient, attempt < retriesAllowed {
+                    attempt += 1
+                    apiLog.info("Retrying \(method, privacy: .public) \(logPath, privacy: .public) after \(mapped.diagnosticMessage, privacy: .public)")
+                    try await Self.sleep(Self.retryDelay(attempt: attempt))
+                    continue
+                }
+                if mapped != .cancelled {
+                    apiLog.error("\(method, privacy: .public) \(logPath, privacy: .public) failed: \(mapped.diagnosticMessage, privacy: .public)")
+                }
+                throw mapped
+            }
 
-        guard let http = response as? HTTPURLResponse else {
-            throw APIError.server(status: 0, message: "Missing HTTP response")
-        }
+            apiLog.debug("Response \(http.statusCode, privacy: .public) for \(logPath, privacy: .public)")
 
-        apiLog.debug("Response \(http.statusCode, privacy: .public) for \(logPath, privacy: .public)")
+            if http.statusCode == 401, !triedRefresh, let unauthorizedHandler {
+                triedRefresh = true
+                switch await unauthorizedHandler(token) {
+                case .refreshed(let fresh):
+                    token = fresh
+                    continue
+                case .rejected:
+                    throw APIError.unauthorized
+                case .unavailable:
+                    throw APIError.transport("session refresh unavailable")
+                }
+            }
 
-        try mapError(status: http.statusCode, data: data)
+            if let error = Self.error(
+                status: http.statusCode,
+                data: data,
+                retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After")
+            ) {
+                if error.isTransient, attempt < retriesAllowed {
+                    attempt += 1
+                    try await Self.sleep(Self.retryDelay(attempt: attempt))
+                    continue
+                }
+                throw error
+            }
 
-        // Unwrap `{ success: true, data: T }` envelope when present.
-        if let envelope = try? decoder.decode(Envelope<T>.self, from: data),
-           envelope.success, let inner = envelope.data {
-            return inner
-        }
-        do {
-            return try decoder.decode(T.self, from: data)
-        } catch {
-            apiLog.error("Decoding failed for \(logPath, privacy: .public): \(Self.decodingSummary(error), privacy: .public)")
-            throw APIError.decoding(String(describing: error))
+            do {
+                return try decode(T.self, from: data)
+            } catch {
+                apiLog.error("Decoding failed for \(logPath, privacy: .public): \(Self.decodingSummary(error), privacy: .public)")
+                throw APIError.decoding(Self.decodingSummary(error))
+            }
         }
     }
 
+    private static func sleep(_ duration: Duration) async throws {
+        do {
+            try await Task.sleep(for: duration)
+        } catch {
+            throw APIError.cancelled
+        }
+    }
+
+    /// 204 and empty 200 bodies decode as `{}`, so `Empty`-style responses work.
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        let payload = data.isEmpty ? Data("{}".utf8) : data
+        if let envelope = try? decoder.decode(Envelope<T>.self, from: payload),
+           envelope.success, let inner = envelope.data {
+            return inner
+        }
+        return try decoder.decode(T.self, from: payload)
+    }
+
     /// Which field failed and how, without any response values.
-    private static func decodingSummary(_ error: Error) -> String {
+    static func decodingSummary(_ error: Error) -> String {
         guard let error = error as? DecodingError else { return "not a DecodingError" }
         func path(_ context: DecodingError.Context) -> String {
             context.codingPath.map { $0.intValue.map { "[\($0)]" } ?? $0.stringValue }.joined(separator: ".")
@@ -183,7 +283,7 @@ public actor APIClient {
         }
     }
 
-    private static func redactedLogPath(_ path: String) -> String {
+    static func redactedLogPath(_ path: String) -> String {
         var trimmed = path
         if let queryStart = trimmed.firstIndex(of: "?") {
             trimmed = String(trimmed[..<queryStart])
@@ -194,17 +294,21 @@ public actor APIClient {
         return trimmed.isEmpty ? "/" : trimmed
     }
 
-    private func mapError(status: Int, data: Data) throws {
-        guard !(200..<300).contains(status) else { return }
-        let body = try? decoder.decode(APIErrorBody.self, from: data)
+    /// Maps a non-2xx status. The message comes from the JSON error body only,
+    /// never raw response text, and is capped.
+    static func error(status: Int, data: Data, retryAfterHeader: String?) -> APIError? {
+        guard !(200..<300).contains(status) else { return nil }
+        let body = try? JSONDecoder().decode(APIErrorBody.self, from: data)
         switch status {
-        case 401: throw APIError.unauthorized
-        case 403: throw APIError.forbidden
-        case 404: throw APIError.notFound
-        case 429: throw APIError.rateLimited(retryAfter: body?.retryAfter)
+        case 401: return .unauthorized
+        case 403: return .forbidden
+        case 404: return .notFound
+        case 429:
+            let header = retryAfterHeader.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+            return .rateLimited(retryAfter: body?.retryAfter ?? header)
         default:
-            let msg = body?.message ?? body?.error ?? String(data: data, encoding: .utf8) ?? "HTTP \(status)"
-            throw APIError.server(status: status, message: msg)
+            let message = (body?.message ?? body?.error).map { String($0.prefix(200)) } ?? "HTTP \(status)"
+            return .server(status: status, message: message)
         }
     }
 }

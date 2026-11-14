@@ -18,14 +18,27 @@ public final class ChatConversation {
     public private(set) var isStreaming = false
     public private(set) var isLoadingHistory = false
     public private(set) var sessions: [ChatSessionSummary] = []
+    /// A failure outside a turn (history, rename, delete) to show once.
+    public var notice: String?
     /// For meeting chat: the brief, sent as context like desktop does.
     public var meetingContext: String?
 
     private let client: ChatClient
     private let api: ChatAPI
     private var streamTask: Task<Void, Never>?
+    /// Identifies the running turn, so a cancelled turn that is still
+    /// unwinding can't finish (or fail) the one that replaced it.
+    private var turn = UUID()
+    private var lastTurnBody: TurnBody?
+    private var pendingText = ""
+    private var flushTask: Task<Void, Never>?
+    private var historyLoad = UUID()
     private var turnStarted = ContinuousClock.now
     private var sawFirstText = false
+
+    /// Tokens are folded into the message at most this often, so a fast
+    /// stream redraws the thread ~20 times a second instead of per token.
+    static let flushInterval = Duration.milliseconds(50)
 
     public init(scope: ChatScope, client: ChatClient, api: ChatAPI) {
         self.scope = scope
@@ -36,6 +49,12 @@ public final class ChatConversation {
     public var currentTitle: String? {
         guard let conversationId else { return nil }
         return sessions.first { $0.id == conversationId }?.title
+    }
+
+    /// The last answer failed and can be asked again.
+    public var canRetry: Bool {
+        guard !isStreaming, lastTurnBody != nil, let last = messages.last else { return false }
+        return last.role == .assistant && !last.isReceipt && last.error != nil
     }
 
     // MARK: - Sending
@@ -57,23 +76,48 @@ public final class ChatConversation {
         startTurn(body: makeBody(text: nil, attachments: [], mentions: [], history: historyForRequest(), selection: .init(pendingId: pendingId, optionId: optionId)))
     }
 
+    /// Ask the failed turn again, with the same request.
+    public func retry() {
+        guard canRetry, let body = lastTurnBody else { return }
+        messages.removeLast()
+        startTurn(body: body)
+    }
+
+    /// Stop the answer where it is. An answer with nothing in it yet is
+    /// removed rather than shown as a failure.
     public func stop() {
+        guard isStreaming else { return }
         streamTask?.cancel()
         streamTask = nil
-        finishStreaming()
+        turn = UUID()
+        flushPendingText()
+        isStreaming = false
+        if let last = messages.last, last.role == .assistant, !last.isReceipt,
+           last.text.isEmpty, last.cards.isEmpty, last.error == nil {
+            messages.removeLast()
+        } else {
+            setLast { $0.isStreaming = false }
+        }
     }
 
     private func startTurn(body: TurnBody) {
         followUps = []
-        let assistant = ChatMessage(role: .assistant, text: "")
+        lastTurnBody = body
+        var assistant = ChatMessage(role: .assistant, text: "")
+        assistant.isStreaming = true
         messages.append(assistant)
-        setLast { $0.isStreaming = true }
         isStreaming = true
 
         let path: String
         switch scope {
-        case .home: path = "/api/chat/stream"
-        case .meeting(let id): path = "/api/meetings/\(id)/qa/stream"
+        case .home:
+            path = "/api/chat/stream"
+        case .meeting(let id):
+            guard (try? validatePathId(id, name: "meetingId")) != nil else {
+                finishTurn(error: APIError.invalidParameter("meetingId"))
+                return
+            }
+            path = "/api/meetings/\(id)/qa/stream"
         }
         let stream: AsyncThrowingStream<ChatStreamEvent, Error>
         switch body {
@@ -81,52 +125,55 @@ public final class ChatConversation {
         case .meeting(let request): stream = client.stream(path: path, body: request)
         }
 
+        let current = UUID()
+        turn = current
         turnStarted = .now
         sawFirstText = false
         streamTask = Task { [weak self] in
+            var failure: Error?
             do {
                 for try await event in stream {
-                    guard let self else { return }
+                    guard let self, self.turn == current else { return }
                     self.apply(event)
                 }
             } catch {
-                self?.setLast { $0.error = UserFacingError.message(for: error) }
+                failure = error
             }
-            self?.finishStreaming()
-            if self?.scope == .home { await self?.refreshSessions() }
+            guard let self, self.turn == current else { return }
+            self.finishTurn(error: failure)
+            if self.scope == .home { await self.refreshSessions() }
         }
     }
 
-    private func finishStreaming() {
+    private func finishTurn(error: Error?) {
+        flushPendingText()
         isStreaming = false
+        streamTask = nil
         setLast { message in
             message.isStreaming = false
-            if message.text.isEmpty, message.cards.isEmpty, message.error == nil, message.role == .assistant {
+            if let error {
+                message.error = Self.message(for: error)
+            } else if message.text.isEmpty, message.cards.isEmpty, message.error == nil {
                 message.error = "No answer came back. Try again."
             }
         }
     }
 
+    nonisolated static func message(for error: Error) -> String {
+        if let error = error as? ChatStreamError { return error.userMessage }
+        return UserFacingError.message(for: error)
+    }
+
     // MARK: - Events
 
     private func apply(_ event: ChatStreamEvent) {
-        let ms = (ContinuousClock.now - turnStarted).components
-        let elapsed = Int(ms.seconds * 1000 + ms.attoseconds / 1_000_000_000_000_000)
-        switch event.type {
-        case "step": chatLog.info("chat timing +\(elapsed, privacy: .public)ms step \(event.step?.status ?? "", privacy: .public): \(event.step?.label ?? "", privacy: .public)")
-        case "tool_call": chatLog.info("chat timing +\(elapsed, privacy: .public)ms tool_call \(event.toolCall?.name ?? "", privacy: .public)")
-        case "tool_result": chatLog.info("chat timing +\(elapsed, privacy: .public)ms tool_result \(event.toolResult?.name ?? "", privacy: .public)")
-        case "chunk" where !sawFirstText:
-            sawFirstText = true
-            chatLog.info("chat timing +\(elapsed, privacy: .public)ms first text")
-        case "done", "error", "conversation_id": chatLog.info("chat timing +\(elapsed, privacy: .public)ms \(event.type, privacy: .public)")
-        default: break
-        }
+        if event.type != "chunk" { flushPendingText() }
+        logTiming(event)
         switch event.type {
         case "conversation_id":
             if let id = event.conversationId ?? event.content { conversationId = id }
         case "chunk":
-            if let text = event.content { setLast { $0.text += text } }
+            if let text = event.content { appendText(text) }
         case "reasoning":
             if let text = event.content { setLast { $0.reasoning += text } }
         case "step":
@@ -168,9 +215,45 @@ public final class ChatConversation {
         case "done":
             if conversationId == nil, let id = event.content, id.hasPrefix("conv_") { conversationId = id }
         case "error":
-            setLast { $0.error = event.error ?? event.content ?? "Something went wrong." }
+            setLast { $0.error = String((event.error ?? event.content ?? "Something went wrong.").prefix(300)) }
         default:
             break
+        }
+    }
+
+    private func appendText(_ text: String) {
+        pendingText += text
+        guard flushTask == nil else { return }
+        flushTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.flushInterval)
+            guard !Task.isCancelled else { return }
+            self?.flushPendingText()
+        }
+    }
+
+    private func flushPendingText() {
+        flushTask?.cancel()
+        flushTask = nil
+        guard !pendingText.isEmpty else { return }
+        let text = pendingText
+        pendingText = ""
+        setLast { $0.text += text }
+    }
+
+    /// Timings only: event kinds, tool names and elapsed time. Anything that
+    /// can carry what the user asked (step labels, text) stays private.
+    private func logTiming(_ event: ChatStreamEvent) {
+        let ms = (ContinuousClock.now - turnStarted).components
+        let elapsed = Int(ms.seconds * 1000 + ms.attoseconds / 1_000_000_000_000_000)
+        switch event.type {
+        case "step": chatLog.info("chat timing +\(elapsed, privacy: .public)ms step \(event.step?.status ?? "", privacy: .public): \(event.step?.label ?? "", privacy: .private)")
+        case "tool_call": chatLog.info("chat timing +\(elapsed, privacy: .public)ms tool_call \(event.toolCall?.name ?? "", privacy: .public)")
+        case "tool_result": chatLog.info("chat timing +\(elapsed, privacy: .public)ms tool_result \(event.toolResult?.name ?? "", privacy: .public)")
+        case "chunk" where !sawFirstText:
+            sawFirstText = true
+            chatLog.info("chat timing +\(elapsed, privacy: .public)ms first text")
+        case "done", "error", "conversation_id": chatLog.info("chat timing +\(elapsed, privacy: .public)ms \(event.type, privacy: .public)")
+        default: break
         }
     }
 
@@ -184,39 +267,54 @@ public final class ChatConversation {
     func confirm(cardId: String, in messageId: String, approve: Bool) async {
         guard let m = messages.firstIndex(where: { $0.id == messageId }),
               let c = messages[m].cards.firstIndex(where: { $0.id == cardId }),
+              messages[m].cards[c].confirmation != .working,
               let pendingId = messages[m].cards[c].pendingId else { return }
         messages[m].cards[c].confirmation = .working
+        let outcome: ChatToolCard.Confirmation
+        var receipt: String?
         do {
             let response = try await api.confirm(pendingId: pendingId, confirmed: approve)
             let note = response.continuation?.message
             if !approve {
-                messages[m].cards[c].confirmation = .declined
+                outcome = .declined
             } else if response.success {
-                messages[m].cards[c].confirmation = .done(note ?? "Done")
+                outcome = .done(note ?? "Done")
+                receipt = note
             } else {
-                messages[m].cards[c].confirmation = .failed(response.error ?? note ?? "That didn't work.")
-            }
-            if let note, approve {
-                var receipt = ChatMessage(role: .assistant, text: note)
-                receipt.isReceipt = true
-                messages.append(receipt)
+                outcome = .failed(response.error ?? note ?? "That didn't work.")
             }
         } catch {
-            messages[m].cards[c].confirmation = .failed(UserFacingError.message(for: error))
+            outcome = .failed(UserFacingError.message(for: error))
+        }
+        guard let m = messages.firstIndex(where: { $0.id == messageId }),
+              let c = messages[m].cards.firstIndex(where: { $0.id == cardId }) else { return }
+        messages[m].cards[c].confirmation = outcome
+        if let receipt {
+            var message = ChatMessage(role: .assistant, text: receipt)
+            message.isReceipt = true
+            messages.append(message)
         }
     }
 
     func artifactURL(id: String) async -> URL? {
-        try? await api.artifactURL(id: id)
+        do {
+            return try await api.artifactURL(id: id)
+        } catch {
+            notice = UserFacingError.message(for: error)
+            return nil
+        }
     }
 
     // MARK: - Sessions
 
     public func newChat() {
         stop()
+        historyLoad = UUID()
+        isLoadingHistory = false
         messages = []
         followUps = []
         conversationId = nil
+        lastTurnBody = nil
     }
 
     public func refreshSessions() async {
@@ -226,12 +324,22 @@ public final class ChatConversation {
 
     public func open(_ session: ChatSessionSummary) async {
         stop()
+        let load = UUID()
+        historyLoad = load
         isLoadingHistory = true
-        defer { isLoadingHistory = false }
         conversationId = session.id
         followUps = []
-        let stored = (try? await api.messages(sessionId: session.id)) ?? []
-        messages = stored.map { ChatMessage(id: $0.id ?? UUID().uuidString, role: $0.role == "user" ? .user : .assistant, text: $0.content) }
+        messages = []
+        lastTurnBody = nil
+        do {
+            let stored = try await api.messages(sessionId: session.id)
+            guard historyLoad == load else { return }
+            messages = stored.map { ChatMessage(id: $0.id ?? UUID().uuidString, role: $0.role == "user" ? .user : .assistant, text: $0.content) }
+        } catch {
+            guard historyLoad == load else { return }
+            notice = "Couldn't open that conversation. \(UserFacingError.message(for: error))"
+        }
+        isLoadingHistory = false
     }
 
     /// Open a session by id (a background job's receipt).
@@ -242,27 +350,53 @@ public final class ChatConversation {
     /// Meeting chat: load what was asked before.
     public func loadMeetingHistory() async {
         guard case .meeting(let id) = scope, messages.isEmpty else { return }
+        let load = UUID()
+        historyLoad = load
         isLoadingHistory = true
-        defer { isLoadingHistory = false }
-        let stored = (try? await api.meetingMessages(meetingId: id)) ?? []
-        messages = stored.map { ChatMessage(id: $0.id ?? UUID().uuidString, role: $0.role == "user" ? .user : .assistant, text: $0.content) }
+        defer { if historyLoad == load { isLoadingHistory = false } }
+        do {
+            let stored = try await api.meetingMessages(meetingId: id)
+            guard historyLoad == load, messages.isEmpty else { return }
+            messages = stored.map { ChatMessage(id: $0.id ?? UUID().uuidString, role: $0.role == "user" ? .user : .assistant, text: $0.content) }
+        } catch {
+            guard historyLoad == load else { return }
+            notice = "Couldn't load earlier questions. \(UserFacingError.message(for: error))"
+        }
     }
 
     public func rename(_ session: ChatSessionSummary, to title: String) async {
-        try? await api.rename(sessionId: session.id, title: title)
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            try await api.rename(sessionId: session.id, title: String(trimmed.prefix(200)))
+        } catch {
+            notice = "Couldn't rename the conversation. \(UserFacingError.message(for: error))"
+        }
         await refreshSessions()
     }
 
     public func delete(_ session: ChatSessionSummary) async {
-        try? await api.delete(sessionId: session.id)
-        if conversationId == session.id { newChat() }
+        let before = sessions
+        sessions.removeAll { $0.id == session.id }
+        do {
+            try await api.delete(sessionId: session.id)
+            if conversationId == session.id { newChat() }
+        } catch {
+            sessions = before
+            notice = "Couldn't delete the conversation. \(UserFacingError.message(for: error))"
+            return
+        }
         await refreshSessions()
     }
 
     public func clearMeetingChat() async {
         guard case .meeting(let id) = scope else { return }
-        try? await api.deleteMeetingChat(meetingId: id)
-        newChat()
+        do {
+            try await api.deleteMeetingChat(meetingId: id)
+            newChat()
+        } catch {
+            notice = "Couldn't clear this chat. \(UserFacingError.message(for: error))"
+        }
     }
 
     // MARK: - Request bodies

@@ -7,8 +7,8 @@ public enum UserFacingError {
         if let apiError = error as? APIError {
             return apiError.userMessage
         }
-        if error is CancellationError {
-            return APIError.cancelled.userMessage
+        if error is CancellationError || error is URLError {
+            return APIError.from(transportError: error).userMessage
         }
         return fallback
     }

@@ -9,6 +9,7 @@ public struct SkeletonBlock: View {
     public let cornerRadius: CGFloat
 
     @State private var phase: CGFloat = -1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(height: CGFloat = 14, cornerRadius: CGFloat = 4) {
         self.height = height
@@ -27,27 +28,36 @@ public struct SkeletonBlock: View {
                             .strokeBorder(stroke, lineWidth: 0.5)
                     )
 
-                LinearGradient(
-                    colors: [
-                        CBColors.fg.opacity(0),
-                        CBColors.fg.opacity(0.10),
-                        CBColors.fg.opacity(0),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(width: geo.size.width * 0.4)
-                .offset(x: phase * geo.size.width)
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .allowsHitTesting(false)
+                if !reduceMotion {
+                    LinearGradient(
+                        colors: [
+                            CBColors.fg.opacity(0),
+                            CBColors.fg.opacity(0.10),
+                            CBColors.fg.opacity(0),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: geo.size.width * 0.4)
+                    .offset(x: phase * geo.size.width)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                    .allowsHitTesting(false)
+                }
             }
             .onAppear {
+                guard !reduceMotion else { return }
                 withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
                     phase = 1.4
                 }
             }
+            .onDisappear {
+                var stop = Transaction()
+                stop.disablesAnimations = true
+                withTransaction(stop) { phase = -1 }
+            }
         }
         .frame(height: height)
+        .accessibilityHidden(true)
     }
 }
 

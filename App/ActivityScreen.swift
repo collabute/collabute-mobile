@@ -24,7 +24,13 @@ struct ActivityScreen: View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("Activity", selection: $section) {
-                    ForEach(Section.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(Section.allCases) { item in
+                        if item == .jobs, jobs.needingYou > 0 {
+                            Text("\(item.rawValue) (\(jobs.needingYou))").tag(item)
+                        } else {
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, CBSpacing.page)
@@ -59,12 +65,12 @@ struct ActivityScreen: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if section == .inbox, inbox.unreadCount > 0 {
-                        Button("Mark all read") { Task { await inbox.markAllRead() } }
+                        Button("Mark All Read") { Task { await inbox.markAllRead() } }
                             .font(.cb(size: 14, weight: .medium))
                             .foregroundStyle(CBColors.accent)
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .font(.cb(size: 15, weight: .semibold))
                         .foregroundStyle(CBColors.fg)

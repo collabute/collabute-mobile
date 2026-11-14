@@ -10,65 +10,127 @@ struct TranscriptBlock: Identifiable, Hashable {
     let startTime: Double
     let segmentIds: [String]
     let text: String
+    let isRightToLeft: Bool
 }
 
-/// Speaker names and colours, following desktop
-/// (`meeting-transcript-view.tsx` labels, `lib/speaker-colors.ts` palette).
-struct TranscriptSpeakers {
-    let participants: [MeetingParticipant]
-    let currentUserFirstName: String?
+/// Blocks plus what each needs to draw, worked out once per transcript.
+struct TranscriptLayout {
+    let blocks: [TranscriptBlock]
+    let colors: [String: Color]
+    let legend: [(key: String, label: String)]
+    private let blockIdBySegment: [String: String]
 
-    /// Label order: display name → participant by id → the user for "me" →
-    /// the other person in a two-person meeting → "Speaker N+1" for them-N.
-    /// "room" gets no label.
-    func label(for segment: TranscriptSegmentResponse) -> String? {
-        if let name = segment.speakerDisplayName?.trimmingCharacters(in: .whitespaces), !name.isEmpty { return name }
-        if let id = segment.speakerId, let p = participants.first(where: { $0.id == id || $0.matchedUserId == id }) {
-            return p.displayName
-        }
-        let raw = (segment.speakerLabel ?? "").lowercased()
-        if raw == "me" { return currentUserFirstName ?? "You" }
-        if raw == "room" || raw.isEmpty { return nil }
-        if raw.hasPrefix("them") {
-            // Two people: the one who isn't the user.
-            if participants.count == 2,
-               let other = participants.first(where: { Self.firstName($0.displayName) != currentUserFirstName }) {
-                return other.displayName
+    init(blocks: [TranscriptBlock]) {
+        self.blocks = blocks
+        colors = TranscriptSpeakers.colors(for: blocks)
+        var seen = Set<String>()
+        var legend: [(key: String, label: String)] = []
+        var index: [String: String] = [:]
+        for block in blocks {
+            for id in block.segmentIds { index[id] = block.id }
+            if let label = block.label, seen.insert(block.speakerKey).inserted {
+                legend.append((block.speakerKey, label))
             }
-            if let n = Int(raw.replacingOccurrences(of: "them-", with: "")) { return "Speaker \(n + 1)" }
-            return "Speaker"
         }
-        return segment.speakerLabel
+        self.legend = legend
+        blockIdBySegment = index
     }
 
-    static func firstName(_ name: String) -> String? {
-        name.split(separator: " ").first.map(String.init)
+    func blockId(containing segmentId: String) -> String? {
+        blockIdBySegment[segmentId]
+    }
+}
+
+/// Speaker names and colours, following desktop's saved transcript
+/// (`resolveSavedSpeakerLabel` and `formatSpeaker` in
+/// meeting-transcript-view.tsx and lib/speaker-colors.ts).
+struct TranscriptSpeakers {
+    let participants: [MeetingParticipant]
+    var participantsPreview: [MeetingParticipantPreview] = []
+    let currentUserFirstName: String?
+
+    /// Label order: the server's display name (meeting-room voices are named
+    /// there) → the participant the speaker was matched to → the user for
+    /// "me" → the outside person in a two-person meeting → "Speaker N+1" for
+    /// them-N. A "room" line has no label; anything else unknown is "Speaker".
+    func label(for segment: TranscriptSegmentResponse) -> String? {
+        if let name = segment.speakerDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
+        if let id = segment.speakerId, !id.isEmpty,
+           let p = participants.first(where: { $0.matchedUserId == id || $0.id == id }) {
+            return p.displayName
+        }
+        let raw = (segment.speakerLabel ?? "").trimmingCharacters(in: .whitespaces)
+        switch raw.lowercased() {
+        case "me": return currentUserFirstName ?? "You"
+        case "room": return nil
+        case "", "unknown": return "Speaker"
+        default: break
+        }
+        if raw.lowercased().hasPrefix("them-") {
+            if let counterpart { return counterpart }
+            if let n = Int(raw.dropFirst(5)) { return "Speaker \(n + 1)" }
+            return "Speaker"
+        }
+        return raw
+    }
+
+    /// Desktop's `externalCounterpartLabel`: with exactly two participants,
+    /// the one who isn't a Collabute user; or, with one participant and two
+    /// invitees, the invitee who isn't that participant.
+    var counterpart: String? {
+        if participants.count == 2, let other = participants.first(where: { ($0.matchedUserId ?? "").isEmpty }) {
+            return other.displayName
+        }
+        if participants.count == 1, participantsPreview.count == 2 {
+            let email = participants[0].email?.lowercased()
+            if let other = participantsPreview.first(where: { $0.email?.lowercased() != email }) {
+                return other.displayName ?? other.email
+            }
+        }
+        return nil
     }
 
     static func isSelf(_ segment: TranscriptSegmentResponse) -> Bool {
         segment.speakerLabel?.lowercased() == "me"
     }
 
+    /// Consecutive lines from one speaker become one block, in the order the
+    /// server sent them. Lines that settled empty are dropped.
+    @MainActor
     func blocks(_ segments: [TranscriptSegmentResponse]) -> [TranscriptBlock] {
         var out: [TranscriptBlock] = []
+        var texts: [String] = []
+        var ids: [String] = []
+
+        func flush() {
+            guard let last = out.popLast() else { return }
+            let text = texts.joined(separator: " ")
+            out.append(TranscriptBlock(
+                id: last.id, speakerKey: last.speakerKey, label: last.label, isSelf: last.isSelf,
+                startTime: last.startTime, segmentIds: ids, text: text,
+                isRightToLeft: CBMarkdown.isRightToLeft(text)
+            ))
+        }
+
         for segment in segments {
-            let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = segment.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             guard !text.isEmpty else { continue }
             let label = label(for: segment)
-            let key = (label ?? segment.speakerLabel ?? "room").lowercased()
+            let key = (label ?? "room").lowercased()
             if let last = out.last, last.speakerKey == key {
-                out[out.count - 1] = TranscriptBlock(
-                    id: last.id, speakerKey: key, label: last.label, isSelf: last.isSelf,
-                    startTime: last.startTime, segmentIds: last.segmentIds + [segment.id],
-                    text: last.text + " " + text
-                )
-            } else {
-                out.append(TranscriptBlock(
-                    id: segment.id, speakerKey: key, label: label, isSelf: Self.isSelf(segment),
-                    startTime: segment.startTime, segmentIds: [segment.id], text: text
-                ))
+                texts.append(text)
+                ids.append(segment.id)
+                continue
             }
+            flush()
+            out.append(TranscriptBlock(
+                id: segment.id, speakerKey: key, label: label, isSelf: Self.isSelf(segment),
+                startTime: segment.startTime, segmentIds: [], text: "", isRightToLeft: false
+            ))
+            texts = [text]
+            ids = [segment.id]
         }
+        flush()
         return out
     }
 
@@ -90,20 +152,22 @@ struct TranscriptSpeakers {
 }
 
 struct MeetingTranscriptView: View {
-    let blocks: [TranscriptBlock]
+    let layout: TranscriptLayout
     var meetingStart: Date? = nil
     var durationSeconds: Double? = nil
     let fallbackText: String?
+    var state: MeetingDetailStore.TranscriptState = .loaded
+    var isLive = false
+    var isMeetingRoom = false
     let actionsBySegment: [String: [DetectedAction]]
     @Binding var focusSegmentId: String?
     let onAsk: (TranscriptBlock) -> Void
     let onActionTap: (DetectedAction) -> Void
-
-    private var colors: [String: Color] { TranscriptSpeakers.colors(for: blocks) }
+    var onRetry: () -> Void = {}
 
     var body: some View {
-        if blocks.isEmpty {
-            if let fallbackText, !fallbackText.isEmpty {
+        if layout.blocks.isEmpty {
+            if let fallbackText, !fallbackText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(fallbackText)
                     .font(CBTypography.body)
                     .foregroundStyle(CBColors.fg)
@@ -116,65 +180,81 @@ struct MeetingTranscriptView: View {
         } else {
             ScrollViewReader { proxy in
                 LazyVStack(alignment: .leading, spacing: CBSpacing.l) {
+                    if isMeetingRoom { roomNote }
                     legend
-                    ForEach(blocks) { block in
+                    ForEach(layout.blocks) { block in
                         blockView(block)
                             .id(block.id)
                     }
                 }
                 .padding(.horizontal, CBSpacing.page)
                 .onChange(of: focusSegmentId) { _, id in
-                    guard let id, let block = blocks.first(where: { $0.segmentIds.contains(id) }) else { return }
-                    withAnimation(CBMotion.fast) { proxy.scrollTo(block.id, anchor: .center) }
+                    guard let id, let blockId = layout.blockId(containing: id) else { return }
+                    withAnimation(CBMotion.fast) { proxy.scrollTo(blockId, anchor: .center) }
                 }
                 .onAppear {
-                    if let id = focusSegmentId, let block = blocks.first(where: { $0.segmentIds.contains(id) }) {
-                        proxy.scrollTo(block.id, anchor: .center)
+                    if let id = focusSegmentId, let blockId = layout.blockId(containing: id) {
+                        proxy.scrollTo(blockId, anchor: .center)
                     }
                 }
             }
         }
     }
 
+    private var roomNote: some View {
+        Text(MeetingMode.roomExplanation)
+            .font(CBTypography.footnote)
+            .foregroundStyle(CBColors.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private var legend: some View {
-        let speakers = blocks.reduce(into: [(String, String)]()) { result, block in
-            guard let label = block.label, !result.contains(where: { $0.0 == block.speakerKey }) else { return }
-            result.append((block.speakerKey, label))
-        }
-        return ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: CBSpacing.m) {
-                ForEach(speakers, id: \.0) { key, label in
+                ForEach(layout.legend, id: \.key) { entry in
                     HStack(spacing: 6) {
-                        Circle().fill(colors[key] ?? CBColors.muted).frame(width: 8, height: 8)
-                        Text(label).font(.cb(size: 12, weight: .medium)).foregroundStyle(CBColors.mutedStrong)
+                        Circle().fill(layout.colors[entry.key] ?? CBColors.muted).frame(width: 8, height: 8)
+                        Text(entry.label).font(.cb(size: 12, weight: .medium)).foregroundStyle(CBColors.mutedStrong)
                     }
                 }
             }
         }
         .padding(.bottom, CBSpacing.xs)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Speakers: \(layout.legend.map(\.label).joined(separator: ", "))")
     }
 
     private func blockView(_ block: TranscriptBlock) -> some View {
         let highlighted = focusSegmentId.map(block.segmentIds.contains) ?? false
         let pending = block.segmentIds.flatMap { actionsBySegment[$0] ?? [] }
+        let time = Self.timestampLabel(
+            offset: Self.offset(block.startTime, meetingStart: meetingStart, durationSeconds: durationSeconds),
+            meetingStart: meetingStart
+        )
         return VStack(alignment: .leading, spacing: CBSpacing.s) {
-            HStack(spacing: CBSpacing.s) {
-                if let label = block.label {
-                    Text(label)
-                        .font(.cb(size: 13, weight: .semibold))
-                        .foregroundStyle(colors[block.speakerKey] ?? CBColors.fg)
+            VStack(alignment: .leading, spacing: CBSpacing.s) {
+                HStack(spacing: CBSpacing.s) {
+                    if let label = block.label {
+                        Text(label)
+                            .font(.cb(size: 13, weight: .semibold))
+                            .foregroundStyle(layout.colors[block.speakerKey] ?? CBColors.fg)
+                    }
+                    Text(time)
+                        .font(.cbMono(size: 11))
+                        .foregroundStyle(CBColors.muted)
                 }
-                Text(Self.timestamp(Self.offset(block.startTime, meetingStart: meetingStart, durationSeconds: durationSeconds)))
-                    .font(.cbMono(size: 11))
-                    .foregroundStyle(CBColors.muted)
+                Text(block.text)
+                    .font(CBTypography.body)
+                    .foregroundStyle(CBColors.fg)
+                    .lineSpacing(4)
+                    .multilineTextAlignment(block.isRightToLeft ? .trailing : .leading)
+                    .frame(maxWidth: .infinity, alignment: block.isRightToLeft ? .trailing : .leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(block.text)
-                .font(CBTypography.body)
-                .foregroundStyle(CBColors.fg)
-                .lineSpacing(4)
-                .multilineTextAlignment(CBMarkdown.isRightToLeft(block.text) ? .trailing : .leading)
-                .frame(maxWidth: .infinity, alignment: CBMarkdown.isRightToLeft(block.text) ? .trailing : .leading)
-                .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(block.label ?? "Room"), \(time). \(block.text)")
+            .accessibilityAction(named: "What can I do with this?") { onAsk(block) }
+            .accessibilityAction(named: "Copy") { UIPasteboard.general.string = block.text }
             ForEach(pending) { action in
                 Button { onActionTap(action) } label: {
                     HStack(spacing: 6) {
@@ -185,8 +265,11 @@ struct MeetingTranscriptView: View {
                     .padding(.horizontal, CBSpacing.m)
                     .padding(.vertical, 6)
                     .background(CBColors.accentSoft, in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Suggested action: \(action.proposal.title)")
             }
         }
         .padding(CBSpacing.m)
@@ -202,12 +285,33 @@ struct MeetingTranscriptView: View {
         }
     }
 
+    @ViewBuilder
     private var emptyState: some View {
         VStack(spacing: CBSpacing.m) {
-            Image(systemName: "text.quote").font(.cb(size: 24)).foregroundStyle(CBColors.muted)
-            Text("No transcript yet").font(.cb(size: 14, weight: .medium)).foregroundStyle(CBColors.mutedStrong)
+            switch state {
+            case .loading:
+                ProgressView().tint(CBColors.muted)
+                Text("Loading the transcript…").font(.cb(size: 14)).foregroundStyle(CBColors.muted)
+            case .failed(let message):
+                Image(systemName: "exclamationmark.triangle").font(.cb(size: 22)).foregroundStyle(CBColors.warning)
+                Text("Couldn't load the transcript").font(.cb(size: 14, weight: .medium)).foregroundStyle(CBColors.mutedStrong)
+                Text(message).font(.cb(size: 13)).foregroundStyle(CBColors.muted).multilineTextAlignment(.center)
+                Button("Try again", action: onRetry)
+                    .font(.cb(size: 14, weight: .semibold))
+                    .foregroundStyle(CBColors.accent)
+                    .frame(minHeight: 44)
+            case .loaded, .missing:
+                Image(systemName: isLive ? "waveform" : "text.quote").font(.cb(size: 24)).foregroundStyle(CBColors.muted)
+                Text(isLive ? "Recording in progress" : "No transcript yet")
+                    .font(.cb(size: 14, weight: .medium)).foregroundStyle(CBColors.mutedStrong)
+                if isLive {
+                    Text("The transcript appears here when the meeting ends.")
+                        .font(.cb(size: 13)).foregroundStyle(CBColors.muted).multilineTextAlignment(.center)
+                }
+            }
         }
         .frame(maxWidth: .infinity)
+        .padding(.horizontal, CBSpacing.page)
         .padding(.top, CBSpacing.xxl)
     }
 
@@ -226,6 +330,18 @@ struct MeetingTranscriptView: View {
             if asSeconds >= 0, asSeconds <= cap { value = asSeconds }
         }
         return max(0, min(value, cap)).rounded(.down)
+    }
+
+    /// Desktop's `formatTranscriptBlockTimestamp`: the clock time the line
+    /// was said when the meeting's start is known (with the day when it ran
+    /// past midnight), otherwise the time into the meeting.
+    static func timestampLabel(offset: Double, meetingStart: Date?, calendar: Calendar = .current) -> String {
+        guard let meetingStart else { return timestamp(offset) }
+        let at = meetingStart.addingTimeInterval(max(0, offset.rounded(.down)))
+        if calendar.isDate(at, inSameDayAs: meetingStart) {
+            return at.formatted(date: .omitted, time: .shortened)
+        }
+        return at.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
     }
 
     static func timestamp(_ seconds: Double) -> String {

@@ -40,6 +40,9 @@ public struct ChatStreamEvent: Decodable, Sendable {
     public let suggestions: [String]?
     public let conversationId: String?
     public let artifact: Artifact?
+
+    /// `done` and `error` end a turn; the server sends nothing after them.
+    public var isTerminal: Bool { type == "done" || type == "error" }
 }
 
 /// A tool call and, once it arrives, its result. Rendered as a card.

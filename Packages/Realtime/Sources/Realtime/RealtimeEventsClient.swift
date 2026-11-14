@@ -1,17 +1,23 @@
 import Foundation
 import SocketIO
 import Observation
+import OSLog
 import Networking
+
+private let realtimeLog = Logger(subsystem: "com.collabute.mobile", category: "Realtime")
 
 /// Long-lived Socket.IO connection for user-scoped realtime events.
 ///
 /// Separate from `AudioStreamClient` because the audio client only lives for
-/// the duration of one recording — this one runs as long as the user is signed
-/// in. Connects to `${CBEnvironment.wsURL}/ws` with `auth: { token }`. Server
-/// automatically delivers events scoped to the authenticated user (inbox,
-/// task updates, calendar reminders, etc).
+/// the duration of one recording — this one runs while the user is signed in
+/// and the app is in the foreground. Connects to `${CBEnvironment.wsURL}/ws`
+/// over WebSocket only. The gateway authenticates the upgrade from the
+/// `Authorization` header (websocket-proxy.service.ts); the handshake
+/// `auth.token` is for a direct meeting-service connection.
 ///
-/// Emits `RealtimeEvent` values via an `AsyncStream` for app-level fan-out.
+/// Reconnects itself with exponential backoff and jitter, asking the token
+/// provider for a token on every attempt, and delivers events to every
+/// `events()` subscriber across disconnects.
 @MainActor
 @Observable
 public final class RealtimeEventsClient {
@@ -24,13 +30,22 @@ public final class RealtimeEventsClient {
 
     public private(set) var state: ConnectionState = .disconnected
 
+    /// Attempts before giving up until the next `connect()` (the app calls it
+    /// on every return to the foreground). About five minutes with the cap.
+    public static let maxReconnectAttempts = 12
+
     private let wsBaseURL: URL
     private let tokenProvider: @Sendable () async -> String?
 
-    private var manager: SocketManager?
-    private var socket: SocketIOClient?
-    private var continuation: AsyncStream<RealtimeEvent>.Continuation?
-    @ObservationIgnored private let iso8601: ISO8601DateFormatter
+    @ObservationIgnored private var manager: SocketManager?
+    @ObservationIgnored private var socket: SocketIOClient?
+    @ObservationIgnored private var subscribers: [UUID: AsyncStream<RealtimeEvent>.Continuation] = [:]
+    @ObservationIgnored private var wantsConnection = false
+    @ObservationIgnored private var opening = false
+    @ObservationIgnored private var attempt = 0
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    /// Identifies the live socket; callbacks from a torn-down one are ignored.
+    @ObservationIgnored private var connectionID = 0
 
     public init(
         wsBaseURL: URL = CBEnvironment.wsURL,
@@ -38,226 +53,147 @@ public final class RealtimeEventsClient {
     ) {
         self.wsBaseURL = wsBaseURL
         self.tokenProvider = tokenProvider
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        self.iso8601 = formatter
     }
 
     // MARK: - Public API
 
+    /// A stream of decoded events. Every caller gets its own stream; streams
+    /// stay open across disconnects and reconnects.
     public func events() -> AsyncStream<RealtimeEvent> {
-        AsyncStream { cont in
-            self.continuation = cont
-            cont.onTermination = { [weak self] _ in
-                Task { @MainActor in self?.continuation = nil }
-            }
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<RealtimeEvent>.makeStream(bufferingPolicy: .bufferingNewest(200))
+        subscribers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { @MainActor in self?.subscribers[id] = nil }
         }
+        return stream
     }
 
+    /// Connects now, or cuts a scheduled reconnect short. A no-op while a
+    /// socket is open or opening.
     public func connect() async {
-        guard state != .connected, state != .connecting else { return }
+        wantsConnection = true
+        guard manager == nil, !opening else { return }
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        attempt = 0
+        await openSocket()
+    }
+
+    /// Closes the socket and stops reconnecting. Subscribers stay attached.
+    public func disconnect() {
+        wantsConnection = false
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        attempt = 0
+        teardown()
+        state = .disconnected
+    }
+
+    /// Backoff before reconnect attempt `attempt` (1-based): 1s doubling to a
+    /// 30s cap, each drawn from the upper half so clients spread out.
+    nonisolated static func reconnectDelay(attempt: Int, random: Double = .random(in: 0...1)) -> Duration {
+        let ceiling = min(30, pow(2, Double(max(0, attempt - 1))))
+        let seconds = ceiling / 2 + ceiling / 2 * min(max(random, 0), 1)
+        return .milliseconds(Int(seconds * 1000))
+    }
+
+    // MARK: - Connection
+
+    private func openSocket() async {
+        opening = true
+        defer { opening = false }
+        state = attempt == 0 ? .connecting : .reconnecting(attempt: attempt)
+
         guard let token = await tokenProvider() else {
+            realtimeLog.info("connect skipped: no session")
             state = .failed("Not authenticated")
             return
         }
-        state = .connecting
+        guard wantsConnection, manager == nil else { return }
 
+        connectionID &+= 1
+        let id = connectionID
         let manager = SocketManager(
             socketURL: wsBaseURL,
             config: [
                 .forceWebsockets(true),
-                .reconnects(true),
-                // Capped reconnects so a bad token doesn't turn into an
-                // indefinite storm; user can retry from UI after 20.
-                .reconnectAttempts(20),
-                .reconnectWait(2),
-                .reconnectWaitMax(30),
+                .reconnects(false),
+                .extraHeaders(["Authorization": "Bearer \(token)"]),
+                .handleQueue(.main),
                 .compress,
                 .log(false),
             ]
         )
-        self.manager = manager
         let socket = manager.socket(forNamespace: "/ws")
+        self.manager = manager
         self.socket = socket
-
-        installHandlers(socket)
-        // Meeting-service reads `handshake.auth.token`. forceWebsockets prevents
-        // the polling fallback from putting this payload into a URL query.
-        socket.connect(withPayload: ["token": token])
-
-        socket.emit("user:subscribe", ["token": token])
+        installHandlers(socket, id: id)
+        socket.connect(withPayload: ["token": token], timeoutAfter: 20) { [weak self] in
+            MainActor.assumeIsolated { self?.connectionLost(id, reason: "connect timeout") }
+        }
     }
 
-    public func disconnect() {
+    private func teardown() {
+        connectionID &+= 1
+        socket?.removeAllHandlers()
         socket?.disconnect()
         manager?.disconnect()
         socket = nil
         manager = nil
-        state = .disconnected
+    }
+
+    private func connectionLost(_ id: Int, reason: String) {
+        guard id == connectionID else { return }
+        realtimeLog.info("socket lost: \(reason, privacy: .public)")
+        teardown()
+        guard wantsConnection else {
+            state = .disconnected
+            return
+        }
+        attempt += 1
+        guard attempt <= Self.maxReconnectAttempts else {
+            state = .failed("Couldn't reach Collabute")
+            return
+        }
+        state = .reconnecting(attempt: attempt)
+        let delay = Self.reconnectDelay(attempt: attempt)
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.reconnectTask = nil
+            await self.openSocket()
+        }
     }
 
     // MARK: - Handlers
 
-    private func installHandlers(_ socket: SocketIOClient) {
+    private func installHandlers(_ socket: SocketIOClient, id: Int) {
         socket.on(clientEvent: .connect) { [weak self] _, _ in
-            Task { @MainActor in self?.state = .connected }
+            MainActor.assumeIsolated {
+                guard let self, id == self.connectionID else { return }
+                self.attempt = 0
+                self.state = .connected
+            }
         }
-        socket.on(clientEvent: .disconnect) { [weak self] _, _ in
-            Task { @MainActor in self?.state = .disconnected }
+        socket.on(clientEvent: .disconnect) { [weak self] data, _ in
+            let reason = (data.first as? String) ?? "disconnect"
+            MainActor.assumeIsolated { self?.connectionLost(id, reason: reason) }
         }
-        socket.on(clientEvent: .reconnectAttempt) { [weak self] data, _ in
-            let attempt = (data.first as? Int) ?? 0
-            Task { @MainActor in self?.state = .reconnecting(attempt: attempt) }
+        socket.on(clientEvent: .error) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.connectionLost(id, reason: "error") }
         }
-        socket.on(clientEvent: .error) { [weak self] data, _ in
-            let message = (data.first as? String) ?? "Socket error"
-            Task { @MainActor in self?.state = .failed(message) }
+        for name in RealtimeEventDecoder.subscribedEvents {
+            socket.on(name) { [weak self] data, _ in
+                guard let event = RealtimeEventDecoder.decode(event: name, payload: data.first) else {
+                    realtimeLog.debug("dropped malformed \(name, privacy: .public) payload")
+                    return
+                }
+                MainActor.assumeIsolated {
+                    guard let self, id == self.connectionID else { return }
+                    for continuation in self.subscribers.values { continuation.yield(event) }
+                }
+            }
         }
-
-        // Payload handlers
-        socket.on(WireEvents.inboxNotification)   { [weak self] data, _ in self?.handleInbox(data) }
-        socket.on(WireEvents.meetingStatusChanged) { [weak self] data, _ in self?.handleMeetingStatus(data) }
-        socket.on(WireEvents.meetingOverviewStarted) { [weak self] data, _ in self?.handleMeetingOverviewStarted(data) }
-        socket.on(WireEvents.meetingOverviewDelta) { [weak self] data, _ in self?.handleMeetingOverviewDelta(data) }
-        socket.on(WireEvents.meetingOverviewCompleted) { [weak self] data, _ in self?.handleMeetingOverviewCompleted(data) }
-        socket.on(WireEvents.meetingOverviewFailed) { [weak self] data, _ in self?.handleMeetingOverviewFailed(data) }
-        socket.on(WireEvents.meetingShareReady)   { [weak self] data, _ in self?.handleMeetingShare(data) }
-        socket.on(WireEvents.taskUpdated)         { [weak self] data, _ in self?.handleTaskUpdated(data) }
-        socket.on(WireEvents.taskExtracted)       { [weak self] data, _ in self?.handleTaskExtracted(data) }
-        socket.on(WireEvents.suggestionReady)     { [weak self] data, _ in self?.handleSuggestion(data) }
-        socket.on(WireEvents.calendarReminder)    { [weak self] data, _ in self?.handleCalendarReminder(data) }
-    }
-
-    // MARK: - Decoders (Socket.IO emits [String: Any] dicts)
-
-    private func handleInbox(_ data: [Any]) {
-        guard let dict = data.first as? [String: Any] else { return }
-        guard
-            let id = dict["id"] as? String,
-            let title = dict["title"] as? String,
-            let type = dict["type"] as? String,
-            let createdAtStr = dict["createdAt"] as? String,
-            let createdAt = iso8601.date(from: createdAtStr)
-        else { return }
-        let description = dict["description"] as? String
-        let sourceType = dict["sourceType"] as? String
-        let sourceId = dict["sourceId"] as? String
-        let actionUrl = dict["actionUrl"] as? String
-        let read = dict["read"] as? Bool ?? false
-        let notification = InboxNotification(
-            id: id, title: title, description: description, type: type,
-            sourceType: sourceType, sourceId: sourceId, actionUrl: actionUrl,
-            read: read, createdAt: createdAt
-        )
-        yield(.inboxNotification(notification))
-    }
-
-    private func handleMeetingStatus(_ data: [Any]) {
-        guard let dict = data.first as? [String: Any],
-              let meetingId = dict["meetingId"] as? String,
-              let title = dict["title"] as? String,
-              let previous = dict["previousStatus"] as? String,
-              let next = dict["newStatus"] as? String
-        else { return }
-        yield(.meetingStatusChanged(.init(
-            meetingId: meetingId, title: title,
-            previousStatus: previous, newStatus: next
-        )))
-    }
-
-    private func handleMeetingOverviewStarted(_ data: [Any]) {
-        guard let dict = data.first as? [String: Any],
-              let meetingId = dict["meetingId"] as? String
-        else { return }
-        yield(.meetingOverviewStarted(.init(meetingId: meetingId)))
-    }
-
-    private func handleMeetingOverviewDelta(_ data: [Any]) {
-        guard let dict = data.first as? [String: Any],
-              let meetingId = dict["meetingId"] as? String,
-              let sequence = dict["sequence"] as? Int,
-              let text = dict["text"] as? String
-        else { return }
-        yield(.meetingOverviewDelta(.init(meetingId: meetingId, sequence: sequence, text: text)))
-    }
-
-    private func handleMeetingOverviewCompleted(_ data: [Any]) {
-        guard let dict = data.first as? [String: Any],
-              let meetingId = dict["meetingId"] as? String,
-              let title = dict["title"] as? String,
-              let brief = dict["brief"] as? String,
-              let aiModel = dict["aiModel"] as? String
-        else { return }
-        yield(.meetingOverviewCompleted(.init(
-            meetingId: meetingId,
-            title: title,
-            brief: brief,
-            aiModel: aiModel
-        )))
-    }
-
-    private func handleMeetingOverviewFailed(_ data: [Any]) {
-        guard let dict = data.first as? [String: Any],
-              let meetingId = dict["meetingId"] as? String,
-              let message = dict["message"] as? String
-        else { return }
-        yield(.meetingOverviewFailed(.init(meetingId: meetingId, message: message)))
-    }
-
-    private func handleMeetingShare(_ data: [Any]) {
-        guard let dict = data.first as? [String: Any],
-              let meetingId = dict["meetingId"] as? String,
-              let title = dict["title"] as? String,
-              let formatted = dict["formattedMessage"] as? String
-        else { return }
-        yield(.meetingShareReady(meetingId: meetingId, title: title, formattedMessage: formatted))
-    }
-
-    private func handleTaskUpdated(_ data: [Any]) {
-        guard let dict = data.first as? [String: Any],
-              let taskId = dict["taskId"] as? String,
-              let status = dict["status"] as? String
-        else { return }
-        let updatedAt = (dict["updatedAt"] as? String).flatMap { iso8601.date(from: $0) }
-        yield(.taskUpdated(taskId: taskId, status: status, updatedAt: updatedAt))
-    }
-
-    private func handleTaskExtracted(_ data: [Any]) {
-        guard let dict = data.first as? [String: Any],
-              let meetingId = dict["meetingId"] as? String,
-              let task = dict["task"] as? [String: Any],
-              let taskId = task["id"] as? String,
-              let title = task["title"] as? String,
-              let priority = task["priority"] as? String
-        else { return }
-        let assignee = task["assigneeName"] as? String
-        yield(.taskExtracted(
-            meetingId: meetingId, taskId: taskId, title: title,
-            assigneeName: assignee, priority: priority
-        ))
-    }
-
-    private func handleSuggestion(_ data: [Any]) {
-        guard let dict = data.first as? [String: Any],
-              let id = dict["id"] as? String,
-              let contextType = dict["contextType"] as? String,
-              let contextId = dict["contextId"] as? String,
-              let preview = dict["preview"] as? String
-        else { return }
-        yield(.suggestionReady(id: id, contextType: contextType, contextId: contextId, preview: preview))
-    }
-
-    private func handleCalendarReminder(_ data: [Any]) {
-        guard let dict = data.first as? [String: Any],
-              let eventId = dict["eventId"] as? String,
-              let title = dict["title"] as? String,
-              let minutesUntil = dict["minutesUntil"] as? Int
-        else { return }
-        let meetingUrl = dict["meetingUrl"] as? String
-        yield(.calendarReminder(eventId: eventId, title: title, minutesUntil: minutesUntil, meetingUrl: meetingUrl))
-    }
-
-    private func yield(_ event: RealtimeEvent) {
-        continuation?.yield(event)
     }
 }

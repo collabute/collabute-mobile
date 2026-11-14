@@ -31,6 +31,10 @@ final class FlowAudioCapture: @unchecked Sendable {
         return _level
     }
 
+    /// Called (on any thread) when the microphone can't come back, so the
+    /// dictation finishes with what it heard.
+    var onLost: (@Sendable () -> Void)?
+
     init() {
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .unbounded)
         chunks = stream
@@ -87,6 +91,11 @@ final class FlowAudioCapture: @unchecked Sendable {
             NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
                 self?.restart(reason: "configuration change")
             },
+            // The media server restarted: this engine is gone for good.
+            NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { [weak self] _ in
+                FlowDiagnostics.note("media services were reset")
+                self?.onLost?()
+            },
         ]
         try startEngine()
     }
@@ -115,9 +124,11 @@ final class FlowAudioCapture: @unchecked Sendable {
         FlowDiagnostics.note("audio restart: \(reason)")
         engine.stop()
         do {
+            try AVAudioSession.sharedInstance().setActive(true)
             try startEngine()
         } catch {
             FlowDiagnostics.note("audio restart failed: \((error as NSError).domain) \((error as NSError).code)")
+            onLost?()
         }
     }
 

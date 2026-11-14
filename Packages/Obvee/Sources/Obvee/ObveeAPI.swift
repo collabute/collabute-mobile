@@ -115,18 +115,9 @@ public struct ObveeAPI: Sendable {
                         default: throw APIError.server(status: http.statusCode, message: "Voice turn failed")
                         }
                     }
-                    let decoder = JSONDecoder()
-                    var data = ""
+                    var parser = TurnEventParser()
                     for try await line in bytes.lines {
-                        if line.hasPrefix("data:") {
-                            data += (data.isEmpty ? "" : "\n") + line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                            if let event = try? decoder.decode(TurnEvent.self, from: Data(data.utf8)) {
-                                continuation.yield(event)
-                                data = ""
-                            }
-                        } else if line.isEmpty {
-                            data = ""
-                        }
+                        if let event = parser.feed(line) { continuation.yield(event) }
                     }
                     continuation.finish()
                 } catch {
@@ -156,6 +147,24 @@ public struct ObveeAPI: Sendable {
 
     func confirm(pendingId: String, approve: Bool) async throws -> ConfirmResult {
         try await client.post("/api/chat/confirm-action", body: ConfirmBody(pendingId: pendingId, confirmed: approve))
+    }
+}
+
+/// Server-sent events from /api/chat/voice-turn: `data:` lines are joined
+/// until they decode as one `TurnEvent`; a blank line drops a partial one.
+struct TurnEventParser {
+    private var data = ""
+    private let decoder = JSONDecoder()
+
+    mutating func feed(_ line: String) -> ObveeAPI.TurnEvent? {
+        if line.hasPrefix("data:") {
+            data += (data.isEmpty ? "" : "\n") + line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard let event = try? decoder.decode(ObveeAPI.TurnEvent.self, from: Data(data.utf8)) else { return nil }
+            data = ""
+            return event
+        }
+        if line.isEmpty { data = "" }
+        return nil
     }
 }
 
