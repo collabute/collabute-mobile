@@ -46,7 +46,7 @@ GitHub workflow `.github/workflows/ios.yml` runs the same script on every pull r
 | Path | Purpose |
 |---|---|
 | `App/` | App target: entry point, root tab view, App Shortcuts, Activity screen |
-| `App/Resources/` | Info.plist, entitlements, asset catalog, privacy manifest, the Flow to Clipboard shortcut |
+| `App/Resources/` | Info.plist, entitlements, asset catalog, privacy manifest, the signed Flow to Clipboard and Talk to Obvee shortcuts |
 | `Shared/` | App Intents compiled into both the app and the widget extension |
 | `Widgets/` | Widget extension: Flow and Obvee Control Center controls and the Live Activity |
 | `Packages/DesignSystem` | Tokens, fonts, landscapes and glass components |

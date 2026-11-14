@@ -63,9 +63,15 @@ struct FlowAnywhereCards: View {
             steps(way)
                 .padding(.horizontal, CBSpacing.xs)
             Spacer(minLength: 0)
-            if way == .actionButton {
-                addShortcutButton
+            switch way {
+            case .actionButton:
+                addShortcutButton("Flow to Clipboard")
                     .padding(.horizontal, CBSpacing.xs)
+            case .obvee:
+                addShortcutButton("Talk to Obvee")
+                    .padding(.horizontal, CBSpacing.xs)
+            case .controlCenter:
+                EmptyView()
             }
             Text(.init(footnote(way)))
                 .font(.cb(size: smallSize))
@@ -115,8 +121,8 @@ struct FlowAnywhereCards: View {
             ]
         case .obvee:
             return [
-                "Open **Settings \u{203A} Accessibility \u{203A} Vocal Shortcuts** and tap **Add Action**.",
-                "Under **Shortcuts**, choose **Talk to Obvee**.",
+                "Tap **Add the shortcut** below, then **Add Shortcut**.",
+                "Open **Settings \u{203A} Accessibility \u{203A} Vocal Shortcuts**, tap **Add Action**, and choose **Talk to Obvee**.",
                 "Type **Hey Obvee** as the phrase, then say it three times.",
             ]
         }
@@ -154,11 +160,13 @@ struct FlowAnywhereCards: View {
         }
     }
 
+    /// Signed shortcuts shipped in the app. Flow to Clipboard exists because
     /// iOS won't let an app in the background write the clipboard, but
-    /// Shortcuts may: the bundled two-step shortcut copies for the button.
+    /// Shortcuts may. Talk to Obvee exists because Vocal Shortcuts only lists
+    /// shortcuts in the person's library.
     @ViewBuilder
-    private var addShortcutButton: some View {
-        if let file = Bundle.main.url(forResource: "Flow to Clipboard", withExtension: "shortcut") {
+    private func addShortcutButton(_ name: String) -> some View {
+        if let file = Bundle.main.url(forResource: name, withExtension: "shortcut") {
             ShareLink(item: file) {
                 Label("Add the shortcut", systemImage: "plus")
                     .font(.cb(size: 14, weight: .semibold))
