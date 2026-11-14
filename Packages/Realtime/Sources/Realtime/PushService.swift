@@ -41,7 +41,8 @@ public struct NotificationPrefs: Sendable {
         switch type {
         case "meeting_upcoming":                return !upcoming
         case "meeting_autojoin":                return !autojoin
-        case "meeting_ready", "meeting_summary": return !summary
+        case "calendar_reminder":               return !upcoming
+        case "meeting_ready", "meeting_summary", "meeting_failed", "meeting_share_ready": return !summary
         case "mention":                         return !mention
         case "task_assigned":                   return !assigned
         case "task_due":                        return !due
@@ -165,44 +166,41 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
     // MARK: - UNUserNotificationCenterDelegate
 
     /// Called when a push or realtime-generated local notification arrives
-    /// while the app is in the foreground. If the user has muted this type
-    /// or we're in quiet hours, suppress entirely.
+    /// while the app is in the foreground. Muted types and quiet hours are
+    /// silenced; an inbox item the socket already announced is not shown twice.
     public nonisolated func userNotificationCenter(
         _ notificationCenter: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        let content = notification.request.content
-        let payload = SendablePayload(userInfo: content.userInfo)
-        await MainActor.run { [weak self, payload] in
-            guard let self else { return }
-            let prefs = self.prefsProvider()
-            if prefs.isMuted(type: payload.type) || prefs.isQuietHourSuppressed(type: payload.type) {
-                return
-            }
-        }
+        let userInfo = notification.request.content.userInfo
+        let type = userInfo["type"] as? String
+        let inboxId = userInfo["notificationId"] as? String
+        let identifier = notification.request.identifier
         let prefs = await MainActor.run { [weak self] in self?.prefsProvider() ?? NotificationPrefs() }
-        if prefs.isMuted(type: payload.type) || prefs.isQuietHourSuppressed(type: payload.type) {
+        if prefs.isMuted(type: type) || prefs.isQuietHourSuppressed(type: type) {
             return []
+        }
+        if let inboxId {
+            let delivered = await notificationCenter.deliveredNotifications()
+            let duplicate = delivered.contains {
+                $0.request.identifier != identifier
+                    && $0.request.content.userInfo["notificationId"] as? String == inboxId
+            }
+            if duplicate { return [] }
         }
         return [.banner, .list, .sound]
     }
 
-    /// Called when the user taps a push notification (from banner or Lock Screen).
-    /// We honor the prefs here too — if a user taps a notification that
-    /// happens to be muted (unlikely since iOS wouldn't show the banner for
-    /// it, but possible via notification center replay), still navigate.
+    /// Called when the user taps a notification (banner, Lock Screen, or
+    /// Notification Center), including the tap that cold-launches the app.
     public nonisolated func userNotificationCenter(
         _ notificationCenter: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let payload = SendablePayload(
-            userInfo: response.notification.request.content.userInfo,
-            actionIdentifier: response.actionIdentifier
-        )
-        await MainActor.run { [weak self, payload] in
-            guard let self, let center = self.center,
-                  let target = payload.tapTarget else { return }
-            center.onNavigate?(target)
+        guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
+        let target = TapTarget.from(userInfo: response.notification.request.content.userInfo)
+        await MainActor.run { [weak self] in
+            self?.center?.navigate(to: target)
         }
     }
 
@@ -225,48 +223,6 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
             appVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.0.0"
         )
         _ = try await apiClient.post("/api/users/me/push-tokens", body: body, as: EmptyResponse.self)
-    }
-
-    /// Sendable view of the relevant primitive fields we need from
-    /// `UNNotificationContent.userInfo` (an `NSDictionary`, not `Sendable`).
-    private struct SendablePayload: Sendable {
-        let type: String?
-        let tapTarget: TapTarget?
-
-        init(userInfo: [AnyHashable: Any], actionIdentifier: String? = nil) {
-            self.type = userInfo["type"] as? String
-            if let eventId = userInfo["recordEventId"] as? String {
-                // A meeting-starting reminder: "Record", or a tap on it, records the event.
-                let start = (userInfo["recordEventStart"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? Date()
-                let end = (userInfo["recordEventEnd"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? start.addingTimeInterval(3600)
-                let url = (userInfo["recordEventUrl"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                self.tapTarget = .recordEvent(
-                    id: eventId,
-                    title: userInfo["recordEventTitle"] as? String ?? "Meeting",
-                    start: start, end: end, meetingUrl: url
-                )
-                _ = actionIdentifier
-            } else if let meetingId = userInfo["meetingId"] as? String {
-                self.tapTarget = .meeting(id: meetingId)
-            } else if let taskId = userInfo["taskId"] as? String {
-                self.tapTarget = .task(id: taskId)
-            } else if let urlStr = userInfo["url"] as? String,
-                      let url = URL(string: urlStr),
-                      Self.isSafePushURL(url) {
-                self.tapTarget = .url(url)
-            } else {
-                self.tapTarget = .inbox
-            }
-        }
-
-        /// Allow-list push-payload URLs to prevent a crafted push from opening
-        /// `javascript:`, `file:`, or other-app schemes via the tap handler.
-        private static func isSafePushURL(_ url: URL) -> Bool {
-            switch url.scheme?.lowercased() {
-            case "https", "collabute-mobile": return true
-            default: return false
-            }
-        }
     }
 
 }
