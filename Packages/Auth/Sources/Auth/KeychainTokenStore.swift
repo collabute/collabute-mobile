@@ -1,9 +1,29 @@
 import Foundation
 import Security
 
+/// Why stored credentials could not be read. `unavailable` is the device
+/// still being locked since boot (a background launch before first unlock):
+/// the tokens exist, they just can't be read yet.
+public enum TokenStoreError: Error, Sendable, Equatable {
+    case unavailable
+    case failed(OSStatus)
+}
+
+/// Where `AuthService` keeps the session. `KeychainTokenStore` in the app;
+/// an in-memory store in tests.
+public protocol AuthTokenStore: Sendable {
+    func readTokens() throws(TokenStoreError) -> AuthTokens?
+    func saveTokens(_ tokens: AuthTokens) throws
+    func loadUser() -> AuthUser?
+    func saveUser(_ user: AuthUser) throws
+    func clear()
+}
+
 /// Keychain-backed storage for `AuthTokens` + `AuthUser`.
-/// Uses `kSecClassGenericPassword` scoped to the main bundle id.
-public struct KeychainTokenStore: Sendable {
+/// Uses `kSecClassGenericPassword` scoped to the main bundle id, readable
+/// after first unlock (background launches need it) and never migrated to
+/// another device.
+public struct KeychainTokenStore: AuthTokenStore {
     private let service: String
     private let tokensKey = "auth.tokens"
     private let userKey = "auth.user"
@@ -20,7 +40,11 @@ public struct KeychainTokenStore: Sendable {
     }
 
     public func loadTokens() -> AuthTokens? {
-        guard let data = loadItem(key: tokensKey) else { return nil }
+        try? readTokens()
+    }
+
+    public func readTokens() throws(TokenStoreError) -> AuthTokens? {
+        guard let data = try readItem(key: tokensKey) else { return nil }
         return try? JSONDecoder.iso.decode(AuthTokens.self, from: data)
     }
 
@@ -32,7 +56,7 @@ public struct KeychainTokenStore: Sendable {
     }
 
     public func loadUser() -> AuthUser? {
-        guard let data = loadItem(key: userKey) else { return nil }
+        guard let data = try? readItem(key: userKey) else { return nil }
         return try? JSONDecoder.iso.decode(AuthUser.self, from: data)
     }
 
@@ -62,7 +86,10 @@ public struct KeychainTokenStore: Sendable {
         if addStatus == errSecDuplicateItem {
             let updateStatus = SecItemUpdate(
                 baseQuery(key: key) as CFDictionary,
-                [kSecValueData as String: data] as CFDictionary
+                [
+                    kSecValueData as String: data,
+                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+                ] as CFDictionary
             )
             if updateStatus != errSecSuccess { throw AuthError.keychain(status: updateStatus) }
             return
@@ -70,15 +97,19 @@ public struct KeychainTokenStore: Sendable {
         if addStatus != errSecSuccess { throw AuthError.keychain(status: addStatus) }
     }
 
-    private func loadItem(key: String) -> Data? {
+    private func readItem(key: String) throws(TokenStoreError) -> Data? {
         var query = baseQuery(key: key)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
-        return result as? Data
+        switch status {
+        case errSecSuccess: return result as? Data
+        case errSecItemNotFound: return nil
+        case errSecInteractionNotAllowed: throw .unavailable
+        default: throw .failed(status)
+        }
     }
 
     private func deleteItem(key: String) {

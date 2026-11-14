@@ -9,5 +9,6 @@ let package = Package(
     ],
     targets: [
         .target(name: "Networking"),
+        .testTarget(name: "NetworkingTests", dependencies: ["Networking"]),
     ]
 )
