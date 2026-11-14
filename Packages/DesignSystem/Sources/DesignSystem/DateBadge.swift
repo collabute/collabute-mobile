@@ -23,6 +23,7 @@ public struct DateBadge: View {
                 .font(.cb(size: 18, weight: .semibold))
                 .foregroundStyle(CBColors.fg)
         }
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .frame(width: 44, height: 48)
         .background(
             RoundedRectangle(cornerRadius: 10)
@@ -32,6 +33,8 @@ public struct DateBadge: View {
                         .strokeBorder(CBColors.hair, lineWidth: 0.5)
                 )
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(date.formatted(date: .abbreviated, time: .omitted))
     }
 }
 

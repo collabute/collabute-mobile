@@ -27,6 +27,7 @@ public enum CBMeetingStatus: String, Sendable {
 public struct StatusDot: View {
     let status: CBMeetingStatus
     @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(status: CBMeetingStatus) {
         self.status = status
@@ -40,16 +41,19 @@ public struct StatusDot: View {
                 .shadow(color: status == .processing ? status.color : .clear, radius: 6)
                 .scaleEffect(status == .processing && pulse ? 1.2 : 1)
                 .animation(
-                    status == .processing
+                    status == .processing && !reduceMotion
                       ? .easeInOut(duration: 0.7).repeatForever(autoreverses: true)
                       : .default,
                     value: pulse
                 )
-                .onAppear { if status == .processing { pulse = true } }
+                .onAppear { if status == .processing, !reduceMotion { pulse = true } }
+                .onDisappear { pulse = false }
+                .accessibilityHidden(true)
             Text(status.label)
                 .font(.cb(size: 11))
                 .foregroundStyle(CBColors.muted)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -18,6 +18,7 @@ public struct CBAsyncActionButton: View {
     private let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
 
     public init(
         _ title: String,
@@ -58,12 +59,18 @@ public struct CBAsyncActionButton: View {
                     .strokeBorder(tint.opacity(phase == .idle ? 0.35 : 0.5), lineWidth: 0.5)
                     .allowsHitTesting(false)
             }
+            .opacity(isEnabled || phase == .loading ? 1 : 0.45)
+            .frame(minHeight: compact ? nil : 44)
+            .padding(.vertical, compact ? 9 : 0)
+            .contentShape(Rectangle())
+            .padding(.vertical, compact ? -9 : 0)
             .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
             .animation(reduceMotion ? .linear(duration: 0.01) : CBMotion.fast, value: phase)
         }
         .buttonStyle(.cbPress(scale: compact ? 0.96 : 0.98, pressedOpacity: 0.88))
         .disabled(phase == .loading)
         .accessibilityLabel(currentTitle)
+        .accessibilityAddTraits(phase == .loading ? .updatesFrequently : [])
     }
 
     @ViewBuilder
