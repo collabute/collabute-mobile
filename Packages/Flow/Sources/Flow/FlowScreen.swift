@@ -368,115 +368,59 @@ public struct FlowScreen: View {
 
     private var anywhere: some View {
         VStack(alignment: .leading, spacing: CBSpacing.m) {
-            sectionLabel("Use Flow anywhere")
-            VStack(spacing: 0) {
-                actionButtonSetup
-                divider
-                setupRow("switch.2", "Control Center and Lock Screen", "Add the Flow control")
-                divider
-                setupRow("mic", "Siri", "\u{201C}Start Flow in Collabute\u{201D}")
-                divider
-                checkRow(
-                    "Microphone",
-                    ok: micStatus == .granted,
-                    okText: "Allowed",
-                    fixText: micStatus == .undetermined ? "Allow" : "Turn on"
-                ) {
-                    if micStatus == .undetermined {
-                        Task {
-                            _ = await AVAudioApplication.requestRecordPermission()
-                            refreshSetup()
-                        }
-                    } else {
-                        openSettings()
-                    }
-                }
-                divider
-                checkRow("Live Activities", ok: activitiesOn, okText: "On", fixText: "Turn on") { openSettings() }
-            }
-            .background(CBColors.card, in: RoundedRectangle(cornerRadius: CBRadius.m, style: .continuous))
-            Text("Press once and talk. From the button, Flow stops by itself when you go quiet; press again to stop sooner. You'll hear a tone at the start and end.")
-                .font(CBTypography.footnote)
-                .foregroundStyle(CBColors.muted)
+            sectionLabel("Start from anywhere")
+            Text("Dictate into any app, or talk to Obvee, without opening Collabute.")
+                .font(CBTypography.callout)
+                .foregroundStyle(CBColors.mutedStrong)
                 .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    /// iOS won't let an app in the background write the clipboard, but
-    /// Shortcuts may: a two-step shortcut on the Action Button copies.
-    private var actionButtonSetup: some View {
-        HStack(alignment: .top, spacing: CBSpacing.m) {
-            Image(systemName: "button.vertical.left.press")
-                .font(.cb(size: 15, weight: .medium))
-                .foregroundStyle(CBColors.accent)
-                .frame(width: 24)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Action Button").font(.cb(size: 14, weight: .semibold)).foregroundStyle(CBColors.fg)
-                Text("Add the \u{201C}Flow to Clipboard\u{201D} shortcut (Share › Shortcuts), then pick it in Settings › Action Button › Shortcut. Hold the button, talk, and stop talking: it's copied.")
-                    .font(.cb(size: 12))
-                    .foregroundStyle(CBColors.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let file = Bundle.main.url(forResource: "Flow to Clipboard", withExtension: "shortcut") {
-                    // The two-step shortcut, ready made: share it to Shortcuts.
-                    ShareLink(item: file) {
-                        Label("Add the shortcut", systemImage: "plus")
+            if micStatus != .granted || !activitiesOn {
+                VStack(spacing: 0) {
+                    if micStatus != .granted {
+                        checkRow("Flow needs the microphone", fixText: micStatus == .undetermined ? "Allow" : "Turn on") {
+                            if micStatus == .undetermined {
+                                Task {
+                                    _ = await AVAudioApplication.requestRecordPermission()
+                                    refreshSetup()
+                                }
+                            } else {
+                                openSettings()
+                            }
+                        }
                     }
-                    .font(.cb(size: 13, weight: .semibold))
-                    .buttonStyle(.borderedProminent)
-                    .tint(CBColors.accent)
-                    .foregroundStyle(CBColors.onAccent)
-                } else {
-                    Button("Open Shortcuts") {
-                        if let url = URL(string: "shortcuts://create-shortcut") { UIApplication.shared.open(url) }
+                    if micStatus != .granted && !activitiesOn { divider }
+                    if !activitiesOn {
+                        checkRow("Turn on Live Activities to see Flow from other apps", fixText: "Turn on") { openSettings() }
                     }
-                    .font(.cb(size: 13, weight: .semibold))
-                    .buttonStyle(.bordered)
-                    .tint(CBColors.accent)
                 }
+                .background(CBColors.card, in: RoundedRectangle(cornerRadius: CBRadius.m, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: CBRadius.m, style: .continuous).strokeBorder(CBColors.warning.opacity(0.35), lineWidth: 0.5))
             }
-            Spacer(minLength: 0)
+            FlowAnywhereCards()
         }
-        .padding(.horizontal, CBSpacing.l)
-        .padding(.vertical, CBSpacing.m)
     }
 
     private var divider: some View {
         Rectangle().fill(CBColors.hair).frame(height: 0.5).padding(.leading, 52)
     }
 
-    private func setupRow(_ symbol: String, _ title: String, _ detail: String) -> some View {
+    private func checkRow(_ title: String, fixText: String, fix: @escaping () -> Void) -> some View {
         HStack(spacing: CBSpacing.m) {
-            Image(systemName: symbol)
+            Image(systemName: "exclamationmark.triangle.fill")
                 .font(.cb(size: 15, weight: .medium))
-                .foregroundStyle(CBColors.accent)
+                .foregroundStyle(CBColors.warning)
                 .frame(width: 24)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.cb(size: 14, weight: .semibold)).foregroundStyle(CBColors.fg)
-                Text(detail).font(.cb(size: 12)).foregroundStyle(CBColors.muted)
-            }
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.cb(size: 14, weight: .medium))
+                .foregroundStyle(CBColors.fg)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-        }
-        .padding(.horizontal, CBSpacing.l)
-        .padding(.vertical, CBSpacing.m)
-    }
-
-    private func checkRow(_ title: String, ok: Bool, okText: String, fixText: String, fix: @escaping () -> Void) -> some View {
-        HStack(spacing: CBSpacing.m) {
-            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                .font(.cb(size: 15, weight: .medium))
-                .foregroundStyle(ok ? CBColors.success : CBColors.warning)
-                .frame(width: 24)
-            Text(title).font(.cb(size: 14, weight: .semibold)).foregroundStyle(CBColors.fg)
-            Spacer(minLength: 0)
-            if ok {
-                Text(okText).font(.cb(size: 12, weight: .medium)).foregroundStyle(CBColors.muted)
-            } else {
-                Button(fixText, action: fix)
-                    .font(.cb(size: 13, weight: .semibold))
-                    .buttonStyle(.borderedProminent)
-                    .tint(CBColors.accent)
-                    .foregroundStyle(CBColors.onAccent)
-            }
+            Button(fixText, action: fix)
+                .font(.cb(size: 13, weight: .semibold))
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(CBColors.accent)
+                .foregroundStyle(CBColors.onAccent)
         }
         .padding(.horizontal, CBSpacing.l)
         .padding(.vertical, CBSpacing.m)
