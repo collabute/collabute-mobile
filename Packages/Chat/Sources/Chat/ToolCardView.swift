@@ -314,7 +314,7 @@ struct ToolCardView: View {
 
     // MARK: - Helpers
 
-    static func humanize(_ value: String) -> String {
+    nonisolated static func humanize(_ value: String) -> String {
         // ALL_CAPS ("COMPLETED", "IN_PROGRESS") is a word, not camelCase.
         let source = value == value.uppercased() ? value.lowercased() : value
         var out = ""
@@ -326,7 +326,7 @@ struct ToolCardView: View {
         return trimmed.prefix(1).uppercased() + trimmed.dropFirst()
     }
 
-    static func prettyDate(_ value: String) -> String {
+    nonisolated static func prettyDate(_ value: String) -> String {
         // Unix seconds or milliseconds.
         if let number = Double(value), number > 1_000_000_000 {
             let date = Date(timeIntervalSince1970: number > 100_000_000_000 ? number / 1000 : number)

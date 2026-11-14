@@ -19,5 +19,6 @@ let package = Package(
                 .product(name: "Networking", package: "Networking"),
             ]
         ),
+        .testTarget(name: "ChatTests", dependencies: ["Chat"]),
     ]
 )

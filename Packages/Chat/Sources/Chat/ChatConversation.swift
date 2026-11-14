@@ -159,7 +159,7 @@ public final class ChatConversation {
         }
     }
 
-    static func message(for error: Error) -> String {
+    nonisolated static func message(for error: Error) -> String {
         if let error = error as? ChatStreamError { return error.userMessage }
         return UserFacingError.message(for: error)
     }

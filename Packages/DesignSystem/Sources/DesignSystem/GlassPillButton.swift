@@ -47,7 +47,7 @@ public struct GlassPillButton: View {
         .accessibilityValue(badge > 0 ? "\(badge) new" : "")
     }
 
-    static func defaultLabel(for symbol: String) -> String {
+    nonisolated static func defaultLabel(for symbol: String) -> String {
         let base = symbol.replacingOccurrences(of: ".fill", with: "")
         switch base {
         case "magnifyingglass": return "Search"
