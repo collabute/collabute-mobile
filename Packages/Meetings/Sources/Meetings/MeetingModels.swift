@@ -201,6 +201,7 @@ public struct TranscriptSegmentResponse: Codable, Sendable, Identifiable, Hashab
 /// getTranscription). Segments arrive in the order they were heard
 /// (sequence_number); that order is kept as is.
 public struct MeetingTranscriptResponse: Codable, Sendable, Hashable {
+    public let id: String?
     public let meetingId: String
     public let fullText: String
     public let segments: [TranscriptSegmentResponse]
@@ -210,11 +211,12 @@ public struct MeetingTranscriptResponse: Codable, Sendable, Hashable {
     public let confidence: Double?
 
     private enum CodingKeys: String, CodingKey {
-        case meetingId, fullText, segments, durationSeconds, wordCount, language, confidence
+        case id, meetingId, fullText, segments, durationSeconds, wordCount, language, confidence
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id)
         meetingId = try c.decode(String.self, forKey: .meetingId)
         fullText = try c.decodeIfPresent(String.self, forKey: .fullText) ?? ""
         durationSeconds = try c.decodeIfPresent(Double.self, forKey: .durationSeconds)

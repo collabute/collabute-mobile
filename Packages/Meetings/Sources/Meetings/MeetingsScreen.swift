@@ -96,6 +96,20 @@ public struct MeetingsScreen: View {
         .task(id: store.pendingDeepLinkMeetingId) {
             await openPendingDeepLink()
         }
+        .task(id: store.hasLiveMeeting) {
+            await refreshWhileLive()
+        }
+    }
+
+    /// No socket event says a live meeting was deleted (the Mac removes one
+    /// whose recording never started) or ended late (it retries the end call
+    /// for about 30 minutes), so recheck while any row says live.
+    private func refreshWhileLive() async {
+        while store.hasLiveMeeting {
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled else { return }
+            await store.refresh()
+        }
     }
 
     /// A meeting from a notification or link opens even when it isn't in the

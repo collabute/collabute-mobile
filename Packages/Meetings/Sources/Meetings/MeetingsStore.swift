@@ -31,6 +31,9 @@ public final class MeetingsStore {
     public let api: MeetingsAPI
     private var cacheOwner: String?
     private var items: [MeetingListItem] = []
+
+    /// A loaded row still says live.
+    var hasLiveMeeting: Bool { items.contains { $0.status == .inProgress } }
     private var nextPage = 2
     private var loadTask: Task<Void, Never>?
     private var refreshQueued = false
