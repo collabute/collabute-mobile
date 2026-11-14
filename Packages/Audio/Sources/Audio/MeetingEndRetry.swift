@@ -29,6 +29,37 @@ public enum MeetingEndRetry {
         }
     }
 
+    public enum Outcome: Equatable, Sendable {
+        case ended
+        /// Not retryable: the server already ended it, or never will.
+        case dropped
+        /// Out of retries; the next launch tries again.
+        case gaveUp
+    }
+
+    /// Calls `attempt` after each wait in `delays` (plus one right away when
+    /// `immediately`) until it succeeds or fails in a way retrying can't fix.
+    public static func run(
+        immediately: Bool,
+        sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+        attempt: () async throws -> Void
+    ) async -> Outcome {
+        var waits = delays
+        if immediately { waits.insert(.zero, at: 0) }
+        for wait in waits {
+            if wait > .zero { await sleep(wait) }
+            do {
+                try await attempt()
+                return .ended
+            } catch where !shouldRetry(after: error) {
+                return .dropped
+            } catch {
+                continue
+            }
+        }
+        return .gaveUp
+    }
+
     /// Runs `operation`, failing with `TimedOut` if it hasn't finished by
     /// `deadline`; a timeout never looks like success.
     public static func withDeadline<T: Sendable>(

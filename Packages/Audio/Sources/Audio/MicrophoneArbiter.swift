@@ -4,8 +4,8 @@ import Foundation
 /// Obvee voice agent. Exactly one holds it at a time, decided here, so the
 /// shared `AVAudioSession` is configured and torn down by one owner only.
 ///
-/// - A meeting recording is never interrupted by Flow or Obvee; they're
-///   refused while it runs.
+/// - A meeting recording is never interrupted, by Flow, Obvee or a second
+///   recording; they're refused while it runs.
 /// - A meeting recording takes the microphone from Flow or Obvee.
 /// - Flow and Obvee take it from each other (the latest press wins).
 @MainActor
@@ -50,7 +50,7 @@ public final class MicrophoneArbiter {
 
     static func decide(holder: Owner?, newcomer: Owner) -> Decision {
         guard let holder else { return .grant }
-        if holder == .meeting, newcomer != .meeting { return .refuse(holder) }
+        if holder == .meeting { return .refuse(holder) }
         return .preempt(holder)
     }
 
@@ -77,4 +77,27 @@ public final class MicrophoneArbiter {
         guard let lease, holder?.lease == lease else { return }
         holder = nil
     }
+}
+
+/// The one recording that may be starting, running or stopping, app-wide:
+/// two quick taps (or two entry points) must never create two meetings.
+@MainActor
+public final class RecordingSlot {
+    public static let shared = RecordingSlot()
+    private weak var owner: AnyObject?
+
+    public init() {}
+
+    /// True when `candidate` holds the slot (it was free, or already its).
+    public func claim(_ candidate: AnyObject) -> Bool {
+        if let owner, owner !== candidate { return false }
+        owner = candidate
+        return true
+    }
+
+    public func release(_ candidate: AnyObject) {
+        if owner === candidate { owner = nil }
+    }
+
+    public func isHeld(by candidate: AnyObject) -> Bool { owner === candidate }
 }

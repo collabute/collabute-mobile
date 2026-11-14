@@ -139,10 +139,6 @@ public final class RecordingSession: Identifiable {
     /// to the event (externalId) instead of being an ad-hoc quick start.
     public var calendarEvent: CalendarEvent?
 
-    /// The session that is starting, recording or stopping, app-wide: two
-    /// quick taps must never create two meetings.
-    private static weak var active: RecordingSession?
-
     public init(
         api: MeetingsAPI,
         tokenProvider: @escaping @Sendable () async -> String?,
@@ -160,11 +156,10 @@ public final class RecordingSession: Identifiable {
 
     public func start() async {
         guard state == .idle || state.isFailure else { return }
-        if let other = Self.active, other !== self {
+        guard RecordingSlot.shared.claim(self) else {
             state = .failed(message: "Another recording is already running.")
             return
         }
-        Self.active = self
         let attempt = UUID()
         startAttempt = attempt
         permissionDenied = false
@@ -298,6 +293,7 @@ public final class RecordingSession: Identifiable {
         // Owed an end from here on: if the app is killed mid-recording, the
         // next launch ends it.
         Self.pendingEnds.mark(meeting.id, pending: true)
+        Self.recordingIds.insert(meeting.id)
         startedAt = Date()
         activeSince = startedAt
         state = .recording
@@ -324,7 +320,7 @@ public final class RecordingSession: Identifiable {
         lease = nil
         startAttempt = nil
         state = .failed(message: message)
-        if Self.active === self { Self.active = nil }
+        RecordingSlot.shared.release(self)
     }
 
     // MARK: - Pause
@@ -397,7 +393,7 @@ public final class RecordingSession: Identifiable {
             MicrophoneArbiter.shared.release(lease)
             lease = nil
             state = .idle
-            if Self.active === self { Self.active = nil }
+            RecordingSlot.shared.release(self)
             return
         case .recording, .paused:
             break
@@ -433,6 +429,7 @@ public final class RecordingSession: Identifiable {
     }
 
     private func finishStop(save: Bool, meetingId id: String?) async {
+        if let id { Self.recordingIds.remove(id) }
         // The capture's stream ends after its last (partial) chunk; the pump
         // hands everything to the client before the backlog goes out.
         await captureService.stop()
@@ -457,7 +454,7 @@ public final class RecordingSession: Identifiable {
             state = .idle
             startedAt = nil
             accumulated = 0
-            if Self.active === self { Self.active = nil }
+            RecordingSlot.shared.release(self)
             recLog.info("discarded")
             return
         }
@@ -489,7 +486,7 @@ public final class RecordingSession: Identifiable {
                 state = .failed(message: "Couldn't finish saving this meeting. \(message)")
             }
         }
-        if Self.active === self { Self.active = nil }
+        RecordingSlot.shared.release(self)
     }
 
     // MARK: - Pending ends (app-wide)
@@ -497,14 +494,15 @@ public final class RecordingSession: Identifiable {
     private static var account = "default"
     private static var pendingEnds: PendingMeetingEnds { PendingMeetingEnds(account: account) }
     private static var retrying: Set<String> = []
+    /// Meetings being recorded in this process, never resumed as orphans.
+    private static var recordingIds: Set<String> = []
 
     /// Ends meetings an earlier run left in progress: a recording cut short
     /// because the app was killed, or a stop whose end call failed. Call at
     /// launch once signed in, and on every sign-in.
     public static func resumePendingMeetingEnds(accountId: String, api: MeetingsAPI) {
         account = accountId
-        let live = active?.meetingId
-        for meetingId in pendingEnds.load() where meetingId != live {
+        for meetingId in pendingEnds.load() where !recordingIds.contains(meetingId) {
             recLog.info("resuming end of meeting \(meetingId, privacy: .public)")
             retryEnd(meetingId: meetingId, api: api, immediately: true)
         }
@@ -515,27 +513,22 @@ public final class RecordingSession: Identifiable {
         let store = pendingEnds
         store.mark(meetingId, pending: true)
         Task { @MainActor in
-            defer { retrying.remove(meetingId) }
-            var waits = MeetingEndRetry.delays
-            if immediately { waits.insert(.zero, at: 0) }
-            for wait in waits {
-                try? await Task.sleep(for: wait)
-                do {
-                    _ = try await MeetingEndRetry.withDeadline(MeetingEndRetry.retryDeadline) {
-                        try await api.endMeeting(id: meetingId)
-                    }
-                    store.mark(meetingId, pending: false)
-                    recLog.info("ended meeting \(meetingId, privacy: .public) on retry")
-                    return
-                } catch where !MeetingEndRetry.shouldRetry(after: error) {
-                    store.mark(meetingId, pending: false)
-                    recLog.warning("meeting \(meetingId, privacy: .public) end not retryable; dropped")
-                    return
-                } catch {
-                    continue
+            let outcome = await MeetingEndRetry.run(immediately: immediately) {
+                _ = try await MeetingEndRetry.withDeadline(MeetingEndRetry.retryDeadline) {
+                    try await api.endMeeting(id: meetingId)
                 }
             }
-            recLog.error("gave up ending meeting \(meetingId, privacy: .public) for now; next launch retries")
+            retrying.remove(meetingId)
+            switch outcome {
+            case .ended:
+                store.mark(meetingId, pending: false)
+                recLog.info("ended meeting \(meetingId, privacy: .public) on retry")
+            case .dropped:
+                store.mark(meetingId, pending: false)
+                recLog.warning("meeting \(meetingId, privacy: .public) end not retryable; dropped")
+            case .gaveUp:
+                recLog.error("gave up ending meeting \(meetingId, privacy: .public) for now; next launch retries")
+            }
         }
     }
 
