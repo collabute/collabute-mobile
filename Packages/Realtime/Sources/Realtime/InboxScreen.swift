@@ -23,18 +23,15 @@ public struct InboxList: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
 
-            if store.items.isEmpty, !store.isLoading {
-                Text(store.error ?? (store.unreadOnly ? "Nothing unread." : "Nothing here yet."))
-                    .font(.cb(size: 14))
-                    .foregroundStyle(CBColors.muted)
+            if store.items.isEmpty {
+                emptyState
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, CBSpacing.xxl)
                     .listRowBackground(Color.clear)
             }
             ForEach(store.items) { item in
                 Button {
-                    Task { await store.markRead(item) }
-                    if let target = Self.target(for: item) { onOpen(target) }
+                    open(item)
                 } label: {
                     row(item)
                 }
@@ -47,9 +44,19 @@ public struct InboxList: View {
                 .swipeActions(edge: .leading) {
                     if !item.read {
                         Button { Task { await store.markRead(item) } } label: {
-                            Label("Read", systemImage: "envelope.open")
+                            Label("Mark as read", systemImage: "envelope.open")
                         }
                         .tint(CBColors.accent)
+                    }
+                }
+                .contextMenu {
+                    if !item.read {
+                        Button { Task { await store.markRead(item) } } label: {
+                            Label("Mark as read", systemImage: "envelope.open")
+                        }
+                    }
+                    Button(role: .destructive) { Task { await store.delete(item) } } label: {
+                        Label("Delete", systemImage: "trash")
                     }
                 }
             }
@@ -60,12 +67,42 @@ public struct InboxList: View {
         .onChange(of: store.unreadOnly) { _, _ in Task { await store.load() } }
     }
 
+    @ViewBuilder
+    private var emptyState: some View {
+        if store.isLoading {
+            ProgressView().tint(CBColors.muted)
+                .accessibilityLabel("Loading inbox")
+        } else if let error = store.error {
+            VStack(spacing: CBSpacing.s) {
+                Text("Couldn't load your inbox. \(error)")
+                    .font(.cb(size: 14))
+                    .foregroundStyle(CBColors.muted)
+                    .multilineTextAlignment(.center)
+                Button("Try again") { Task { await store.load() } }
+                    .font(.cb(size: 14, weight: .semibold))
+                    .foregroundStyle(CBColors.accent)
+                    .frame(minHeight: 44)
+                    .buttonStyle(.borderless)
+            }
+        } else {
+            Text(store.unreadOnly ? "Nothing unread." : "Nothing here yet.")
+                .font(.cb(size: 14))
+                .foregroundStyle(CBColors.muted)
+        }
+    }
+
+    private func open(_ item: InboxNotification) {
+        Task { await store.markRead(item) }
+        if let target = Self.target(for: item) { onOpen(target) }
+    }
+
     private func row(_ item: InboxNotification) -> some View {
         HStack(alignment: .top, spacing: CBSpacing.m) {
             Circle()
                 .fill(item.read ? Color.clear : CBColors.accent)
                 .frame(width: 8, height: 8)
                 .padding(.top, 6)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title)
                     .font(.cb(size: 14, weight: item.read ? .regular : .semibold))
@@ -85,6 +122,10 @@ public struct InboxList: View {
             Spacer(minLength: 0)
         }
         .padding(.vertical, CBSpacing.xs)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(item.read ? "" : "Unread")
+        .accessibilityHint(Self.target(for: item) == nil ? "" : "Opens it")
     }
 
     /// Where a notification leads: its meeting, or an https link.
