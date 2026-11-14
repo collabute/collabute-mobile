@@ -16,8 +16,11 @@ public struct FlowScreen: View {
     @State private var pressStartedFlow = false
     /// A quick tap started it: keep listening until the next tap.
     @State private var locked = false
-    @State private var level: CGFloat = 0
     @State private var copiedId: UUID?
+    @ScaledMetric(relativeTo: .title2) private var liveTextSize: CGFloat = 22
+    @ScaledMetric(relativeTo: .body) private var statusSize: CGFloat = 15
+    @ScaledMetric(relativeTo: .callout) private var rowTextSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption) private var hintSize: CGFloat = 12
     @State private var confirmClear = false
     @State private var micStatus = AVAudioApplication.shared.recordPermission
     @State private var activitiesOn = ActivityAuthorizationInfo().areActivitiesEnabled
@@ -63,12 +66,6 @@ public struct FlowScreen: View {
                 _ = await AVAudioApplication.requestRecordPermission()
             }
             refreshSetup()
-            // The orb follows the voice.
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(70))
-                let target = flow.phase == .listening ? CGFloat(min(flow.level * 1.6, 1)) : 0
-                withAnimation(.easeOut(duration: 0.12)) { level = target }
-            }
         }
         .onChange(of: scenePhase) { _, now in
             if now == .active { refreshSetup() }
@@ -108,22 +105,23 @@ public struct FlowScreen: View {
                 .accessibilityElement()
                 .accessibilityLabel(flow.phase.isActive ? "Stop Flow" : "Start Flow")
                 .accessibilityAddTraits(.isButton)
+                .accessibilityHint(flow.phase.isActive ? "Stops and copies what you said" : "Starts listening; activate again to stop and copy")
                 .accessibilityAction { Task { await flow.toggle() } }
 
             VStack(spacing: 4) {
                 Text(statusLine)
-                    .font(.cb(size: 15, weight: .semibold))
+                    .font(.cb(size: statusSize, weight: .semibold))
                     .foregroundStyle(statusColor)
                     .contentTransition(.opacity)
                 if flow.phase == .listening {
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
                         Text(elapsed)
-                            .font(.cbMono(size: 12))
+                            .font(.cbMono(size: hintSize))
                             .foregroundStyle(CBColors.muted)
                     }
                 } else {
                     Text(hint)
-                        .font(.cb(size: 12))
+                        .font(.cb(size: hintSize))
                         .foregroundStyle(CBColors.muted)
                 }
             }
@@ -136,15 +134,7 @@ public struct FlowScreen: View {
     private var orb: some View {
         let listening = flow.phase == .listening
         return ZStack {
-            // Two soft rings that breathe with the voice.
-            Circle()
-                .fill(CBColors.accent.opacity(listening ? 0.16 : 0.06))
-                .frame(width: 210, height: 210)
-                .scaleEffect(listening ? 0.9 + level * 0.35 : 0.86)
-            Circle()
-                .fill(CBColors.accent.opacity(listening ? 0.26 : 0.1))
-                .frame(width: 168, height: 168)
-                .scaleEffect(listening ? 0.92 + level * 0.22 : 0.9)
+            FlowOrbRings(flow: flow, listening: listening)
             Circle()
                 .fill(listening ? AnyShapeStyle(CBColors.accent) : AnyShapeStyle(LinearGradient(colors: [CBColors.pearl, CBColors.fg], startPoint: .top, endPoint: .bottom)))
                 .frame(width: 124, height: 124)
@@ -213,7 +203,7 @@ public struct FlowScreen: View {
         switch flow.phase {
         case .starting, .listening, .finishing:
             Text(flow.liveText.isEmpty ? "Start talking…" : flow.liveText)
-                .font(.cbDisplay(size: 22, weight: .regular))
+                .font(.cbDisplay(size: liveTextSize, weight: .regular))
                 .foregroundStyle(flow.liveText.isEmpty ? CBColors.muted : CBColors.fg)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(CBSpacing.l)
@@ -246,7 +236,7 @@ public struct FlowScreen: View {
             .foregroundStyle(CBColors.success)
 
             Text(text)
-                .font(.cbDisplay(size: 20, weight: .regular))
+                .font(.cbDisplay(size: liveTextSize - 2, weight: .regular))
                 .foregroundStyle(CBColors.fg)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -280,8 +270,10 @@ public struct FlowScreen: View {
                 sectionLabel("Recent")
                 Spacer()
                 Button("Clear") { confirmClear = true }
-                    .font(.cb(size: 12, weight: .medium))
+                    .font(.cb(size: hintSize, weight: .medium))
                     .foregroundStyle(CBColors.muted)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel("Clear recent dictations")
             }
             ForEach(groupedHistory, id: \.title) { group in
                 VStack(alignment: .leading, spacing: CBSpacing.s) {
@@ -318,7 +310,7 @@ public struct FlowScreen: View {
             HStack(alignment: .top, spacing: CBSpacing.m) {
                 VStack(alignment: .leading, spacing: CBSpacing.xs) {
                     Text(entry.text)
-                        .font(.cb(size: 14))
+                        .font(.cb(size: rowTextSize))
                         .foregroundStyle(CBColors.fg)
                         .lineLimit(3)
                         .multilineTextAlignment(.leading)
@@ -331,12 +323,14 @@ public struct FlowScreen: View {
                     .font(.cb(size: 13, weight: .medium))
                     .foregroundStyle(copiedId == entry.id ? CBColors.success : CBColors.muted)
                     .contentTransition(.symbolEffect(.replace))
+                    .accessibilityHidden(true)
             }
             .padding(.vertical, CBSpacing.m)
             .padding(.horizontal, CBSpacing.l)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityHint(copiedId == entry.id ? "Copied" : "Copies this dictation")
         .contextMenu {
             Button { flow.copy(entry) } label: { Label("Copy", systemImage: "doc.on.doc") }
             ShareLink(item: entry.text) { Label("Share", systemImage: "square.and.arrow.up") }
@@ -538,5 +532,46 @@ public struct FlowScreen: View {
         guard let started = flow.startedAtForDisplay else { return "" }
         let seconds = max(0, Int(Date.now.timeIntervalSince(started)))
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+/// The two soft rings that breathe with the voice. Only this view redraws
+/// with the level, at most 30 times a second and only while listening; with
+/// Reduce Motion the rings stay still.
+private struct FlowOrbRings: View {
+    let flow: FlowController
+    let listening: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var smoothed = Smoothed()
+
+    private final class Smoothed {
+        var value: CGFloat = 0
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !listening || reduceMotion)) { _ in
+            let level = currentLevel()
+            ZStack {
+                Circle()
+                    .fill(CBColors.accent.opacity(listening ? 0.16 : 0.06))
+                    .frame(width: 210, height: 210)
+                    .scaleEffect(listening ? 0.9 + level * 0.35 : 0.86)
+                Circle()
+                    .fill(CBColors.accent.opacity(listening ? 0.26 : 0.1))
+                    .frame(width: 168, height: 168)
+                    .scaleEffect(listening ? 0.92 + level * 0.22 : 0.9)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func currentLevel() -> CGFloat {
+        guard listening, !reduceMotion else {
+            smoothed.value = 0
+            return 0
+        }
+        let target = CGFloat(min(flow.level * 1.6, 1))
+        smoothed.value += (target - smoothed.value) * 0.35
+        return smoothed.value
     }
 }
