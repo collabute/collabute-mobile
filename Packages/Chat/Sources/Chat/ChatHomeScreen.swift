@@ -40,20 +40,24 @@ public struct ChatHomeScreen: View {
         let phase = CBDayPhase.current()
         let onField = conversation.messages.isEmpty && !conversation.isLoadingHistory
         VStack(spacing: 0) {
-            header(phase: phase, onField: onField)
-            if onField {
-                // Nothing said yet: Today and the starters sit just above the
-                // message box, not in the middle of the page.
-                VStack(alignment: .leading, spacing: 0) {
-                    Spacer(minLength: 0)
-                    starters
+            VStack(spacing: 0) {
+                header(phase: phase, onField: onField)
+                if onField {
+                    // Nothing said yet: Today and the starters sit just above the
+                    // message box, not in the middle of the page.
+                    VStack(alignment: .leading, spacing: 0) {
+                        Spacer(minLength: 0)
+                        starters
+                    }
+                    .padding(.horizontal, CBSpacing.page)
+                    .padding(.bottom, CBSpacing.m)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                } else {
+                    ChatThreadView(conversation: conversation, onConnect: onConnect)
                 }
-                .padding(.horizontal, CBSpacing.page)
-                .padding(.bottom, CBSpacing.m)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-            } else {
-                ChatThreadView(conversation: conversation, onConnect: onConnect)
             }
+            .contentShape(Rectangle())
+            .dismissesKeyboardOnTap()
             ChatNoticeBanner(conversation: conversation)
             ChatComposer(conversation: conversation, placeholder: "Ask Collabute…", onVoice: onObveeTap)
         }

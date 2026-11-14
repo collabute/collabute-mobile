@@ -61,6 +61,7 @@ public struct ChatThreadView: View {
                 .padding(.bottom, CBSpacing.l)
             }
             .scrollDismissesKeyboard(.interactively)
+            .dismissesKeyboardOnTap()
             .onScrollGeometryChange(for: Bool.self) { geo in
                 geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 80
             } action: { _, isAtBottom in
