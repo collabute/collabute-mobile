@@ -26,7 +26,7 @@ public struct PKCE: Sendable {
         return Data(bytes).base64URLEncodedString()
     }
 
-    private static func sha256Base64URL(_ input: String) -> String {
+    static func sha256Base64URL(_ input: String) -> String {
         let digest = SHA256.hash(data: Data(input.utf8))
         return Data(digest).base64URLEncodedString()
     }
