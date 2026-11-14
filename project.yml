@@ -31,9 +31,11 @@ settings:
     CLANG_ENABLE_MODULES: YES
     CLANG_ENABLE_OBJC_ARC: YES
     ENABLE_BITCODE: NO
-    # The widget extension must carry the same version as the app.
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "18"
+    # The widget extension must carry the same version as the app, so both
+    # targets read these from here. CURRENT_PROJECT_VERSION is the build
+    # number: raise it for every upload (App Store Connect rejects a repeat).
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "19"
 
 packages:
   DesignSystem:
@@ -82,13 +84,16 @@ targets:
         # Release → production backend).
         CBApiURL: $(COLLABUTE_API_URL)
         CBWsURL: $(COLLABUTE_WS_URL)
-        UILaunchScreen: {}
+        LSRequiresIPhoneOS: true
+        UILaunchScreen:
+          UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        # Recording a meeting, Flow and Obvee keep the microphone running when
+        # the screen locks. Pushes are alert-only, so no remote-notification mode.
         UIBackgroundModes:
           - audio
-          - remote-notification
-        NSMicrophoneUsageDescription: Collabute captures your meeting audio so it can transcribe, summarize, and extract tasks.
+        NSMicrophoneUsageDescription: Collabute uses the microphone to record and transcribe meetings you choose to capture, to turn your speech into text with Flow, and to talk with Obvee, your voice assistant.
         CFBundleURLTypes:
           - CFBundleURLName: com.collabute.mobile.oauth
             CFBundleURLSchemes:
@@ -183,6 +188,7 @@ targets:
         SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
         CODE_SIGN_STYLE: Automatic
         CODE_SIGNING_ALLOWED: YES
         CODE_SIGN_IDENTITY: "Apple Development"

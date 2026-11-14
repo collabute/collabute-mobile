@@ -1,9 +1,12 @@
-// Staging / TestFlight build — production-signed app against DEV backend (api-dev.collabute.ai).
+// Staging / internal TestFlight build: release-optimised, distribution-signed app
+// against the DEV backend (api-dev.collabute.ai). Never submit it for review.
 COLLABUTE_API_URL = https:/$()/api-dev.collabute.ai
 COLLABUTE_WS_URL = https:/$()/api-dev.collabute.ai
 
-// APNs production environment for TestFlight builds.
+// TestFlight builds always get production APNs tokens, so the DEV gateway must
+// set APNS_HOST=api.push.apple.com for pushes to reach them.
 APS_ENVIRONMENT = production
 
 SWIFT_OPTIMIZATION_LEVEL = -O
 SWIFT_COMPILATION_MODE = wholemodule
+VALIDATE_PRODUCT = YES
