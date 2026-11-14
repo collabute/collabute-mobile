@@ -51,7 +51,7 @@ public struct SessionExpiredSheet: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     notNowButton
-                    reauthButton.layoutPriority(1.5)
+                    reauthButton
                 }
                 VStack(spacing: 12) {
                     reauthButton

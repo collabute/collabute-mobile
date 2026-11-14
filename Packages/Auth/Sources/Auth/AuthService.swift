@@ -92,10 +92,17 @@ public final class AuthService: NSObject {
     private func performRestore() async {
         #if DEBUG
         // Debug builds only: CB_DEV_FAKE_SESSION=1 shows the signed-in UI with a
-        // placeholder user and no tokens, for looking at screens in the simulator.
-        if ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] == "1" {
+        // placeholder user and no tokens, for looking at screens in the simulator;
+        // =expired shows the same user with the session-expired prompt.
+        switch ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] {
+        case "1":
             state = .signedIn(AuthUser(id: "dev", email: "dev@collabute.ai", name: "Dev Preview"))
             return
+        case "expired":
+            state = .sessionExpired(AuthUser(id: "dev", email: "dev@collabute.ai", name: "Dev Preview"))
+            return
+        default:
+            break
         }
         #endif
         let stored: AuthTokens?
