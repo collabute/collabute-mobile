@@ -223,6 +223,8 @@ struct ConnectorsScreen: View {
                         .padding(.horizontal, 10)
                         .frame(height: 26)
                         .background(on ? CBColors.fg : CBColors.fg.opacity(0.06), in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.cbPress(scale: 0.94, pressedOpacity: 0.85))
                 .disabled(busy != nil)
@@ -416,6 +418,8 @@ private struct DisconnectButton: View {
                 }
             }
             .frame(width: 28, height: 28)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
         .disabled(busy)
@@ -449,6 +453,7 @@ private struct CaldavSheetView: View {
     @State private var working = false
     @State private var error: String?
     @State private var removing: String?
+    @State private var confirmRemove: CaldavAccount?
     @State private var reauthAccount: CaldavAccount?
     @State private var reauthPassword = ""
 
@@ -473,11 +478,22 @@ private struct CaldavSheetView: View {
                                 if removing == account.id {
                                     ProgressView()
                                 } else {
-                                    Button(role: .destructive) { remove(account) } label: { Image(systemName: "trash") }
+                                    Button(role: .destructive) { confirmRemove = account } label: { Image(systemName: "trash") }
                                         .buttonStyle(.borderless)
+                                        .accessibilityLabel("Remove \(account.email ?? account.username)")
                                 }
                             }
                         }
+                    }
+                    .confirmationDialog(
+                        "Remove this calendar account?",
+                        isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
+                        titleVisibility: .visible,
+                        presenting: confirmRemove
+                    ) { account in
+                        Button("Remove", role: .destructive) { remove(account) }
+                    } message: { _ in
+                        Text("Its meetings stop showing in Collabute until you connect it again.")
                     }
                 }
 

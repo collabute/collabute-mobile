@@ -221,6 +221,7 @@ struct SettingsTopBar: View {
     var body: some View {
         HStack {
             GlassPillButton(systemImage: "chevron.left", action: onBack)
+                .accessibilityLabel("Back")
             Spacer()
             Text(title)
                 .font(.cb(size: 15, weight: .semibold))
