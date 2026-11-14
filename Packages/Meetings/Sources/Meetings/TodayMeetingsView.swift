@@ -21,6 +21,8 @@ public struct TodayMeetingsView: View {
                     .font(CBTypography.caption)
                     .tracking(0.6)
                     .foregroundStyle(CBColors.mutedStrong)
+                    .accessibilityLabel("Today")
+                    .accessibilityAddTraits(.isHeader)
                 VStack(spacing: 0) {
                     ForEach(events) { event in
                         row(event)
@@ -37,7 +39,7 @@ public struct TodayMeetingsView: View {
     private func row(_ event: CalendarEvent) -> some View {
         HStack(spacing: CBSpacing.m) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(event.title.isEmpty ? "Untitled meeting" : event.title)
+                Text(title(event))
                     .font(.cb(size: 14, weight: .semibold))
                     .foregroundStyle(CBColors.fg)
                     .lineLimit(1)
@@ -60,6 +62,8 @@ public struct TodayMeetingsView: View {
                 }
                 .font(.cbMono(size: 11))
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(summary(event))
             Spacer(minLength: CBSpacing.s)
             if let url = event.joinURL {
                 Button { openURL(url) } label: {
@@ -69,24 +73,49 @@ public struct TodayMeetingsView: View {
                         .padding(.horizontal, CBSpacing.m)
                         .padding(.vertical, 6)
                         .background(CBColors.secondary, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Join \(title(event))")
             }
             Button { onRecord(event) } label: {
                 Image(systemName: "record.circle")
                     .font(.cb(size: 18, weight: .semibold))
                     .foregroundStyle(CBColors.record)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Record \(event.title)")
+            .accessibilityLabel("Record \(title(event))")
         }
-        .padding(.horizontal, CBSpacing.l)
-        .padding(.vertical, CBSpacing.m)
+        .padding(.leading, CBSpacing.l)
+        .padding(.trailing, CBSpacing.xs)
+        .padding(.vertical, CBSpacing.xs)
         .contextMenu {
-            Button(role: .destructive) { Task { await store.dismiss(event) } } label: {
+            Button { Task { await store.dismiss(event) } } label: {
                 Label("Hide from Today", systemImage: "eye.slash")
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "Hide from Today") { Task { await store.dismiss(event) } }
+    }
+
+    private func title(_ event: CalendarEvent) -> String {
+        event.title.isEmpty ? "Untitled meeting" : event.title
+    }
+
+    private func summary(_ event: CalendarEvent) -> String {
+        var parts = [title(event)]
+        if event.isHappeningNow {
+            parts.append("happening now")
+        } else {
+            parts.append("at \(event.startTime.formatted(date: .omitted, time: .shortened))")
+            if let until = Self.until(event.startTime) { parts.append(until) }
+        }
+        if !event.attendees.isEmpty { parts.append("\(event.attendees.count) people") }
+        if event.prep != nil { parts.append("prep ready") }
+        return parts.joined(separator: ", ")
     }
 
     static func until(_ date: Date) -> String? {
