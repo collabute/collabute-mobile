@@ -138,6 +138,15 @@ public final class FlowController {
         blockedInBackground = false
         pendingCopy = nil
         phase = .starting
+        let consent = await VoiceConsent.shared.request()
+        guard phase == .starting else { return }
+        guard consent == .granted else {
+            // In the background the intent opens Collabute and asks there.
+            blockedInBackground = consent == .needsForeground
+            phase = .idle
+            resolveWaiters(nil)
+            return
+        }
         FlowDiagnostics.note("start: app state \(UIApplication.shared.applicationState.rawValue), mic \(AVAudioApplication.shared.recordPermission.rawValue)")
         liveText = ""
         heardBefore = ""
