@@ -11,6 +11,8 @@ public struct ChatHomeScreen: View {
     var onInboxTap: (() -> Void)?
     var onObveeTap: (() -> Void)?
     @State private var showHistory = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private static let starters = [
         "What did we decide this week?",
@@ -52,6 +54,7 @@ public struct ChatHomeScreen: View {
             } else {
                 ChatThreadView(conversation: conversation, onConnect: onConnect)
             }
+            ChatNoticeBanner(conversation: conversation)
             ChatComposer(conversation: conversation, placeholder: "Ask Collabute…", onVoice: onObveeTap)
         }
         .background(alignment: .top) {
@@ -62,7 +65,7 @@ public struct ChatHomeScreen: View {
                 }
             }
             .ignoresSafeArea()
-            .animation(CBMotion.fast, value: onField)
+            .animation(reduceMotion ? nil : CBMotion.fast, value: onField)
         }
         .sheet(isPresented: $showHistory) {
             ChatHistorySheet(conversation: conversation)
@@ -87,7 +90,9 @@ public struct ChatHomeScreen: View {
                     .font(onField ? CBTypography.largeTitle : .cbDisplay(size: 22, weight: .medium))
                     .tracking(-0.4)
                     .foregroundStyle(onField ? phase.ink : CBColors.fg)
-                    .lineLimit(1)
+                    .lineLimit(onField ? 2 : 1)
+                    .minimumScaleFactor(0.7)
+                    .accessibilityAddTraits(.isHeader)
                 if onField {
                     Text("Ask across every meeting and connected tool.")
                         .font(CBTypography.subhead)
@@ -97,14 +102,11 @@ public struct ChatHomeScreen: View {
             Spacer()
             HStack(spacing: CBSpacing.s) {
                 if let onInboxTap {
-                    GlassPillButton(systemImage: "bell", badge: inboxBadge, action: onInboxTap)
-                        .accessibilityLabel(inboxBadge > 0 ? "Inbox, \(inboxBadge) unread" : "Inbox")
+                    GlassPillButton(systemImage: "bell", badge: inboxBadge, label: "Activity", action: onInboxTap)
                 }
-                GlassPillButton(systemImage: "clock.arrow.circlepath") { showHistory = true }
-                    .accessibilityLabel("Conversations")
+                GlassPillButton(systemImage: "clock.arrow.circlepath", label: "Conversations") { showHistory = true }
                 if !conversation.messages.isEmpty {
-                    GlassPillButton(systemImage: "square.and.pencil") { conversation.newChat() }
-                        .accessibilityLabel("New chat")
+                    GlassPillButton(systemImage: "square.and.pencil", label: "New chat") { conversation.newChat() }
                 }
             }
         }
@@ -123,9 +125,16 @@ public struct ChatHomeScreen: View {
                     Text(starter)
                         .font(.cb(size: 14, weight: .medium))
                         .foregroundStyle(CBColors.fg)
+                        .multilineTextAlignment(.leading)
                         .padding(.horizontal, CBSpacing.l)
                         .padding(.vertical, CBSpacing.m)
-                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: CBRadius.m))
+                        .frame(minHeight: 44)
+                        .background {
+                            if reduceTransparency {
+                                RoundedRectangle(cornerRadius: CBRadius.m, style: .continuous).fill(CBColors.cardElev)
+                            }
+                        }
+                        .glassEffect(reduceTransparency ? .identity : .regular.interactive(), in: .rect(cornerRadius: CBRadius.m))
                 }
                 .buttonStyle(.plain)
             }
@@ -147,6 +156,7 @@ struct ChatHistorySheet: View {
     @Bindable var conversation: ChatConversation
     @Environment(\.dismiss) private var dismiss
     @State private var renaming: ChatSessionSummary?
+    @State private var deleting: ChatSessionSummary?
     @State private var newTitle = ""
 
     var body: some View {
@@ -176,14 +186,22 @@ struct ChatHistorySheet: View {
                             }
                         }
                         .listRowBackground(session.id == conversation.conversationId ? CBColors.secondary : CBColors.card)
-                        .swipeActions {
-                            Button(role: .destructive) { Task { await conversation.delete(session) } } label: { Label("Delete", systemImage: "trash") }
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button(role: .destructive) { deleting = session } label: { Label("Delete", systemImage: "trash") }
                             Button { newTitle = session.title ?? ""; renaming = session } label: { Label("Rename", systemImage: "pencil") }
                                 .tint(CBColors.accent)
+                        }
+                        .contextMenu {
+                            Button { newTitle = session.title ?? ""; renaming = session } label: { Label("Rename", systemImage: "pencil") }
+                            Button(role: .destructive) { deleting = session } label: { Label("Delete", systemImage: "trash") }
                         }
                     }
                 } header: {
                     Text("Recent").font(CBTypography.caption).foregroundStyle(CBColors.mutedStrong)
+                } footer: {
+                    if conversation.sessions.isEmpty {
+                        Text("Conversations you have show up here.").font(.cb(size: 13)).foregroundStyle(CBColors.muted)
+                    }
                 }
             }
             .scrollContentBackground(.hidden)
@@ -203,7 +221,21 @@ struct ChatHistorySheet: View {
                     if let session = renaming { Task { await conversation.rename(session, to: newTitle) } }
                     renaming = nil
                 }
+                .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            .confirmationDialog(
+                "Delete \(deleting?.title ?? "this conversation")?",
+                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button("Delete", role: .destructive) {
+                    if let session = deleting { Task { await conversation.delete(session) } }
+                    deleting = nil
+                }
+            } message: {
+                Text("It's removed from every device.")
+            }
+            .overlay(alignment: .bottom) { ChatNoticeBanner(conversation: conversation) }
         }
     }
 }
@@ -230,6 +262,7 @@ public struct MeetingChatView: View {
                                 .foregroundStyle(CBColors.fgSoft)
                                 .padding(.horizontal, CBSpacing.m)
                                 .padding(.vertical, CBSpacing.s)
+                                .frame(minHeight: 44)
                                 .background(CBColors.card, in: RoundedRectangle(cornerRadius: CBRadius.s, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -237,6 +270,7 @@ public struct MeetingChatView: View {
                 }
                 .padding(.top, CBSpacing.l)
             ))
+            ChatNoticeBanner(conversation: conversation)
             ChatComposer(conversation: conversation, placeholder: "Ask about this meeting…", allowsMentions: false)
         }
         .task {
@@ -246,6 +280,40 @@ public struct MeetingChatView: View {
                 conversation.send(text)
             }
             #endif
+        }
+    }
+}
+
+/// A failure outside a turn (opening history, renaming, deleting), shown once
+/// above the message box and read out by VoiceOver.
+struct ChatNoticeBanner: View {
+    @Bindable var conversation: ChatConversation
+
+    var body: some View {
+        if let notice = conversation.notice {
+            HStack(alignment: .firstTextBaseline, spacing: CBSpacing.s) {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(CBColors.warning)
+                    .accessibilityHidden(true)
+                Text(notice).font(.cb(size: 13)).foregroundStyle(CBColors.fg)
+                Spacer(minLength: 0)
+                Button { conversation.notice = nil } label: {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                        .frame(width: 32, height: 32).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(CBColors.muted)
+                .accessibilityLabel("Dismiss")
+            }
+            .padding(.leading, CBSpacing.m)
+            .padding(.vertical, CBSpacing.xs)
+            .background(CBColors.cardElev, in: RoundedRectangle(cornerRadius: CBRadius.s, style: .continuous))
+            .padding(.horizontal, CBSpacing.m)
+            .padding(.bottom, CBSpacing.xs)
+            .onAppear { AccessibilityNotification.Announcement(notice).post() }
+            .task(id: notice) {
+                try? await Task.sleep(for: .seconds(6))
+                if conversation.notice == notice { conversation.notice = nil }
+            }
         }
     }
 }
