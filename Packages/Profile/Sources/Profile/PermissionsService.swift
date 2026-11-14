@@ -2,10 +2,11 @@ import Foundation
 import Observation
 import AVFoundation
 import UserNotifications
-import EventKit
-import Contacts
 
-/// Live read-through for each system permission the app needs.
+/// Live read-through for each system permission the app needs: the
+/// microphone for recording and notifications for reminders. The app reads
+/// no calendar or contacts on the phone (calendars come from connectors), so
+/// it never asks for them.
 /// Published properties drive the Permissions screen; `refresh()` re-polls
 /// system state after returning from iOS Settings.
 @Observable
@@ -19,8 +20,6 @@ public final class PermissionsService {
 
     public private(set) var microphone: Status = .notDetermined
     public private(set) var notifications: Status = .notDetermined
-    public private(set) var calendar: Status = .notDetermined
-    public private(set) var contacts: Status = .notDetermined
 
     public init() {
         refresh()
@@ -30,8 +29,6 @@ public final class PermissionsService {
 
     public func refresh() {
         microphone = Self.mappedMicrophone()
-        calendar   = Self.mappedCalendar()
-        contacts   = Self.mappedContacts()
         Task { await refreshNotifications() }
     }
 
@@ -48,9 +45,7 @@ public final class PermissionsService {
     // MARK: - Request
 
     public func requestMicrophone() async -> Bool {
-        let granted: Bool = await withCheckedContinuation { cont in
-            AVAudioApplication.requestRecordPermission { cont.resume(returning: $0) }
-        }
+        let granted = await AVAudioApplication.requestRecordPermission()
         microphone = granted ? .granted : .denied
         return granted
     }
@@ -67,30 +62,6 @@ public final class PermissionsService {
         }
     }
 
-    public func requestCalendar() async -> Bool {
-        let store = EKEventStore()
-        do {
-            let granted = try await store.requestFullAccessToEvents()
-            calendar = granted ? .granted : .denied
-            return granted
-        } catch {
-            calendar = .denied
-            return false
-        }
-    }
-
-    public func requestContacts() async -> Bool {
-        let store = CNContactStore()
-        do {
-            let granted = try await store.requestAccess(for: .contacts)
-            contacts = granted ? .granted : .denied
-            return granted
-        } catch {
-            contacts = .denied
-            return false
-        }
-    }
-
     // MARK: - Mapping helpers
 
     private static func mappedMicrophone() -> Status {
@@ -99,27 +70,6 @@ public final class PermissionsService {
         case .denied:        .denied
         case .undetermined:  .notDetermined
         @unknown default:    .notDetermined
-        }
-    }
-
-    private static func mappedCalendar() -> Status {
-        switch EKEventStore.authorizationStatus(for: .event) {
-        case .fullAccess, .authorized:  .granted
-        case .writeOnly:                .granted    // treat as granted for our usage
-        case .denied:                   .denied
-        case .notDetermined:            .notDetermined
-        case .restricted:               .restricted
-        @unknown default:               .notDetermined
-        }
-    }
-
-    private static func mappedContacts() -> Status {
-        switch CNContactStore.authorizationStatus(for: .contacts) {
-        case .authorized, .limited:  .granted
-        case .denied:                .denied
-        case .notDetermined:         .notDetermined
-        case .restricted:            .restricted
-        @unknown default:            .notDetermined
         }
     }
 }

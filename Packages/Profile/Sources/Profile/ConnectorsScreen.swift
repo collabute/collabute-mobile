@@ -267,7 +267,7 @@ struct ConnectorsScreen: View {
     private func disabledReason(_ connector: Connector) -> String? {
         if connector.isPremium {
             if entitlementFailed { return "Unavailable" }
-            if entitlement?.gates.canUsePremiumIntegrations == false { return "Upgrade" }
+            if entitlement?.gates.canUsePremiumIntegrations == false { return "Not on your plan" }
         }
         if connector.isOrgWide, permissions != nil, !isAdmin { return "Admin connects" }
         return nil
