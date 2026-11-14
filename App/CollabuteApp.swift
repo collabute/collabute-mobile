@@ -3,6 +3,7 @@ import Obvee
 import Routines
 import SwiftUI
 import UIKit
+import UserNotifications
 import DesignSystem
 import Auth
 import Networking
@@ -11,27 +12,70 @@ import Meetings
 import Profile
 import Realtime
 
+/// Everything that holds one account's data in memory. Replaced wholesale on
+/// sign-out and on an account switch, so the next account starts empty.
+@MainActor
+final class AccountStores {
+    let meetings: MeetingsStore
+    let chatHome: ChatConversation
+    let upcoming: UpcomingStore
+    let inbox: InboxStore
+    let routines: RoutinesStore
+    let jobs: JobsStore
+
+    init(apiClient: APIClient, meetingsAPI: MeetingsAPI, chatClient: ChatClient, chatAPI: ChatAPI) {
+        meetings = MeetingsStore(api: meetingsAPI)
+        chatHome = ChatConversation(scope: .home, client: chatClient, api: chatAPI)
+        upcoming = UpcomingStore(api: meetingsAPI)
+        inbox = InboxStore(client: apiClient)
+        routines = RoutinesStore(client: apiClient)
+        jobs = JobsStore(client: apiClient)
+    }
+
+    /// Realtime events and notification taps reach the current stores only.
+    func wire(_ center: CBNotificationCenter) {
+        center.onInboxNotification = { [weak inbox] item in inbox?.insert(item) }
+        center.onMeetingStatusChange = { [weak meetings] change in
+            meetings?.applyStatusChange(change)
+            Task { await meetings?.refresh() }
+        }
+        center.onMeetingOverviewCompleted = { [weak meetings] overview in
+            meetings?.applyOverviewCompleted(overview)
+            Task { await meetings?.refresh() }
+        }
+        center.onNavigate = { [weak meetings, weak upcoming] target in
+            switch target {
+            case .meeting(let id):
+                meetings?.openMeetingFromDeepLink(id: id)
+            case .recordEvent(let id, let title, let start, let end, let url):
+                upcoming?.pendingRecordEvent = upcoming?.event(id: id)
+                    ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url)
+            case .task, .inbox, .url:
+                // Tasks were removed from the app (as on desktop).
+                break
+            }
+        }
+    }
+}
+
 @main
 struct CollabuteApp: App {
     @UIApplicationDelegateAdaptor(CollabuteAppDelegate.self) private var appDelegate
 
     @State private var auth: AuthService
-    @State private var meetingsStore: MeetingsStore
-    @State private var chatHome: ChatConversation
+    @State private var stores: AccountStores
     @State private var notificationCenter: CBNotificationCenter
     @State private var realtime: RealtimeEventsClient
     @State private var pushService: PushService
     @State private var teamAPI: TeamAPI
     @State private var prefs: SettingsPrefs
-    @State private var pendingDeepLink: TapTarget?
-    @State private var activeCacheOwner: String?
+    /// The signed-in account (`user|cache owner`) the in-memory stores belong to.
+    @State private var activeAccount: String?
     @State private var signOutTask: Task<Void, Never>?
     @State private var flow: FlowController
-    @State private var upcoming: UpcomingStore
-    @State private var inbox: InboxStore
-    @State private var routines: RoutinesStore
-    @State private var jobs: JobsStore
     @State private var obvee: ObveeSession
+    private let apiClient: APIClient
+    private let meetingsAPI: MeetingsAPI
     private let chatClient: ChatClient
     private let chatAPI: ChatAPI
     private let makeRecordingSession: () -> RecordingSession
@@ -53,26 +97,29 @@ struct CollabuteApp: App {
         }()
 
         let auth = AuthService()
-        // Capture a weak ref to avoid a retain cycle: the APIClient lives for the
-        // app's lifetime, and its tokenProvider closure would otherwise strongly
-        // hold onto AuthService forever.
-        let apiClient = APIClient { [weak auth] in
-            await MainActor.run { auth?.currentAccessToken() }
+        // One token source for every client: refreshed first when it has
+        // expired, so a request after a suspension doesn't start with a 401.
+        // Weak: these clients live for the app's lifetime.
+        let tokenProvider: TokenProvider = { [weak auth] in
+            await auth?.validAccessToken()
         }
+        let apiClient = APIClient(
+            tokenProvider: tokenProvider,
+            unauthorizedHandler: { [weak auth] rejected in
+                await auth?.handleUnauthorized(rejectedToken: rejected) ?? .rejected
+            }
+        )
         let meetingsAPI = MeetingsAPI(client: apiClient)
-        let chatClient = ChatClient { [weak auth] in
-            await MainActor.run { auth?.currentAccessToken() }
-        }
-        let meetingsStore = MeetingsStore(api: meetingsAPI)
-        let upcoming = UpcomingStore(api: meetingsAPI)
+        let chatClient = ChatClient(tokenProvider: tokenProvider)
+        let chatAPI = ChatAPI(client: apiClient)
         UpcomingStore.registerNotificationCategory()
         let notificationCenter = CBNotificationCenter()
-        let realtime = RealtimeEventsClient(tokenProvider: { [weak auth] in
-            await MainActor.run { auth?.currentAccessToken() }
-        })
+        let realtime = RealtimeEventsClient(tokenProvider: tokenProvider)
         // PushService queries the prefs provider on every push, so toggling
         // a notification switch in Settings affects the next delivery without
         // any restart. `[prefs]` captures the class instance by reference.
+        // It becomes the notification delegate here, before launch finishes,
+        // so a tap that launches the app is not lost.
         let pushService = PushService(
             apiClient: apiClient,
             center: notificationCenter,
@@ -92,7 +139,9 @@ struct CollabuteApp: App {
         )
         let teamAPI = TeamAPI(client: apiClient)
         let flow = FlowController(api: FlowAPI(client: apiClient))
-        FlowDiagnostics.note("app launched, state \(UIApplication.shared.applicationState.rawValue)")
+        // Diagnostics write to disk synchronously: keep that off the first frame.
+        let launchState = UIApplication.shared.applicationState.rawValue
+        Task.detached(priority: .utility) { FlowDiagnostics.note("app launched, state \(launchState)") }
         // A Flow island left open by a run iOS suspended.
         FlowController.endStaleActivities(except: nil)
         // The Action Button, Control Center and Siri reach Flow through these.
@@ -163,24 +212,22 @@ struct CollabuteApp: App {
         }
         #endif
 
+        let stores = AccountStores(apiClient: apiClient, meetingsAPI: meetingsAPI, chatClient: chatClient, chatAPI: chatAPI)
+        stores.wire(notificationCenter)
+
         _auth = State(initialValue: auth)
-        _meetingsStore = State(initialValue: meetingsStore)
-        _chatHome = State(initialValue: ChatConversation(scope: .home, client: chatClient, api: ChatAPI(client: apiClient)))
-        self.chatAPI = ChatAPI(client: apiClient)
+        _stores = State(initialValue: stores)
         _notificationCenter = State(initialValue: notificationCenter)
         _realtime = State(initialValue: realtime)
         _pushService = State(initialValue: pushService)
         _teamAPI = State(initialValue: teamAPI)
         _prefs = State(initialValue: prefs)
         _flow = State(initialValue: flow)
-        _upcoming = State(initialValue: upcoming)
-        let inbox = InboxStore(client: apiClient)
-        _inbox = State(initialValue: inbox)
-        _routines = State(initialValue: RoutinesStore(client: apiClient))
-        _jobs = State(initialValue: JobsStore(client: apiClient))
-        let obvee = ObveeSession(api: ObveeAPI(client: apiClient) { [weak auth] in
-            await MainActor.run { auth?.currentAccessToken() }
-        })
+        self.apiClient = apiClient
+        self.meetingsAPI = meetingsAPI
+        self.chatClient = chatClient
+        self.chatAPI = chatAPI
+        let obvee = ObveeSession(api: ObveeAPI(client: apiClient, tokenProvider: tokenProvider))
         _obvee = State(initialValue: obvee)
         // The Action Button, Control Center and Siri reach Obvee through these.
         obvee.beforeConnect = { [weak auth] in
@@ -193,16 +240,12 @@ struct CollabuteApp: App {
             return obvee.blockedInBackground
         }
         ObveeIntentBridge.stop = { [obvee] in obvee.stop(reason: nil) }
-        notificationCenter.onInboxNotification = { [weak inbox] item in inbox?.insert(item) }
-        self.chatClient = chatClient
         // RecordingSession snapshots prefs at start-time; the closure here
         // reads the latest values at each new recording.
-        self.makeRecordingSession = { [weak auth, prefs] in
+        self.makeRecordingSession = { [prefs] in
             RecordingSession(
                 api: meetingsAPI,
-                tokenProvider: { [weak auth] in
-                    await MainActor.run { auth?.currentAccessToken() }
-                },
+                tokenProvider: tokenProvider,
                 optionsProvider: { [prefs] in
                     RecordingOptions(
                         autoTranscribe: prefs.autoTranscribe,
@@ -216,16 +259,6 @@ struct CollabuteApp: App {
             )
         }
 
-        // Fan-out hooks: realtime events update feature stores in place.
-        notificationCenter.onMeetingStatusChange = { [weak meetingsStore] change in
-            meetingsStore?.applyStatusChange(change)
-            Task { await meetingsStore?.refresh() }
-        }
-        notificationCenter.onMeetingOverviewCompleted = { [weak meetingsStore] overview in
-            meetingsStore?.applyOverviewCompleted(overview)
-            Task { await meetingsStore?.refresh() }
-        }
-
         // Bridge delegate → service so APNs callbacks flow through.
         CollabuteAppDelegate.pushService = pushService
     }
@@ -234,76 +267,59 @@ struct CollabuteApp: App {
         WindowGroup {
             RootView(
                 auth: auth,
-                meetingsStore: meetingsStore,
-                chatHome: chatHome,
+                meetingsStore: stores.meetings,
+                chatHome: stores.chatHome,
                 chatClient: chatClient,
                 chatAPI: chatAPI,
                 teamAPI: teamAPI,
                 notificationCenter: notificationCenter,
                 prefs: prefs,
                 flow: flow,
-                upcoming: upcoming,
-                inbox: inbox,
-                routines: routines,
-                jobs: jobs,
+                upcoming: stores.upcoming,
+                inbox: stores.inbox,
+                routines: stores.routines,
+                jobs: stores.jobs,
                 obvee: obvee,
                 makeRecordingSession: makeRecordingSession,
                 onSignOut: performSignOut
             )
                 .preferredColorScheme(prefs.preferredColorScheme)
                 .tint(prefs.accentColor)
-                // NOTE: `colorSchemeContrast` is read-only in SwiftUI — it
-                // reflects the iOS Accessibility setting. The `prefs.increaseContrast`
-                // toggle persists the user's preference, but applying
-                // contrast-sensitive rendering is a follow-up in DesignSystem
-                // (heavier borders, higher-opacity muted text).
-                .dynamicTypeSize(prefs.dynamicType ? .xSmall ... .accessibility3 : .large ... .large)
                 .onOpenURL { url in
                     #if DEBUG
                     if url.host == "dev", url.pathComponents.dropFirst().first == "meeting",
                        let id = url.pathComponents.last,
                        !id.isEmpty,
                        id.rangeOfCharacter(from: .alphanumerics.inverted) == nil {
-                        meetingsStore.openMeetingFromDeepLink(id: id)
+                        stores.meetings.openMeetingFromDeepLink(id: id)
                         return
                     }
                     #endif
-                    guard AuthService.isAuthCallbackURL(url) else { return }
-                    guard auth.isAwaitingCallback else { return }
-                    Task { @MainActor in
-                        let wasAwaitingCallback = auth.isAwaitingCallback
+                    // Only the callback of a sign-in in progress is honored; any
+                    // other collabute-mobile:// link is ignored.
+                    guard AuthService.isAuthCallbackURL(url), auth.isAwaitingCallback else { return }
+                    Task {
                         do {
                             try await auth.handleCallback(url: url)
                         } catch {
-                            // Surface so the login screen can render the error —
-                            // but only while an interactive sign-in is active.
-                            if wasAwaitingCallback {
-                                auth.markCallbackError(error)
-                            }
+                            auth.markCallbackError(error)
                         }
                     }
                 }
                 .onChange(of: auth.state) { _, newState in handleAuthChange(newState) }
                 .onChange(of: scenePhase) { _, newPhase in handleScenePhase(newPhase) }
+                .onChange(of: stores.inbox.unreadCount) { _, count in
+                    guard case .signedIn = auth.state else { return }
+                    Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) }
+                }
                 .task {
                     await auth.restore()
                     handleAuthChange(auth.state)
-                    notificationCenter.onNavigate = { [weak meetingsStore, weak upcoming] target in
-                        DispatchQueue.main.async {
-                            switch target {
-                            case .meeting(let id):
-                                meetingsStore?.openMeetingFromDeepLink(id: id)
-                            case .recordEvent(let id, let title, let start, let end, let url):
-                                upcoming?.pendingRecordEvent = upcoming?.event(id: id)
-                                    ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url)
-                            case .task, .inbox, .url:
-                                // Tasks were removed from the app (as on desktop).
-                                break
-                            }
-                        }
-                    }
-                    let stream = realtime.events()
-                    for await event in stream {
+                }
+                .task {
+                    // One subscription for the app's lifetime: the stream stays
+                    // open across disconnects, sign-outs and reconnects.
+                    for await event in realtime.events() {
                         notificationCenter.ingest(event)
                     }
                 }
@@ -315,34 +331,31 @@ struct CollabuteApp: App {
     private func handleAuthChange(_ newState: AuthState) {
         switch newState {
         case .signedIn(let user):
-            updateCacheOwner(user)
+            beginAccount(user)
             #if DEBUG
             // The fake preview session has no tokens: skip sockets and the push prompt.
             if ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] == "1" { return }
             #endif
             flow.warmUp()
-            Task { await upcoming.load() }
-            Task { await inbox.refreshCount() }
+            let stores = stores
+            Task { await stores.upcoming.load() }
+            Task { await stores.inbox.refreshCount() }
             Task {
-                await realtime.connect()
+                if scenePhase != .background { await realtime.connect() }
                 await pushService.requestAndRegister()
             }
         case .signedOut:
-            activeCacheOwner = nil
+            realtime.disconnect()
+            notificationCenter.clearAll()
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
-            Task {
-                realtime.disconnect()
-                notificationCenter.clearAll()
-            }
+            if activeAccount != nil { endAccount() }
         case .sessionExpired:
-            activeCacheOwner = nil
+            // The account is kept until the next sign-in shows whether it changed.
+            realtime.disconnect()
+            notificationCenter.clearAll()
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
-            Task {
-                realtime.disconnect()
-                notificationCenter.clearAll()
-            }
         case .signingIn:
             break
         }
@@ -352,26 +365,44 @@ struct CollabuteApp: App {
         // Back in front: copy what the Action Button couldn't.
         if phase == .active { flow.copyPending() }
         guard case .signedIn = auth.state else { return }
-        if phase == .active {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] == "1" { return }
+        #endif
+        switch phase {
+        case .active:
+            let stores = stores
             Task { await realtime.connect() }
-            Task { await upcoming.load() }
+            Task { await stores.upcoming.load() }
+            Task { await stores.inbox.refreshCount() }
             flow.warmUp()
+        case .background:
+            // iOS suspends the app shortly; a socket left open would look
+            // connected on return while it is dead. Push covers the gap.
+            realtime.disconnect()
+        default:
+            break
         }
     }
 
     private func performSignOut() async {
         guard signOutTask == nil else { return }
+        let pushService = pushService
         let task = Task { @MainActor in
-            do {
-                try await pushService.unregister()
-            } catch {
-                // Keep the APNs token persisted for a later retry; logout must
-                // still clear local credentials on user request.
+            // Tell the gateway to stop pushing to this device while the
+            // session can still authenticate. Bounded, so a dead network
+            // never holds sign-out hostage; on failure the token stays
+            // persisted and the next account's registration rebinds it.
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { try? await pushService.unregister() }
+                group.addTask { try? await Task.sleep(for: .seconds(5)) }
+                await group.next()
+                group.cancelAll()
             }
+            realtime.disconnect()
+            obvee.stop(reason: nil)
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
-            activeCacheOwner = nil
-            flow.reset()
+            endAccount()
             auth.signOut()
         }
         signOutTask = task
@@ -379,14 +410,33 @@ struct CollabuteApp: App {
         signOutTask = nil
     }
 
-    private func updateCacheOwner(_ user: AuthUser) {
+    private func beginAccount(_ user: AuthUser) {
         let owner = user.organizationId ?? user.id
-        if let activeCacheOwner, activeCacheOwner != owner {
+        let account = "\(user.id)|\(owner)"
+        if let activeAccount, activeAccount != account {
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
+            endAccount()
         }
-        activeCacheOwner = owner
-        meetingsStore.setCacheOwner(owner)
+        activeAccount = account
+        stores.meetings.setCacheOwner(owner)
+    }
+
+    /// Drops everything the previous account left in this process and on the
+    /// device outside the Keychain: in-memory stores, dictation history,
+    /// delivered and scheduled notifications, and the badge.
+    private func endAccount() {
+        activeAccount = nil
+        flow.reset()
+        flow.clearHistory()
+        notificationCenter.clearAll()
+        let fresh = AccountStores(apiClient: apiClient, meetingsAPI: meetingsAPI, chatClient: chatClient, chatAPI: chatAPI)
+        fresh.wire(notificationCenter)
+        stores = fresh
+        let center = UNUserNotificationCenter.current()
+        center.removeAllDeliveredNotifications()
+        center.removeAllPendingNotificationRequests()
+        Task { try? await center.setBadgeCount(0) }
     }
 
     private func clearFeatureSnapshots() {

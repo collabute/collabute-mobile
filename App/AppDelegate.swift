@@ -8,9 +8,7 @@ import Realtime
 final class CollabuteAppDelegate: NSObject, UIApplicationDelegate {
 
     /// Set by `CollabuteApp` once the state-driven `PushService` is alive.
-    /// `nonisolated(unsafe)` is accurate: writes happen on main during app
-    /// init; reads happen on main inside the delegate callbacks.
-    nonisolated(unsafe) static weak var pushService: PushService?
+    @MainActor static weak var pushService: PushService?
 
     func application(
         _ application: UIApplication,
@@ -23,17 +21,13 @@ final class CollabuteAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
     ) {
-        Task { @MainActor in
-            await Self.pushService?.didRegister(deviceToken: deviceToken)
-        }
+        Task { await Self.pushService?.didRegister(deviceToken: deviceToken) }
     }
 
     func application(
         _ application: UIApplication,
         didFailToRegisterForRemoteNotificationsWithError error: Error
     ) {
-        Task { @MainActor in
-            Self.pushService?.didFailToRegister(error: error)
-        }
+        Self.pushService?.didFailToRegister(error: error)
     }
 }
