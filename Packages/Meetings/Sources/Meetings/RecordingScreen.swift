@@ -18,6 +18,8 @@ public struct RecordingScreen: View {
             backgroundGradient
             content
         }
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
         .task { if session.state == .idle { await session.start() } }
         .onChange(of: session.state) { _, newValue in
             if case .finished = newValue { dismiss() }
@@ -410,10 +412,10 @@ private struct LiveTranscriptView: View {
                             .padding(.vertical, 16)
                     }
                 }
+                .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .scrollTargetLayout()
             }
-            .contentMargins(.horizontal, 24, for: .scrollContent)
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom)
             .scrollIndicators(.hidden)
