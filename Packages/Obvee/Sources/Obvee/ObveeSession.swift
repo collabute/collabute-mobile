@@ -109,6 +109,13 @@ public final class ObveeSession {
     public func start() async {
         guard !phase.isLive else { return }
         blockedInBackground = false
+        let consent = await VoiceConsent.shared.request()
+        guard !phase.isLive else { return }
+        guard consent == .granted else {
+            // In the background the intent opens Collabute and asks there.
+            blockedInBackground = consent == .needsForeground
+            return
+        }
         phase = .connecting
         heard = ""
         said = ""
@@ -214,6 +221,20 @@ public final class ObveeSession {
                 await self?.meter()
             }
         })
+    }
+
+    /// Sign-out: ends any conversation and forgets what was heard and said
+    /// and which conversation the next turn would continue.
+    public func reset() {
+        if phase.isLive { end(nil) }
+        heard = ""
+        said = ""
+        conversationId = nil
+        runningResponse = ""
+        cancelledResponse = ""
+        blockedInBackground = false
+        resetTurnState()
+        phase = .idle
     }
 
     /// Ends the conversation now.
