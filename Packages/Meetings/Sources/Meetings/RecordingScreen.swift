@@ -176,7 +176,13 @@ public struct RecordingScreen: View {
             LiveTranscriptView(session: session)
                 .padding(.bottom, 12)
             controls
-                .padding(.bottom, 32)
+                .padding(.bottom, 14)
+            Text("Let everyone know they're being recorded.")
+                .font(.cb(size: 12))
+                .foregroundStyle(CBColors.muted)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 16)
         }
     }
 

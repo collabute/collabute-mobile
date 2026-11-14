@@ -168,6 +168,20 @@ public final class RecordingSession: Identifiable {
         activeSince = nil
         state = .preparing
 
+        // 0. The voice disclosure, before anything else happens.
+        let consent = await VoiceConsent.shared.request()
+        guard startAttempt == attempt else { return }
+        switch consent {
+        case .granted:
+            break
+        case .declined:
+            failStart("Recording needs your OK to send the meeting's audio to Collabute and its AI and transcription providers.")
+            return
+        case .needsForeground:
+            failStart("Open Collabute to start recording.")
+            return
+        }
+
         let options = optionsProvider()
         activeOptions = options
         recLog.info("start autoTranscribe=\(options.autoTranscribe) diarize=\(options.diarize) hiFi=\(options.hiFi)")
