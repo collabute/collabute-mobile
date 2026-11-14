@@ -35,15 +35,19 @@ struct RootView: View {
     var obvee: ObveeSession
     var makeRecordingSession: () -> RecordingSession
     var onSignOut: @MainActor () async -> Void
-    @State private var selection: AppTab = Self.initialSelection()
+    @SceneStorage("rootTab") private var selection: AppTab = Self.initialSelection()
     #if DEBUG
     private static var devFlowRan = false
     #endif
     @State private var recordingSession: RecordingSession?
     @State private var showInbox = false
     @State private var showObvee = false
+    /// "Not now" on the expired-session sheet: keep browsing, with a banner
+    /// to sign back in.
+    @State private var expiredSheetDismissed = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static func initialSelection() -> AppTab {
         #if DEBUG
@@ -59,31 +63,64 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            switch auth.state {
-            case .signedOut, .signingIn:
+            // One `mainTabs` for signed-in and expired, so an expired session
+            // keeps every tab's navigation and scroll state underneath.
+            if isSignedOut {
                 LoginScreen(auth: auth)
                     .transition(.opacity)
-
-            case .signedIn:
+            } else {
                 mainTabs
                     .transition(.opacity)
-
-            case .sessionExpired:
-                mainTabs
                     .overlay(alignment: .bottom) {
-                        Color.black.opacity(0.55)
-                            .ignoresSafeArea()
-                            .overlay(alignment: .bottom) {
-                                SessionExpiredSheet(
-                                    onDismiss: { /* keep UI but block actions until re-auth */ },
-                                    onReauth: { Task { await auth.login() } }
-                                )
-                            }
-                            .transition(.opacity)
+                        if isExpired, !expiredSheetDismissed {
+                            Color.black.opacity(0.55)
+                                .ignoresSafeArea()
+                                .accessibilityHidden(true)
+                                .overlay(alignment: .bottom) {
+                                    SessionExpiredSheet(
+                                        onDismiss: { expiredSheetDismissed = true },
+                                        onReauth: { Task { await auth.login() } }
+                                    )
+                                    .accessibilityAddTraits(.isModal)
+                                }
+                                .transition(.opacity)
+                        }
+                    }
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if isExpired, expiredSheetDismissed { expiredBanner }
                     }
             }
         }
-        .animation(CBMotion.settle, value: stateKey)
+        .animation(reduceMotion ? nil : CBMotion.settle, value: stateKey)
+        .onChange(of: stateKey) { _, _ in expiredSheetDismissed = false }
+    }
+
+    private var isSignedOut: Bool {
+        switch auth.state {
+        case .signedOut, .signingIn: return true
+        case .signedIn, .sessionExpired: return false
+        }
+    }
+
+    private var isExpired: Bool {
+        if case .sessionExpired = auth.state { return true }
+        return false
+    }
+
+    private var expiredBanner: some View {
+        HStack(spacing: CBSpacing.s) {
+            Image(systemName: "clock").foregroundStyle(CBColors.warning).accessibilityHidden(true)
+            Text("You're signed out. Changes won't be saved.")
+                .font(.cb(size: 13))
+                .foregroundStyle(CBColors.fg)
+            Spacer(minLength: 0)
+            Button("Sign in") { Task { await auth.login() } }
+                .font(.cb(size: 13, weight: .semibold))
+                .foregroundStyle(CBColors.accent)
+                .frame(minHeight: 44)
+        }
+        .padding(.horizontal, CBSpacing.page)
+        .background(CBColors.cardElev)
     }
 
     private var mainTabs: some View {
@@ -143,7 +180,7 @@ struct RootView: View {
         .onChange(of: selection) { old, newTab in
             if newTab == .record {
                 recordingSession = makeRecordingSession()
-                withAnimation(CBMotion.fast) { selection = old }
+                withAnimation(reduceMotion ? nil : CBMotion.fast) { selection = old == .record ? .chat : old }
                 return
             }
             switch newTab {
@@ -157,6 +194,13 @@ struct RootView: View {
         }
         .fullScreenCover(isPresented: $showObvee) {
             ObveeView(session: obvee)
+        }
+        // A meeting opened from a notification, the inbox or a link lands on
+        // the Meetings tab from wherever the user is.
+        .onChange(of: meetingsStore.pendingDeepLinkMeetingId) { _, id in
+            guard id != nil else { return }
+            showInbox = false
+            selection = .meetings
         }
         .onChange(of: upcoming.pendingRecordEvent) { _, event in
             guard let event else { return }
@@ -225,7 +269,9 @@ struct RootView: View {
             meetingsStore.openMeetingFromDeepLink(id: id)
         case .url(let url):
             openURL(url)
-        default:
+        case .recordEvent(let id, let title, let start, let end, let url):
+            record(upcoming.event(id: id) ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url))
+        case .task, .inbox:
             break
         }
     }
