@@ -1,0 +1,40 @@
+name: iOS build and tests
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build app and run package tests
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned XcodeGen
+        run: echo "XCODEGEN=$(scripts/install-xcodegen.sh)" >> "$GITHUB_ENV"
+
+      - name: Build and test
+        run: scripts/test.sh
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results
+          path: build/test-results
+          retention-days: 7
+          if-no-files-found: ignore
