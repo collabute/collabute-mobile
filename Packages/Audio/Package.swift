@@ -21,7 +21,10 @@ let package = Package(
         ),
         .testTarget(
             name: "AudioTests",
-            dependencies: ["Audio"]
+            dependencies: [
+                "Audio",
+                .product(name: "SocketIO", package: "socket.io-client-swift"),
+            ]
         ),
     ]
 )

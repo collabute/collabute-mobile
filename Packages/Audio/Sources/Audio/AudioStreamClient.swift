@@ -52,6 +52,7 @@ public final class AudioStreamClient {
     static let offlineBufferChunks = 360
     static let maxAttemptsBeforeFirstConnect = 5
     static let maxAuthRejections = 5
+    static let connectTimeoutSeconds: Double = 10
     static let ackTimeoutSeconds: Double = 15
     /// A stop waits at most this long for a dropped link to come back…
     static let handoverReconnectWait: Duration = .seconds(6)
@@ -75,6 +76,7 @@ public final class AudioStreamClient {
     private var authRejections = 0
     private var joinRetries = 0
     private var finishing = false
+    private var handingOver = false
 
     private var queue = ChunkDeliveryQueue(capacity: offlineBufferChunks)
     private let batchSize = 5
@@ -161,9 +163,27 @@ public final class AudioStreamClient {
 
     // MARK: - Connection
 
+    /// The gateway accepts the upgrade only with a Bearer header; the token
+    /// is fixed per manager, so every attempt builds a new one (no built-in
+    /// reconnects).
+    nonisolated static func socketConfig(token: String) -> SocketIOClientConfiguration {
+        [
+            .forceWebsockets(true),
+            .reconnects(false),
+            .extraHeaders(["Authorization": "Bearer \(token)"]),
+            .compress,
+            .log(false),
+        ]
+    }
+
+    /// 1, 2, 4, then 5 s between attempts.
+    nonisolated static func reconnectDelay(attempt: Int) -> Duration {
+        .seconds(min(5, 1 << min(max(attempt - 1, 0), 3)))
+    }
+
     private func openSocket() async {
         let token = await tokenProvider()
-        guard !finishing else { return }
+        guard !finishing || handingOver, socket == nil else { return }
         guard let token, !token.isEmpty else {
             giveUp("Not signed in")
             return
@@ -171,26 +191,18 @@ public final class AudioStreamClient {
         generation += 1
         joined = false
         joinRetries = 0
-        let manager = SocketManager(
-            socketURL: wsBaseURL,
-            config: [
-                .forceWebsockets(true),
-                .reconnects(true),
-                .reconnectAttempts(-1),
-                .reconnectWait(1),
-                .reconnectWaitMax(5),
-                .compress,
-                .log(false),
-            ]
-        )
+        let manager = SocketManager(socketURL: wsBaseURL, config: Self.socketConfig(token: token))
         let socket = manager.socket(forNamespace: "/ws")
         self.manager = manager
         self.socket = socket
         installHandlers(socket, generation: generation)
         audioWsLog.info("connecting meeting=\(self.meetingId, privacy: .public)")
-        // The meeting service reads handshake.auth.token; websocket-only, so
-        // it never travels in a polling URL.
-        socket.connect(withPayload: ["token": token])
+        // The gateway checks the header; the meeting service then reads
+        // handshake.auth.token. Websocket-only, so it never travels in a URL.
+        let attempt = generation
+        socket.connect(withPayload: ["token": token], timeoutAfter: Self.connectTimeoutSeconds) { [weak self] in
+            Task { @MainActor in self?.connectionLost(attempt, reason: "connect timeout") }
+        }
     }
 
     private func tearDown() {
@@ -233,14 +245,11 @@ public final class AudioStreamClient {
         }
         socket.on(clientEvent: .disconnect) { [weak self] data, _ in
             let reason = (data.first as? String) ?? "unknown"
-            Task { @MainActor in self?.onDisconnect(generation, reason: reason) }
+            Task { @MainActor in self?.connectionLost(generation, reason: reason) }
         }
         socket.on(clientEvent: .error) { [weak self] data, _ in
             let message = (data.first as? String) ?? "Socket error"
             Task { @MainActor in self?.onSocketError(generation, message: message) }
-        }
-        socket.on(clientEvent: .reconnectAttempt) { [weak self] _, _ in
-            Task { @MainActor in self?.onReconnectAttempt(generation) }
         }
         socket.on(WSEvents.Server.transcriptRealtime) { [weak self] data, _ in
             guard let payload = data.first as? [String: Any], let segment = Self.decodeTranscript(payload) else {
@@ -309,36 +318,35 @@ public final class AudioStreamClient {
         }
     }
 
-    private func onDisconnect(_ generation: Int, reason: String) {
+    /// The socket dropped or never opened: start over on a new socket with a
+    /// fresh token after a short wait.
+    private func connectionLost(_ generation: Int, reason: String) {
         guard generation == self.generation else { return }
         joined = false
         queue.requeueInFlight()
         publishQueueState()
-        audioWsLog.info("socket disconnected: \(reason, privacy: .public)")
-        guard !finishing, !isGivenUp else { return }
+        audioWsLog.info("socket lost: \(reason, privacy: .public)")
+        tearDown()
+        guard !isGivenUp, !finishing || handingOver else { return }
+        reconnectAttempts += 1
+        if !hasConnected, reconnectAttempts > Self.maxAttemptsBeforeFirstConnect {
+            giveUp("Couldn't reach Collabute")
+            return
+        }
         connectionState = .reconnecting(attempt: reconnectAttempts)
-        // A server-side disconnect isn't retried by the client by itself.
-        if reason == "io server disconnect" {
-            tearDown()
-            Task { await openSocket() }
+        let next = self.generation
+        let delay = Self.reconnectDelay(attempt: reconnectAttempts)
+        Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, self.generation == next else { return }
+            await self.openSocket()
         }
     }
 
     private func onSocketError(_ generation: Int, message: String) {
         guard generation == self.generation else { return }
         audioWsLog.error("socket error: \(message, privacy: .public)")
-        if !hasConnected, reconnectAttempts >= Self.maxAttemptsBeforeFirstConnect {
-            giveUp("Couldn't reach Collabute")
-        }
-    }
-
-    private func onReconnectAttempt(_ generation: Int) {
-        guard generation == self.generation, !finishing else { return }
-        reconnectAttempts += 1
-        connectionState = .reconnecting(attempt: reconnectAttempts)
-        if !hasConnected, reconnectAttempts > Self.maxAttemptsBeforeFirstConnect {
-            giveUp("Couldn't reach Collabute")
-        }
+        if socket?.status != .connected { connectionLost(generation, reason: "error") }
     }
 
     // MARK: - Delivery
@@ -407,6 +415,8 @@ public final class AudioStreamClient {
     /// everything waiting and wait for the acks, all within one cap.
     private func handOverBacklog() async {
         guard !queue.isEmpty, !isGivenUp else { return }
+        handingOver = true
+        defer { handingOver = false }
         let clock = ContinuousClock()
         let start = clock.now
         let reconnectBy = start + Self.handoverReconnectWait
