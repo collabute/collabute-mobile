@@ -13,6 +13,7 @@ xcuserdata/
 Packages/*/.build/
 Packages/*/.swiftpm/
 Package.resolved
+!Config/Package.resolved
 
 # macOS
 .DS_Store
