@@ -1,4 +1,5 @@
 import ActivityKit
+import Audio
 import AVFoundation
 import FlowShared
 import Foundation
@@ -60,15 +61,12 @@ public final class FlowController {
     private var heardBefore = ""
     private var reopenCount = 0
     private var lastActivityUpdate = Date.distantPast
-    private var finishWaiter: CheckedContinuation<String?, Never>?
+    private var finishWaiter: (id: UUID, continuation: CheckedContinuation<String?, Never>)?
     private var safetyStop: Task<Void, Never>?
+    private var microphone: MicrophoneArbiter.Lease?
 
     private static let maxReopens = 3
     private static let maxDuration: Duration = .seconds(10 * 60)
-    /// Auto-stop: quiet this long after words were heard ends the dictation.
-    private static let quietAfterSpeech: TimeInterval = 2.5
-    /// Auto-stop: nothing heard at all for this long gives up.
-    private static let quietBeforeSpeech: TimeInterval = 8
     private var lastHeardAt = Date.now
     private var quietStop: Task<Void, Never>?
 
@@ -87,8 +85,7 @@ public final class FlowController {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self, self.phase == .listening else { return }
                 let quiet = Date.now.timeIntervalSince(self.lastHeardAt)
-                let heardWords = !self.liveText.trimmingCharacters(in: .whitespaces).isEmpty
-                if quiet >= (heardWords ? Self.quietAfterSpeech : Self.quietBeforeSpeech) {
+                if FlowAutoStop.shouldStop(quietFor: quiet, heard: self.liveText) {
                     FlowDiagnostics.note("auto-stop after \(String(format: "%.1f", quiet))s quiet")
                     // Not cancelled by stop(): its final wait must run.
                     self.quietStop = nil
@@ -141,6 +138,15 @@ public final class FlowController {
         blockedInBackground = false
         pendingCopy = nil
         phase = .starting
+        let consent = await VoiceConsent.shared.request()
+        guard phase == .starting else { return }
+        guard consent == .granted else {
+            // In the background the intent opens Collabute and asks there.
+            blockedInBackground = consent == .needsForeground
+            phase = .idle
+            resolveWaiters(nil)
+            return
+        }
         FlowDiagnostics.note("start: app state \(UIApplication.shared.applicationState.rawValue), mic \(AVAudioApplication.shared.recordPermission.rawValue)")
         liveText = ""
         heardBefore = ""
@@ -150,15 +156,34 @@ public final class FlowController {
         // An audio-recording intent must show a Live Activity as recording starts.
         startActivity()
 
-        guard await microphoneAllowed() else {
+        let allowed = await microphoneAllowed()
+        // Stopped (or failed) while iOS was asking: don't open the mic now.
+        guard phase == .starting else { return }
+        guard allowed else {
             await fail(FlowError.microphoneDenied.localizedDescription)
             return
         }
 
+        do {
+            microphone = try MicrophoneArbiter.shared.acquire(.flow) { [weak self] in
+                self?.yieldMicrophone()
+            }
+        } catch {
+            await fail(error.localizedDescription)
+            return
+        }
+
         let capture = FlowAudioCapture()
+        capture.onLost = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.phase == .listening else { return }
+                await self.stop()
+            }
+        }
         do {
             try capture.start()
         } catch {
+            releaseMicrophone()
             FlowDiagnostics.note("capture start failed: \((error as NSError).domain) \((error as NSError).code)")
             if UIApplication.shared.applicationState != .active {
                 // iOS keeps the mic from a background app; the intent opens
@@ -197,11 +222,10 @@ public final class FlowController {
         do {
             try await opening.value
         } catch {
-            FlowDiagnostics.note("open stream failed: \(String(describing: error).prefix(200))")
+            FlowDiagnostics.note("open stream failed: \(Self.describe(error))")
             // Stop was already pressed; it reports this.
             guard phase == .listening else { return }
-            capture.stop()
-            self.capture = nil
+            stopCapture()
             await fail(Self.message(for: error))
             return
         }
@@ -215,7 +239,12 @@ public final class FlowController {
     }
 
     public func stop() async {
-        guard phase == .listening || phase == .starting else { return }
+        guard phase == .listening || phase == .starting else {
+            // The island's Stop on a run iOS killed: nothing is running, so
+            // just close the leftover island.
+            if !phase.isActive, activity == nil, pendingCopy == nil { Self.endStaleActivities(except: nil) }
+            return
+        }
         phase = .finishing
         meter?.cancel()
         meter = nil
@@ -227,8 +256,7 @@ public final class FlowController {
         quietStop = nil
         updateActivity(.finishing, text: liveText)
 
-        capture?.stop()
-        capture = nil
+        stopCapture()
         await pump?.value
         pump = nil
 
@@ -352,9 +380,13 @@ public final class FlowController {
         Task { await tokens.warm() }
     }
 
-    /// Drop the spare token (sign-out).
+    /// Sign-out: drops the spare token (minted for the old account) and the
+    /// recent dictations, which are that account's words.
     public func reset() {
         Task { await tokens.clear() }
+        pendingCopy = nil
+        clearHistory()
+        if case .copied = phase { phase = .idle; liveText = "" }
     }
 
     public func copy(_ entry: FlowEntry) {
@@ -420,7 +452,7 @@ public final class FlowController {
             liveText = next
         case .finished(let text):
             if phase == .finishing {
-                finishWaiter?.resume(returning: text)
+                finishWaiter?.continuation.resume(returning: text)
                 finishWaiter = nil
             } else if phase == .listening {
                 FlowDiagnostics.note("stream ended early, reopen \(reopenCount + 1)")
@@ -441,7 +473,7 @@ public final class FlowController {
             }
         case .failed(let message):
             if phase == .finishing {
-                finishWaiter?.resume(returning: nil)
+                finishWaiter?.continuation.resume(returning: nil)
                 finishWaiter = nil
             } else if phase == .listening {
                 // A provider hiccup shouldn't end the dictation: keep what was
@@ -461,12 +493,11 @@ public final class FlowController {
                         try await openStream()
                         return
                     } catch {
-                        FlowDiagnostics.note("reconnect failed: \(String(describing: error).prefix(120))")
+                        FlowDiagnostics.note("reconnect failed: \(Self.describe(error))")
                     }
                 }
                 if heardBefore.isEmpty {
-                    capture?.stop()
-                    capture = nil
+                    stopCapture()
                     await fail(message)
                 } else {
                     await stop()
@@ -476,15 +507,46 @@ public final class FlowController {
     }
 
     private func waitForFinish(timeout: Duration) async -> String? {
-        await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
-            finishWaiter = continuation
+        let id = UUID()
+        return await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            finishWaiter = (id, continuation)
             Task { [weak self] in
                 try? await Task.sleep(for: timeout)
-                guard let self, let waiter = self.finishWaiter else { return }
+                // Only this wait's own timeout: a later dictation's wait isn't ours.
+                guard let self, let waiter = self.finishWaiter, waiter.id == id else { return }
                 self.finishWaiter = nil
-                waiter.resume(returning: nil)
+                waiter.continuation.resume(returning: nil)
             }
         }
+    }
+
+    // MARK: - Microphone
+
+    /// A meeting recording or Obvee took the microphone: stop listening now
+    /// and finish with what was heard.
+    private func yieldMicrophone() {
+        microphone = nil
+        guard phase.isActive else { return }
+        FlowDiagnostics.note("microphone taken by another feature; finishing")
+        capture?.stop()
+        capture = nil
+        Task { await stop() }
+    }
+
+    private func stopCapture() {
+        capture?.stop()
+        capture = nil
+        releaseMicrophone()
+    }
+
+    private func releaseMicrophone() {
+        MicrophoneArbiter.shared.release(microphone)
+        microphone = nil
+    }
+
+    private static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        return "\(ns.domain) \(ns.code)"
     }
 
     // MARK: - Helpers
@@ -502,6 +564,7 @@ public final class FlowController {
 
     private func fail(_ message: String) async {
         FlowDiagnostics.note("failed: \(message)")
+        stopCapture()
         safetyStop?.cancel()
         pump?.cancel()
         pump = nil
@@ -554,7 +617,7 @@ public final class FlowController {
         do {
             activity = try Activity.request(
                 attributes: FlowActivityAttributes(),
-                content: .init(state: state, staleDate: nil),
+                content: .init(state: state, staleDate: Self.liveStaleDate()),
                 pushType: nil
             )
             FlowDiagnostics.note("live activity started")
@@ -603,8 +666,12 @@ public final class FlowController {
             levels: phase == .listening ? levels : nil
         )
         let handle = ActivityHandle(activity)
-        Task { await handle.activity.update(.init(state: state, staleDate: nil)) }
+        Task { await handle.activity.update(.init(state: state, staleDate: Self.liveStaleDate())) }
     }
+
+    /// While listening or finishing the island is refreshed every half
+    /// second; if the app dies it goes stale and says Flow stopped.
+    private static func liveStaleDate() -> Date { .now.addingTimeInterval(20) }
 
     private func endActivity(_ phase: FlowActivityAttributes.ContentState.Phase, text: String, after seconds: TimeInterval) {
         meter?.cancel()
@@ -625,7 +692,7 @@ public final class FlowController {
                 try? await Task.sleep(for: .seconds(min(seconds, 2.5)))
             }
             await handle.activity.end(.init(state: state, staleDate: nil), dismissalPolicy: .immediate)
-            if background != .invalid { await UIApplication.shared.endBackgroundTask(background) }
+            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
         }
     }
 }

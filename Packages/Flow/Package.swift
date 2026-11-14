@@ -11,6 +11,7 @@ let package = Package(
         .package(path: "../DesignSystem"),
         .package(path: "../Networking"),
         .package(path: "../FlowShared"),
+        .package(path: "../Audio"),
     ],
     targets: [
         .target(
@@ -19,7 +20,12 @@ let package = Package(
                 .product(name: "DesignSystem", package: "DesignSystem"),
                 .product(name: "Networking", package: "Networking"),
                 .product(name: "FlowShared", package: "FlowShared"),
+                .product(name: "Audio", package: "Audio"),
             ]
+        ),
+        .testTarget(
+            name: "FlowTests",
+            dependencies: ["Flow"]
         ),
     ]
 )

@@ -47,6 +47,10 @@ final class ObveeAudio: @unchecked Sendable {
         return _level
     }
 
+    /// Called (on any thread) when a call, Siri or a media server reset
+    /// takes the audio away; the conversation ends rather than going deaf.
+    var onLost: (@Sendable () -> Void)?
+
     func start() throws {
         let session = AVAudioSession.sharedInstance()
         // voiceChat turns on the voice-processing I/O: echo cancellation and
@@ -73,10 +77,23 @@ final class ObveeAudio: @unchecked Sendable {
             // A route change (AirPods, voice processing) stops the engine.
             self?.restart()
         }
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: session, queue: nil
+        ) { [weak self] note in
+            let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            if type == AVAudioSession.InterruptionType.began.rawValue { self?.onLost?() }
+        }
+        resetObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil
+        ) { [weak self] _ in
+            self?.onLost?()
+        }
         try startEngine()
     }
 
     private var configObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private var resetObserver: NSObjectProtocol?
     private let restartLock = NSLock()
     private var stopped = false
 
@@ -102,7 +119,12 @@ final class ObveeAudio: @unchecked Sendable {
         restartLock.lock(); defer { restartLock.unlock() }
         guard !stopped else { return }
         engine.stop()
-        try? startEngine()
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            try startEngine()
+        } catch {
+            onLost?()
+        }
         // Whatever was queued was dropped with the old graph.
         lock.lock(); scheduled = 0; playEndsAt = .distantPast; lock.unlock()
     }
@@ -111,7 +133,9 @@ final class ObveeAudio: @unchecked Sendable {
 
     func stop() {
         restartLock.lock(); stopped = true; restartLock.unlock()
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        for observer in [configObserver, interruptionObserver, resetObserver].compactMap({ $0 }) {
+            NotificationCenter.default.removeObserver(observer)
+        }
         frameContinuation.finish()
         engine.inputNode.removeTap(onBus: 0)
         player.stop()

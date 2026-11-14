@@ -1,4 +1,5 @@
 import ActivityKit
+import Audio
 import AVFoundation
 import FlowShared
 import Foundation
@@ -70,6 +71,7 @@ public final class ObveeSession {
     private var meterSeq = 0
 
     private var activity: Activity<FlowActivityAttributes>?
+    private var microphone: MicrophoneArbiter.Lease?
 
     private static let openWindow: TimeInterval = 12     // OPEN_WINDOW_MS
     private static let followUpWindow: TimeInterval = 30 // FOLLOW_UP_WINDOW_MS
@@ -78,6 +80,15 @@ public final class ObveeSession {
 
     public init(api: ObveeAPI) {
         self.api = api
+        // An island left by a run iOS killed: nothing is live in a new process.
+        Self.endStaleActivities()
+    }
+
+    private static func endStaleActivities() {
+        for stale in Activity<FlowActivityAttributes>.activities where stale.attributes.isObvee {
+            let handle = ActivityRef(stale)
+            Task { await handle.activity.end(nil, dismissalPolicy: .immediate) }
+        }
     }
 
     // MARK: - Start / stop
@@ -98,18 +109,44 @@ public final class ObveeSession {
     public func start() async {
         guard !phase.isLive else { return }
         blockedInBackground = false
+        let consent = await VoiceConsent.shared.request()
+        guard !phase.isLive else { return }
+        guard consent == .granted else {
+            // In the background the intent opens Collabute and asks there.
+            blockedInBackground = consent == .needsForeground
+            return
+        }
         phase = .connecting
         heard = ""
         said = ""
         resetTurnState()
         startActivity()
 
-        guard await microphoneAllowed() else {
+        let allowed = await microphoneAllowed()
+        // Ended while iOS was asking: don't open the mic now.
+        guard phase == .connecting else { return }
+        guard allowed else {
             end(ObveeError.microphoneDenied.localizedDescription)
             return
         }
 
+        do {
+            microphone = try MicrophoneArbiter.shared.acquire(.obvee) { [weak self] in
+                self?.microphone = nil
+                self?.end("Obvee stopped because the microphone was needed for something else.")
+            }
+        } catch {
+            end(error.localizedDescription)
+            return
+        }
+
         let audio = ObveeAudio()
+        audio.onLost = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.phase.isLive else { return }
+                self.end("Obvee was interrupted.")
+            }
+        }
         do {
             try audio.start()
         } catch {
@@ -186,9 +223,27 @@ public final class ObveeSession {
         })
     }
 
+    /// Sign-out: ends any conversation and forgets what was heard and said
+    /// and which conversation the next turn would continue.
+    public func reset() {
+        if phase.isLive { end(nil) }
+        heard = ""
+        said = ""
+        conversationId = nil
+        runningResponse = ""
+        cancelledResponse = ""
+        blockedInBackground = false
+        resetTurnState()
+        phase = .idle
+    }
+
     /// Ends the conversation now.
     public func stop(reason: String?) {
-        guard phase.isLive else { return }
+        guard phase.isLive else {
+            // The island's End on a run iOS killed: just close it.
+            if activity == nil { Self.endStaleActivities() }
+            return
+        }
         end(reason)
     }
 
@@ -202,6 +257,8 @@ public final class ObveeSession {
         socketReady = false
         audio?.stop()
         audio = nil
+        MicrophoneArbiter.shared.release(microphone)
+        microphone = nil
         phase = .ended(reason)
         endActivity(reason)
         // Detached: end() can run inside a task it just cancelled.

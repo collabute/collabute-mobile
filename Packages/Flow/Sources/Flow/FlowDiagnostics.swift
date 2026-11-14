@@ -15,7 +15,7 @@ public enum FlowDiagnostics {
     }
 
     public static func note(_ message: String) {
-        let line = "\(ISO8601DateFormatter().string(from: .now)) [\(ProcessInfo.processInfo.processName)] \(message)\n"
+        let line = "\(Date.now.formatted(.iso8601)) [\(ProcessInfo.processInfo.processName)] \(message)\n"
         // Synchronous, so the line survives if the process dies right after.
         queue.sync {
             guard let url else {
