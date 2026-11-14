@@ -177,6 +177,9 @@ struct RootView: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        // The default accent is night lavender, which washes out on paper:
+        // keep the themed token unless the user picked their own colour.
+        .tint(prefs.accentHex.uppercased() == "B4A5F5" ? CBColors.accent : prefs.accentColor)
         .onChange(of: selection) { old, newTab in
             if newTab == .record {
                 recordingSession = makeRecordingSession()
