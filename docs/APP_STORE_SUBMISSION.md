@@ -1,8 +1,8 @@
 # App Store submission runbook
 
 How to take this repository to an App Store submission, what App Store Connect needs, and what is still
-open. Written 2026-11-14 against `develop` 4e5024b plus the hardening branches. Re-check the "Blockers"
-table before every submission.
+open. Last updated 2026-11-14 against `develop` 9c6678a plus open PRs #19 (chat keyboard) and #20 (Flow
+"Start from anywhere" cards). Re-check the "Blockers" table before every submission.
 
 - App: **Collabute**, bundle ID `com.collabute.mobile`, widget extension `com.collabute.mobile.widgets`
 - Team: `T5BZXCGCW8`; App Group `group.com.collabute.mobile`
@@ -13,22 +13,29 @@ table before every submission.
 
 ## 1. Blockers before the first submission
 
-These will get the build rejected (or crash in review) until they are done. Code items name the owning area.
+These will get the build rejected (or crash in review) until they are done.
+
+**Still open**
 
 | # | Guideline | What | Owner |
 |---|---|---|---|
-| 1 | 2.1, 5.1.1 | Settings > Permissions "Calendar" and "Contacts" rows request EventKit/Contacts access with no purpose string, which crashes the app, and the app never uses that data. Remove the rows and the EventKit/Contacts code. | Profile (`SettingsScreens.swift`, `PermissionsService.swift`) |
-| 2 | 3.1.1 | "Plan & billing" offers "Upgrade plan" / "Manage billing" through the Stripe portal. Make the screen read-only on iOS with no purchase button or link, and drop "Upgrade" wording from Connectors. | Profile |
-| 3 | 5.1.1(v) | No in-app account deletion and no gateway endpoint for it. Build the endpoint, then a "Delete account" row with a destructive confirmation. | Gateway + Profile + Auth |
-| 4 | 4.8, 2.1 | "Continue with Google" opens the same AuthKit page as the main button (the gateway ignores `provider`). Offering Google sign-in requires an equivalent such as Sign in with Apple. Enable Sign in with Apple in WorkOS AuthKit and either drop the Google button or make the gateway honour the provider. | Owner (WorkOS) + Auth + Gateway |
-| 5 | 5.1.1(i) | Privacy Policy and Terms on the login screen are plain bold text. Link them, and add Privacy Policy, Terms and Help rows to Profile. | Auth + Profile |
-| 6 | 5.1.2(i) | Voice and meeting audio go to third-party AI (Vercel AI Gateway and the transcription provider) with no disclosure or consent. Add a one-time consent sheet before the first recording, Flow or Obvee use. | Flow/Obvee + Meetings |
-| 7 | 2.1 | A demo account that signs in with email and password, on a plan that includes Obvee, with sample meetings. | Owner |
-| 8 | Signing | Apple Distribution certificate and App Store provisioning profiles (see section 2). | Owner |
+| 1 | 5.1.1(v) | No in-app account deletion and no gateway endpoint for it. Build the endpoint, then a "Delete account" row in Profile with a destructive confirmation. | Gateway + Profile + Auth |
+| 2 | 4.8 | The AuthKit sign-in page the app opens offers Google sign-in, so the app must also offer Sign in with Apple (or another login that meets 4.8). Enable the Apple provider in WorkOS AuthKit (section 2, item 5). | Owner (WorkOS) |
+| 3 | 2.1 | A demo account that signs in with email and password, on a plan that includes Obvee, with sample meetings. | Owner |
+| 4 | Signing | Apple Distribution certificate and App Store provisioning profiles (section 2). | Owner |
+| 5 | Release | Merge PR #19 (chat keyboard dismiss) and PR #20 (Flow cards, Talk to Obvee shortcut) into `develop`, then `develop` into `main`, before archiving. | Owner |
 
-Strongly recommended for the same submission: a recording reminder on the recording screen ("let everyone
-know you're recording"), and removing the dead "Background audio", "Always-on Siri handoff" and "Increase
-contrast" toggles (they store a preference nothing reads).
+**Done** (verified in code on `develop` 9c6678a unless noted)
+
+- Calendar and Contacts permission rows and the EventKit/Contacts code are gone, so nothing asks for that data.
+- The Plan screen is read-only: no upgrade button, no billing link (`TeamAPI.billingPortal` has no callers).
+- The separate "Continue with Google" button is gone; one "Sign in with Collabute" button opens AuthKit.
+- Terms and Privacy Policy are links on the login screen; Profile has Support, Privacy Policy and Terms rows.
+- A one-time voice consent sheet (`VoiceConsent`) runs before the first recording, Flow or Obvee use.
+- The recording screen reminds people to tell everyone they're being recorded.
+- The dead "Background audio", "Always-on Siri handoff" and "Increase contrast" toggles are gone.
+- Flow's setup section explains every way in with plain steps (PR #20), and "Hey Obvee" works through Vocal
+  Shortcuts with the bundled Talk to Obvee shortcut. Tested by the owner on an iPhone Air (Staging build 19).
 
 ## 2. One-time setup (Apple Developer portal and App Store Connect)
 
@@ -50,11 +57,19 @@ Only someone with the Account Holder or Admin role can do these.
    `APNS_HOST=api.push.apple.com`. The gateway defaults to the sandbox host, which never delivers to TestFlight
    or App Store builds. The DEV gateway needs `APNS_HOST=api.push.apple.com` too if Staging TestFlight builds
    should receive pushes.
-5. **Sign in with Apple** (for blocker 4): in WorkOS, enable the Apple provider for AuthKit and follow its setup
+5. **Sign in with Apple** (for blocker 2): in WorkOS, enable the Apple provider for AuthKit and follow its setup
    (Services ID, Sign in with Apple key, domain verification). No app entitlement is needed while sign-in stays in
    the web session.
 6. **App Store Connect app record** (Apps > + > New App): platform iOS, name "Collabute" (or the available variant),
    primary language English (U.S.), bundle ID `com.collabute.mobile`, SKU e.g. `collabute-ios`, full access.
+
+7. **Bundled shortcuts.** `App/Resources/Flow to Clipboard.shortcut` and `App/Resources/Talk to Obvee.shortcut`
+   are signed with `shortcuts sign --mode anyone` by the Apple ID signed in to the Mac that built them, and people
+   see that signer when they add one. To re-sign with a company Apple ID, sign in to iCloud with it on a Mac, then
+   for each file: unpack it (`aea decrypt` with the leaf certificate's public key, then `aa extract`), and run
+   `shortcuts sign --mode anyone --input <unsigned> --output "<name>.shortcut"`. Each shortcut calls one App
+   Intent by identifier (`com.collabute.mobile.DictateFlowIntent` + Copy to Clipboard, and
+   `com.collabute.mobile.TalkToObveeIntent`), so renaming those intents breaks the shortcuts.
 
 ## 3. Build, archive and upload
 
@@ -120,10 +135,10 @@ project with the committed `Config/Package.resolved`. Create an archive workflow
 Draft description:
 
 > Collabute is your proactive AI teammate, now on iPhone. Record a meeting and get a live transcript, a summary
-> and the follow-ups that matter. Ask Collabute about any meeting or your whole workspace. Hold the Action Button
-> and dictate with Flow: your words are cleaned up and copied, ready to paste anywhere. Talk to Obvee, the voice
-> assistant that knows your meetings. Everything syncs with Collabute on your desktop. A Collabute account is
-> required.
+> and the follow-ups that matter. Ask Collabute about any meeting or your whole workspace. Press the Action Button
+> and dictate with Flow: your words are cleaned up and copied, ready to paste anywhere. Say "Hey Obvee" to talk to
+> the voice assistant that knows your meetings. Everything syncs with Collabute on your desktop. A Collabute
+> account is required.
 
 ## 5. App Privacy ("nutrition label") answers
 
@@ -171,8 +186,11 @@ Paste into App Review Information > Notes and update the account details.
 >    the transcript appears live and the meeting is summarised when you stop.
 > 2. Collabute tab (chat): ask "What did we decide in the last meeting?"
 > 3. Flow tab: tap to dictate; the cleaned-up text is copied to the clipboard. Flow is also available as an App
->    Shortcut, a Control Center control and the Action Button.
+>    Shortcut, a Control Center control and the Action Button. The "Start from anywhere" cards on the Flow tab
+>    show how to set each one up.
 > 4. Obvee: the voice button in the Collabute tab's composer starts a spoken conversation with the assistant.
+>    The "Hey Obvee" card shows how to start it by voice with iOS Vocal Shortcuts (Settings > Accessibility >
+>    Vocal Shortcuts) and the bundled "Talk to Obvee" shortcut. The app never listens for a wake word itself.
 >
 > Background audio: recording a meeting, Flow and Obvee keep using the microphone while the screen is locked or
 > another app is in front, so a meeting keeps being captured when the phone sleeps. Flow and Obvee show a Live
@@ -183,13 +201,15 @@ Paste into App Review Information > Notes and update the account details.
 > consent before the first use. Plans are purchased on collabute.ai; the app has no purchase flow and no links to one.
 > Accounts can be deleted in Profile > Delete account.
 
-The last three sentences are only true once blockers 2, 3 and 6 are done.
+The sentence about deleting accounts is only true once blocker 1 is done.
 
 ## 7. Before you press Submit
 
 - [ ] Section 1 blockers closed and verified on a Release build against production.
+- [ ] PRs #19 and #20 merged; the archive is built from `main`.
 - [ ] Release build installed from TestFlight and smoke-tested on a physical iPhone: sign in, record (also with the
-      screen locked), Flow from the Action Button, Obvee, push notification arrives, sign out, delete account.
+      screen locked), Flow from the Action Button and Control Center, "Hey Obvee", tapping outside the chat box
+      closes the keyboard, push notification arrives, sign out, delete account.
 - [ ] Also open the app on an iPad from TestFlight: App Review runs iPhone-only apps on iPad in compatibility mode.
 - [ ] Demo account signs in with a password from a fresh install and has Pro + sample data.
 - [ ] Privacy Policy and Support URLs load; the privacy policy covers audio recording, AI processing and the AI
@@ -199,6 +219,9 @@ The last three sentences are only true once blockers 2, 3 and 6 are done.
 - [ ] Build number is higher than any previous upload.
 
 ## 8. What was verified in this repository (2026-11-14)
+
+- The owner ran Staging build 19 (`feat/flow-anywhere-cards` + `fix/chat-keyboard-dismiss`) on an iPhone Air:
+  the Flow cards render, and "Hey Obvee" set up through Vocal Shortcuts opens Obvee.
 
 - `CollabuteMobile Production` builds in Release for the simulator, and `xcodebuild archive` for
   `generic/platform=iOS` succeeds with the local Apple Development identity. The archive has dSYMs for the app and
