@@ -42,7 +42,7 @@ public enum MeetingEndRetry {
     public static func run(
         immediately: Bool,
         sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-        attempt: () async throws -> Void
+        attempt: @Sendable () async throws -> Void
     ) async -> Outcome {
         var waits = delays
         if immediately { waits.insert(.zero, at: 0) }
