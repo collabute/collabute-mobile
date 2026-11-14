@@ -4,6 +4,7 @@ import Routines
 import SwiftUI
 import UIKit
 import UserNotifications
+import Audio
 import DesignSystem
 import Auth
 import Networking
@@ -337,6 +338,7 @@ struct CollabuteApp: App {
             if ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] == "1" { return }
             #endif
             flow.warmUp()
+            RecordingSession.resumePendingMeetingEnds(accountId: user.id, api: meetingsAPI)
             let stores = stores
             Task { await stores.upcoming.load() }
             Task { await stores.inbox.refreshCount() }
@@ -419,6 +421,7 @@ struct CollabuteApp: App {
             endAccount()
         }
         activeAccount = account
+        VoiceConsent.shared.signedIn(accountId: user.id)
         stores.meetings.setAccount(userId: user.id, organizationId: user.organizationId)
     }
 
@@ -429,6 +432,8 @@ struct CollabuteApp: App {
         activeAccount = nil
         flow.reset()
         flow.clearHistory()
+        obvee.reset()
+        VoiceConsent.shared.signedOut()
         notificationCenter.clearAll()
         stores.meetings.reset()
         stores.upcoming.reset()
