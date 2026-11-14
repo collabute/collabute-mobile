@@ -2,6 +2,9 @@ import Foundation
 import SwiftUI
 import Observation
 import OSLog
+import UIKit
+import UserNotifications
+@preconcurrency import AVFoundation
 import Audio
 import Networking
 
@@ -9,8 +12,7 @@ private let recLog = Logger(subsystem: "com.collabute.mobile", category: "Record
 
 /// Per-recording configuration derived from the user's SettingsPrefs. The app
 /// snapshots these at recording start; RecordingSession doesn't observe prefs
-/// across a running session — changing toggles mid-recording is intentionally
-/// a no-op so mid-meeting reroutes can't silently corrupt a transcript.
+/// across a running session, so mid-meeting toggles can't corrupt a transcript.
 public struct RecordingOptions: Sendable, Hashable {
     public var autoTranscribe: Bool
     public var diarize: Bool
@@ -36,17 +38,19 @@ public struct RecordingOptions: Sendable, Hashable {
     }
 }
 
-/// Orchestrates the full capture lifecycle for one meeting.
+/// Orchestrates the capture lifecycle of one meeting.
 ///
-/// Flow:
-/// 1. `start()` → request mic permission, call `quickStart` to create a
-///    meeting, connect to the Socket.IO `/ws` namespace, start audio capture.
-/// 2. Capture chunks (16 kHz Float32 mono, 500 ms) stream through the
-///    `AudioStreamClient` to the backend.
-/// 3. Incoming `transcript:realtime` segments are exposed via
-///    `latestTranscripts` (last two, for the live strip).
-/// 4. `stop(save:)` → stops capture, flushes pending chunks, emits `audio:end`
-///    + `meeting:leave`, disconnects, calls `end-meeting` REST endpoint.
+/// 1. `start()` checks the microphone, takes it from Flow/Obvee, creates the
+///    meeting (`quickStart` or the calendar event), opens the audio stream
+///    and starts capture. Only one start runs at a time, app-wide.
+/// 2. 500 ms chunks go to `AudioStreamClient`, which keeps them until the
+///    server acknowledges them and holds about three minutes while offline.
+/// 3. `transcript:realtime` (interim and final) and `transcript:speaker-names`
+///    build `transcript`.
+/// 4. `stop(save:)` stops capture (the last partial chunk included), hands
+///    the backlog over, sends `audio:end`, then ends the meeting over REST.
+///    A failed end is retried with backoff and survives the app being
+///    killed (`resumePendingMeetingEnds`).
 @Observable
 @MainActor
 public final class RecordingSession: Identifiable {
@@ -62,13 +66,56 @@ public final class RecordingSession: Identifiable {
         case failed(message: String)
     }
 
+    /// Whether audio is reaching the server (desktop's recording pill).
+    public enum Delivery: Equatable, Sendable {
+        case connecting
+        case live
+        /// The link is down; audio is held and sent when it's back.
+        case reconnecting
+        /// The client gave up: audio isn't being saved.
+        case notSaving
+        /// Live transcription is off in Settings: nothing is sent.
+        case transcriptionOff
+    }
+
+    public enum PauseReason: Equatable, Sendable {
+        case user
+        /// A call, Siri or another app took the microphone.
+        case interruption
+        case microphoneLost(String)
+    }
+
     public private(set) var state: State = .idle
     public private(set) var startedAt: Date?
-    public private(set) var elapsed: TimeInterval = 0
+    /// Recording time so far, pauses excluded.
+    public var elapsed: TimeInterval {
+        accumulated + (activeSince.map { Date.now.timeIntervalSince($0) } ?? 0)
+    }
+    /// When the running stretch began (nil while paused); drives the timer.
+    public private(set) var activeSince: Date?
+    private var accumulated: TimeInterval = 0
     public private(set) var meetingId: String?
-    public private(set) var latestTranscripts: [LiveTranscriptSegment] = []
+    public private(set) var transcript = LiveTranscript(meetingId: "")
+    /// The last two lines, for compact displays.
+    public var latestTranscripts: [LiveTranscriptSegment] { Array(transcript.lines.suffix(2)) }
     public private(set) var permissionDenied: Bool = false
     public private(set) var audioLevel: Double = 0
+    public private(set) var pauseReason: PauseReason?
+
+    public var delivery: Delivery {
+        guard activeOptions.autoTranscribe else { return .transcriptionOff }
+        guard let client = streamClient else { return state == .preparing ? .connecting : .notSaving }
+        if client.isGivenUp { return .notSaving }
+        switch client.connectionState {
+        case .connected: return .live
+        case .connecting: return .connecting
+        case .reconnecting, .disconnected: return .reconnecting
+        case .failed: return .notSaving
+        }
+    }
+
+    /// Seconds of audio held on the phone waiting for the server.
+    public var heldSeconds: Double { streamClient?.heldSeconds ?? 0 }
 
     private let api: MeetingsAPI
     private let tokenProvider: @Sendable () async -> String?
@@ -78,15 +125,23 @@ public final class RecordingSession: Identifiable {
     private var captureService: AudioCaptureService
     private var streamClient: AudioStreamClient?
     private var activeOptions: RecordingOptions = .init()
+    private var lease: MicrophoneArbiter.Lease?
+    /// Identifies the running start; a cancel clears it so a start that
+    /// resumes after an await knows to clean up instead of recording.
+    private var startAttempt: UUID?
 
-    private var tickTask: Task<Void, Never>?
     private var chunkPumpTask: Task<Void, Never>?
     private var transcriptPumpTask: Task<Void, Never>?
+    private var namesPumpTask: Task<Void, Never>?
+    private var levelPumpTask: Task<Void, Never>?
+    private var eventPumpTask: Task<Void, Never>?
     /// Set before start() to record a calendar meeting: the meeting is linked
     /// to the event (externalId) instead of being an ad-hoc quick start.
     public var calendarEvent: CalendarEvent?
-    private var levelPumpTask: Task<Void, Never>?
-    private var chunksSent: Int = 0
+
+    /// The session that is starting, recording or stopping, app-wide: two
+    /// quick taps must never create two meetings.
+    private static weak var active: RecordingSession?
 
     public init(
         api: MeetingsAPI,
@@ -98,198 +153,271 @@ public final class RecordingSession: Identifiable {
         self.tokenProvider = tokenProvider
         self.wsBaseURL = wsBaseURL
         self.optionsProvider = optionsProvider
-        // Initial capture service; rebuilt in start() at the chosen sample rate.
         self.captureService = AudioCaptureService(sampleRate: 16_000)
     }
 
-    // MARK: - Public API
+    // MARK: - Start
 
     public func start() async {
         guard state == .idle || state.isFailure else { return }
-        permissionDenied = false
-        state = .preparing
-        latestTranscripts = []
-
-        // Snapshot the user's recording prefs. These are applied at start
-        // and do not change across a running session.
-        let options = optionsProvider()
-        self.activeOptions = options
-        recLog.info("start options autoTranscribe=\(options.autoTranscribe) diarize=\(options.diarize) hiFi=\(options.hiFi)")
-
-        // Rebuild the capture service at the right sample rate.
-        let targetSampleRate: Double = options.hiFi ? 48_000 : 16_000
-        if self.captureService.sampleRate != targetSampleRate {
-            self.captureService = AudioCaptureService(sampleRate: targetSampleRate)
-        }
-
-        // 1. Permission
-        let permission = AudioCaptureService.currentPermission()
-        if permission == .denied {
-            permissionDenied = true
-            state = .failed(message: "Microphone access is required.")
+        if let other = Self.active, other !== self {
+            state = .failed(message: "Another recording is already running.")
             return
         }
-        if permission == .undetermined {
-            let granted = await AudioCaptureService.requestMicrophonePermission()
-            if !granted {
-                permissionDenied = true
-                state = .failed(message: "Microphone access is required.")
-                return
-            }
+        Self.active = self
+        let attempt = UUID()
+        startAttempt = attempt
+        permissionDenied = false
+        pauseReason = nil
+        accumulated = 0
+        activeSince = nil
+        state = .preparing
+
+        let options = optionsProvider()
+        activeOptions = options
+        recLog.info("start autoTranscribe=\(options.autoTranscribe) diarize=\(options.diarize) hiFi=\(options.hiFi)")
+        let targetSampleRate: Double = options.hiFi ? 48_000 : 16_000
+        if captureService.sampleRate != targetSampleRate {
+            captureService = AudioCaptureService(sampleRate: targetSampleRate)
         }
 
-        // 2. Create meeting on backend
+        // 1. Microphone access, before anything is created on the server.
+        guard await Self.microphoneAccess() else {
+            guard startAttempt == attempt else { return }
+            permissionDenied = true
+            failStart("Microphone access is required.")
+            return
+        }
+        guard startAttempt == attempt else { return }
+
+        // 2. Take the microphone from Flow or Obvee.
+        do {
+            lease = try MicrophoneArbiter.shared.acquire(.meeting) {}
+        } catch {
+            failStart(error.localizedDescription)
+            return
+        }
+
+        // 3. Create the meeting.
         let meeting: MeetingListItem
         do {
-            if let event = calendarEvent,
-               let id = try? await api.startMeeting(for: event) {
-                meeting = MeetingListItem(
-                    id: id, title: event.title, source: .manual, status: .inProgress,
-                    scheduledStart: event.startTime, actualStart: Date(), actualEnd: nil, createdAt: Date(),
-                    participantCount: event.attendees.count, taskCount: 0, hasTranscription: false,
-                    mode: .standard, participantsPreview: nil, viewerAccess: nil
-                )
-            } else {
-                meeting = try await api.quickStart(title: calendarEvent?.title)
-            }
+            meeting = try await createMeeting()
         } catch {
+            guard startAttempt == attempt else { return }
             #if DEBUG
-            // Dev fallback — still let the user see the recording UI without a live backend.
-            meeting = MeetingListItem(
-                id: "dev-\(UUID().uuidString.prefix(8))",
-                title: "New meeting",
-                source: .manual, status: .inProgress,
-                scheduledStart: nil, actualStart: Date(), actualEnd: nil, createdAt: Date(),
-                participantCount: 0, taskCount: 0, hasTranscription: false,
+            if ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] == "1" {
+                await beginCapture(meeting: Self.devMeeting(), options: options, attempt: attempt)
+                return
+            }
+            #endif
+            failStart(UserFacingError.message(for: error))
+            return
+        }
+        guard startAttempt == attempt else {
+            await Self.discardMeeting(meeting.id, api: api)
+            return
+        }
+        await beginCapture(meeting: meeting, options: options, attempt: attempt)
+    }
+
+    private func createMeeting() async throws -> MeetingListItem {
+        if let event = calendarEvent, let id = try? await api.startMeeting(for: event) {
+            return MeetingListItem(
+                id: id, title: event.title, source: .manual, status: .inProgress,
+                scheduledStart: event.startTime, actualStart: Date(), actualEnd: nil, createdAt: Date(),
+                participantCount: event.attendees.count, taskCount: 0, hasTranscription: false,
                 mode: .standard, participantsPreview: nil, viewerAccess: nil
             )
-            #else
-            state = .failed(message: UserFacingError.message(for: error))
-            return
-            #endif
         }
-        meetingId = meeting.id
+        return try await api.quickStart(title: calendarEvent?.title)
+    }
 
-        // 3. Connect WS (skipped if no token available OR autoTranscribe is off).
-        // When auto-transcribe is disabled we capture locally (so the waveform
-        // still animates from mic input) but don't stream to the backend, and
-        // no transcripts will arrive.
-        if options.autoTranscribe, let token = await tokenProvider() {
-            recLog.info("creating AudioStreamClient meeting=\(meeting.id, privacy: .public) diarize=\(options.diarize)")
+    private func beginCapture(meeting: MeetingListItem, options: RecordingOptions, attempt: UUID) async {
+        meetingId = meeting.id
+        transcript = LiveTranscript(meetingId: meeting.id)
+
+        if options.autoTranscribe {
             let client = AudioStreamClient(
                 wsBaseURL: wsBaseURL,
-                token: token,
+                tokenProvider: tokenProvider,
                 meetingId: meeting.id,
-                diarize: options.diarize
+                diarize: options.diarize,
+                appVersion: Self.appVersion
             )
+            client.onGiveUp = { [weak self] _ in self?.notifyIfBackgrounded(.streamLost) }
             streamClient = client
-            await client.connect()
-
-            // Pump capture chunks → stream client
-            let chunkStream = await captureService.chunks()
-            chunkPumpTask = Task { [weak self] in
-                for await chunk in chunkStream {
-                    guard !Task.isCancelled else { break }
-                    await MainActor.run {
-                        self?.streamClient?.sendChunk(chunk)
-                        self?.chunksSent += 1
-                        if let n = self?.chunksSent, n % 10 == 0 {
-                            recLog.debug("chunks sent=\(n)")
-                        }
-                    }
-                }
-                recLog.info("chunk pump ended")
-            }
-            // Pump transcripts from stream client
-            let transcriptStream = client.transcripts()
+            let transcripts = client.transcripts()
             transcriptPumpTask = Task { [weak self] in
-                for await segment in transcriptStream {
-                    guard !Task.isCancelled else { break }
-                    await MainActor.run { self?.handleTranscript(segment) }
+                for await segment in transcripts {
+                    self?.transcript.upsert(segment)
                 }
-                recLog.info("transcript pump ended")
             }
-        } else if !options.autoTranscribe {
-            recLog.info("autoTranscribe off — capturing locally, no WS / no transcripts")
+            let names = client.speakerNames()
+            namesPumpTask = Task { [weak self] in
+                for await event in names {
+                    self?.transcript.apply(event)
+                }
+            }
+            await client.connect()
+            guard startAttempt == attempt else { return await abandonStart(meetingId: meeting.id) }
+
+            let chunks = await captureService.chunks()
+            chunkPumpTask = Task { [weak client] in
+                for await chunk in chunks {
+                    client?.sendChunk(chunk)
+                }
+            }
         } else {
-            recLog.warning("no access token — skipping WS connect (dev bypass)")
+            recLog.info("live transcription off: audio stays on the phone and isn't sent")
         }
 
-        // Pump mic RMS levels → audioLevel so the waveform reflects the user.
-        // Runs even without a WS token so preview works offline.
-        let levelStream = await captureService.levels()
+        let levels = await captureService.levels()
         levelPumpTask = Task { [weak self] in
-            for await level in levelStream {
-                guard !Task.isCancelled else { break }
-                await MainActor.run { self?.audioLevel = level }
+            for await level in levels {
+                self?.audioLevel = level
+            }
+        }
+        let events = await captureService.events()
+        eventPumpTask = Task { [weak self] in
+            for await event in events {
+                self?.handleCapture(event)
             }
         }
 
-        // 4. Start capture
         do {
             try await captureService.start(meetingId: meeting.id)
-        } catch AudioCaptureService.CaptureError.permissionDenied {
-            permissionDenied = true
-            state = .failed(message: "Microphone access is required.")
-            return
         } catch {
-            state = .failed(message: UserFacingError.message(for: error))
+            guard startAttempt == attempt else { return await abandonStart(meetingId: meeting.id) }
+            if case AudioCaptureService.CaptureError.permissionDenied = error { permissionDenied = true }
+            await abandonStart(meetingId: meeting.id)
+            failStart(permissionDenied ? "Microphone access is required." : "The microphone couldn't start. \(UserFacingError.message(for: error))")
             return
         }
+        guard startAttempt == attempt else { return await abandonStart(meetingId: meeting.id) }
 
+        // Owed an end from here on: if the app is killed mid-recording, the
+        // next launch ends it.
+        Self.pendingEnds.mark(meeting.id, pending: true)
         startedAt = Date()
-        startTicking()
+        activeSince = startedAt
         state = .recording
-        recLog.info("state → recording meeting=\(meeting.id, privacy: .public)")
+        recLog.info("recording meeting=\(meeting.id, privacy: .public)")
     }
+
+    /// Undoes a start that won't record: no capture, no socket, and no empty
+    /// meeting left in the list.
+    private func abandonStart(meetingId id: String) async {
+        cancelPumps()
+        await captureService.stop()
+        MicrophoneArbiter.shared.release(lease)
+        lease = nil
+        if let client = streamClient {
+            streamClient = nil
+            await client.finishAndDisconnect(handOver: false)
+        }
+        await Self.discardMeeting(id, api: api)
+        if meetingId == id { meetingId = nil }
+    }
+
+    private func failStart(_ message: String) {
+        MicrophoneArbiter.shared.release(lease)
+        lease = nil
+        startAttempt = nil
+        state = .failed(message: message)
+        if Self.active === self { Self.active = nil }
+    }
+
+    // MARK: - Pause
 
     public func togglePause() async {
         switch state {
         case .recording:
             await captureService.pause()
+            pauseClock()
+            pauseReason = .user
             state = .paused
-            stopTicking()
         case .paused:
-            do { try await captureService.resume(); state = .recording; startTicking() }
-            catch { state = .failed(message: UserFacingError.message(for: error)) }
+            do {
+                try await captureService.resume()
+                resumeClock()
+                pauseReason = nil
+                state = .recording
+            } catch {
+                pauseReason = .microphoneLost("The microphone couldn't restart. \(UserFacingError.message(for: error))")
+            }
         default:
             break
         }
     }
 
+    private func handleCapture(_ event: AudioCaptureService.Event) {
+        switch event {
+        case .interrupted:
+            guard state == .recording else { return }
+            pauseClock()
+            pauseReason = .interruption
+            state = .paused
+        case .resumed:
+            guard state == .paused, pauseReason != .user else { return }
+            resumeClock()
+            pauseReason = nil
+            state = .recording
+        case .needsResume:
+            if state == .recording { pauseClock(); state = .paused }
+            if state == .paused, pauseReason == nil { pauseReason = .interruption }
+        case .failed(let message):
+            guard state == .recording || state == .paused else { return }
+            pauseClock()
+            pauseReason = .microphoneLost(message)
+            state = .paused
+            notifyIfBackgrounded(.captureLost)
+        }
+    }
+
+    private func pauseClock() {
+        if let since = activeSince { accumulated += Date.now.timeIntervalSince(since) }
+        activeSince = nil
+    }
+
+    private func resumeClock() {
+        if activeSince == nil { activeSince = Date.now }
+    }
+
+    // MARK: - Stop
+
     public func stop(save: Bool) {
-        guard state != .stopping, state != .idle, !state.isFailure else {
-            recLog.info("stop ignored — already in state=\(String(describing: self.state), privacy: .public)")
+        switch state {
+        case .preparing:
+            // Stop isn't offered while starting; cancelling discards, and the
+            // start cleans up after its pending call.
+            guard !save else { return }
+            recLog.info("start cancelled")
+            startAttempt = nil
+            meetingId = nil
+            MicrophoneArbiter.shared.release(lease)
+            lease = nil
+            state = .idle
+            if Self.active === self { Self.active = nil }
+            return
+        case .recording, .paused:
+            break
+        default:
+            recLog.info("stop ignored in state \(String(describing: self.state), privacy: .public)")
             return
         }
-        recLog.info("stop requested save=\(save)")
-
-        // Snapshot the things the background cleanup task will consume.
+        recLog.info("stop save=\(save)")
         let id = meetingId
-        let options = activeOptions
-        let client = streamClient
-        let capture = captureService
-        let shouldSave = save
-
-        // Cancel pumps synchronously — these have no blocking teardown.
-        chunkPumpTask?.cancel(); chunkPumpTask = nil
-        transcriptPumpTask?.cancel(); transcriptPumpTask = nil
+        // A discarded meeting must not be opened by whoever presented us.
+        if !save { meetingId = nil }
+        pauseClock()
         levelPumpTask?.cancel(); levelPumpTask = nil
-        stopTicking()
         audioLevel = 0
-        streamClient = nil
-
         state = .stopping
-        recLog.info("stop — cleanup/finalization running")
 
+        let background = UIApplication.shared.beginBackgroundTask(withName: "recording.finish")
         Task { [weak self] in
-            await self?.finishStop(
-                capture: capture,
-                client: client,
-                shouldSave: shouldSave,
-                meetingId: id,
-                options: options
-            )
+            await self?.finishStop(save: save, meetingId: id)
+            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
         }
     }
 
@@ -297,93 +425,204 @@ public final class RecordingSession: Identifiable {
         stop(save: false)
     }
 
+    /// Tries the end call again now (the failure view's Try Again).
     public func retryFinalize() async {
-        guard let id = meetingId else { return }
+        guard let id = meetingId, state.isFailure else { return }
         state = .stopping
-        await finalizeMeeting(id: id, options: activeOptions)
+        await finalizeMeeting(id: id)
     }
 
-    private func finishStop(
-        capture: AudioCaptureService,
-        client: AudioStreamClient?,
-        shouldSave: Bool,
-        meetingId id: String?,
-        options: RecordingOptions
-    ) async {
-        await capture.stop()
-        if let client {
-            await client.finishAndDisconnect()
-        }
-        guard shouldSave, let id else {
-            state = .idle
-            meetingId = nil
-            startedAt = nil
-            elapsed = 0
-            recLog.info("discard cleanup complete")
-            return
-        }
-        await finalizeMeeting(id: id, options: options)
-    }
+    private func finishStop(save: Bool, meetingId id: String?) async {
+        // The capture's stream ends after its last (partial) chunk; the pump
+        // hands everything to the client before the backlog goes out.
+        await captureService.stop()
+        MicrophoneArbiter.shared.release(lease)
+        lease = nil
+        await chunkPumpTask?.value
+        chunkPumpTask = nil
+        eventPumpTask?.cancel(); eventPumpTask = nil
 
-    private func finalizeMeeting(id: String, options: RecordingOptions) async {
-        let body = MeetingsAPI.EndMeetingBody(
-            autoSummary: options.autoSummary,
-            extractActions: options.extractActions,
-            pushTasks: options.pushTasks
-        )
-        do {
-            _ = try await api.endMeeting(id: id, body: body)
-            state = .finished(meetingId: id)
-            recLog.info("endMeeting ok id=\(id, privacy: .public)")
-        } catch {
-            let message = UserFacingError.message(for: error)
-            state = .failed(message: "Couldn't finish saving this meeting. \(message)")
-            recLog.warning("endMeeting failed: \(message, privacy: .private)")
-        }
-    }
-
-    // MARK: - Transcript rolling
-
-    private func handleTranscript(_ segment: LiveTranscriptSegment) {
-        recLog.info("transcript arrived isFinal=\(segment.isFinal) len=\(segment.text.count)")
-        // Keep only the last two lines (mockup shows 2 max).
-        // xAI emits two events per utterance — chunk-final (is_final=true,
-        // speech_final=false) then utterance-final (is_final=true,
-        // speech_final=true) with different IDs but same text. Dedup by
-        // (text, speaker) so they collapse into a single visible row.
-        if let last = latestTranscripts.last,
-           last.id == segment.id ||
-           (last.text == segment.text && last.speaker == segment.speaker) {
-            latestTranscripts[latestTranscripts.count - 1] = segment
-        } else {
-            latestTranscripts.append(segment)
-            if latestTranscripts.count > 2 { latestTranscripts.removeFirst(latestTranscripts.count - 2) }
-        }
-    }
-
-    // MARK: - Timer
-
-    private func startTicking() {
-        tickTask?.cancel()
-        tickTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await MainActor.run {
-                    guard let self, let started = self.startedAt else { return }
-                    self.elapsed = Date().timeIntervalSince(started)
-                }
-                try? await Task.sleep(nanoseconds: 200_000_000)
+        if let client = streamClient {
+            let handover = await client.finishAndDisconnect(handOver: save)
+            if handover.undeliveredChunks > 0 {
+                recLog.error("\(handover.undeliveredChunks) chunks (\(Int(handover.undeliveredSeconds))s) never reached the server")
             }
         }
+        transcriptPumpTask?.cancel(); transcriptPumpTask = nil
+        namesPumpTask?.cancel(); namesPumpTask = nil
+
+        guard save, let id else {
+            if let id { await Self.discardMeeting(id, api: api) }
+            streamClient = nil
+            state = .idle
+            startedAt = nil
+            accumulated = 0
+            if Self.active === self { Self.active = nil }
+            recLog.info("discarded")
+            return
+        }
+        await finalizeMeeting(id: id)
     }
 
-    private func stopTicking() {
-        tickTask?.cancel(); tickTask = nil
+    private func finalizeMeeting(id: String) async {
+        let api = self.api
+        let body = MeetingsAPI.EndMeetingBody(
+            autoSummary: activeOptions.autoSummary,
+            extractActions: activeOptions.extractActions,
+            pushTasks: activeOptions.pushTasks
+        )
+        do {
+            _ = try await MeetingEndRetry.withDeadline(MeetingEndRetry.firstCallDeadline) {
+                try await api.endMeeting(id: id, body: body)
+            }
+            Self.pendingEnds.mark(id, pending: false)
+            state = .finished(meetingId: id)
+            recLog.info("meeting ended id=\(id, privacy: .public)")
+        } catch {
+            let message = UserFacingError.message(for: error)
+            recLog.warning("end call failed: \(String(describing: type(of: error)), privacy: .public)")
+            if MeetingEndRetry.shouldRetry(after: error) {
+                Self.retryEnd(meetingId: id, api: api)
+                state = .failed(message: "Your recording is saved, but Collabute couldn't finish processing it yet. It will keep trying in the background. \(message)")
+            } else {
+                Self.pendingEnds.mark(id, pending: false)
+                state = .failed(message: "Couldn't finish saving this meeting. \(message)")
+            }
+        }
+        if Self.active === self { Self.active = nil }
     }
+
+    // MARK: - Pending ends (app-wide)
+
+    private static var account = "default"
+    private static var pendingEnds: PendingMeetingEnds { PendingMeetingEnds(account: account) }
+    private static var retrying: Set<String> = []
+
+    /// Ends meetings an earlier run left in progress: a recording cut short
+    /// because the app was killed, or a stop whose end call failed. Call at
+    /// launch once signed in, and on every sign-in.
+    public static func resumePendingMeetingEnds(accountId: String, api: MeetingsAPI) {
+        account = accountId
+        let live = active?.meetingId
+        for meetingId in pendingEnds.load() where meetingId != live {
+            recLog.info("resuming end of meeting \(meetingId, privacy: .public)")
+            retryEnd(meetingId: meetingId, api: api, immediately: true)
+        }
+    }
+
+    private static func retryEnd(meetingId: String, api: MeetingsAPI, immediately: Bool = false) {
+        guard retrying.insert(meetingId).inserted else { return }
+        let store = pendingEnds
+        store.mark(meetingId, pending: true)
+        Task { @MainActor in
+            defer { retrying.remove(meetingId) }
+            var waits = MeetingEndRetry.delays
+            if immediately { waits.insert(.zero, at: 0) }
+            for wait in waits {
+                try? await Task.sleep(for: wait)
+                do {
+                    _ = try await MeetingEndRetry.withDeadline(MeetingEndRetry.retryDeadline) {
+                        try await api.endMeeting(id: meetingId)
+                    }
+                    store.mark(meetingId, pending: false)
+                    recLog.info("ended meeting \(meetingId, privacy: .public) on retry")
+                    return
+                } catch where !MeetingEndRetry.shouldRetry(after: error) {
+                    store.mark(meetingId, pending: false)
+                    recLog.warning("meeting \(meetingId, privacy: .public) end not retryable; dropped")
+                    return
+                } catch {
+                    continue
+                }
+            }
+            recLog.error("gave up ending meeting \(meetingId, privacy: .public) for now; next launch retries")
+        }
+    }
+
+    /// Deletes a meeting nothing was recorded into (desktop: delete, else end).
+    private static func discardMeeting(_ id: String, api: MeetingsAPI) async {
+        pendingEnds.mark(id, pending: false)
+        guard !id.hasPrefix("dev-") else { return }
+        do {
+            try await api.delete(id: id)
+        } catch APIError.notFound {
+        } catch {
+            recLog.warning("couldn't delete discarded meeting; ending it instead")
+            _ = try? await api.endMeeting(id: id)
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// Whether the microphone may be used, asking when iOS hasn't yet.
+    /// Every way into a recording goes through this before a meeting is made.
+    public static func microphoneAccess() async -> Bool {
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: return true
+        case .denied: return false
+        default: return await AVAudioApplication.requestRecordPermission()
+        }
+    }
+
+    private static var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "ios-\(version)+\(build)"
+    }
+
+    private enum Notice { case streamLost, captureLost }
+
+    /// Tells a user who isn't looking that audio stopped being saved.
+    private func notifyIfBackgrounded(_ notice: Notice) {
+        guard UIApplication.shared.applicationState != .active else { return }
+        let minutes = Int(elapsed) / 60, seconds = Int(elapsed) % 60
+        let upTo = String(format: "%d:%02d", minutes, seconds)
+        let content = UNMutableNotificationContent()
+        switch notice {
+        case .streamLost:
+            content.title = "Recording isn't being saved"
+            content.body = "Collabute lost its connection. The first \(upTo) of the meeting is saved; open Collabute to stop the recording."
+        case .captureLost:
+            content.title = "Recording paused"
+            content.body = "The microphone stopped. The first \(upTo) of the meeting is saved; open Collabute to resume."
+        }
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "recording.\(id.uuidString)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    private func cancelPumps() {
+        chunkPumpTask?.cancel(); chunkPumpTask = nil
+        transcriptPumpTask?.cancel(); transcriptPumpTask = nil
+        namesPumpTask?.cancel(); namesPumpTask = nil
+        levelPumpTask?.cancel(); levelPumpTask = nil
+        eventPumpTask?.cancel(); eventPumpTask = nil
+    }
+
+    #if DEBUG
+    private static func devMeeting() -> MeetingListItem {
+        MeetingListItem(
+            id: "dev-\(UUID().uuidString.prefix(8))",
+            title: "New meeting",
+            source: .manual, status: .inProgress,
+            scheduledStart: nil, actualStart: Date(), actualEnd: nil, createdAt: Date(),
+            participantCount: 0, taskCount: 0, hasTranscription: false,
+            mode: .standard, participantsPreview: nil, viewerAccess: nil
+        )
+    }
+    #endif
 }
 
-private extension RecordingSession.State {
+extension RecordingSession.State {
     var isFailure: Bool {
         if case .failed = self { return true }
         return false
+    }
+
+    /// Recording or paused: a meeting is being captured. Controls that choose
+    /// between "start" and "stop" treat both alike.
+    public var isCapturing: Bool {
+        self == .recording || self == .paused
     }
 }

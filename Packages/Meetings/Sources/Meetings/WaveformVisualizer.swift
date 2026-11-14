@@ -1,76 +1,60 @@
 import SwiftUI
 import DesignSystem
 
-/// Live waveform driven by the mic RMS level published by the capture service.
+/// Live waveform driven by the mic level published by the capture service.
 ///
-/// - 32 bars, 4 pt wide, 4 pt gap, centered in a 180 pt canvas
-/// - Bar heights are recomputed every time `level` changes; SwiftUI animates
-///   between the old and new heights via the per-bar `.animation` modifier
-/// - When `isActive` is false the display decays to a flat idle line
-///
-/// Critically: heights are NOT driven by an internal `Timer` (an earlier
-/// version was, and the closure captured `level` at start-time — once SwiftUI
-/// re-rendered with a new `level` the timer kept reading the original captured
-/// value, making the bars stay flat forever even while audio levels updated).
+/// 32 bars drawn in one `Canvas`: a level change redraws a single layer
+/// instead of diffing and animating 32 views. While active, a
+/// `TimelineView` adds a gentle per-bar shimmer at up to 30 fps; it pauses
+/// when inactive, and with Reduce Motion the bars only follow the level.
 public struct WaveformVisualizer: View {
     public let isActive: Bool
     public let level: Double  // 0…1
 
-    private let barCount = 32
-    private let barWidth: CGFloat = 4
-    private let barGap: CGFloat = 4
-    private let minBarHeight: CGFloat = 4
-    private let maxBarHeight: CGFloat = 100
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var heights: [CGFloat]
+    private static let barCount = 32
+    private static let barWidth: CGFloat = 4
+    private static let barGap: CGFloat = 4
+    private static let minBarHeight: CGFloat = 4
+    private static let maxBarHeight: CGFloat = 100
 
     public init(isActive: Bool, level: Double) {
         self.isActive = isActive
         self.level = level
-        _heights = State(initialValue: Array(repeating: 4, count: 32))
     }
 
     public var body: some View {
-        HStack(spacing: barGap) {
-            ForEach(0..<barCount, id: \.self) { i in
-                let h = heights.indices.contains(i) ? heights[i] : minBarHeight
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(barFill(for: i))
-                    .frame(width: barWidth, height: max(minBarHeight, h))
-                    .animation(.easeOut(duration: 0.12), value: h)
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isActive || reduceMotion)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            Canvas { graphics, size in
+                Self.draw(in: &graphics, size: size, level: isActive ? level : 0, time: reduceMotion ? nil : time)
             }
         }
         .frame(height: 180)
-        .onAppear { recompute() }
-        .onChange(of: level) { _, _ in recompute() }
-        .onChange(of: isActive) { _, active in
-            if active { recompute() } else { decay() }
-        }
+        .accessibilityHidden(true)
     }
 
-    /// Brighter when louder; falls off toward the edges so it reads as a shape.
-    private func barFill(for index: Int) -> Color {
-        let center = Double(barCount - 1) / 2
-        let distance = abs(Double(index) - center) / center
-        let alpha = 0.35 + (1.0 - distance) * 0.55 * max(0.15, level)
-        return CBColors.fg.opacity(alpha)
-    }
-
-    private func recompute() {
-        guard isActive else { decay(); return }
+    private static func draw(in graphics: inout GraphicsContext, size: CGSize, level: Double, time: Double?) {
         let l = max(0, min(1, level))
-        let t = Date().timeIntervalSince1970
-        heights = (0..<barCount).map { i in
-            // Per-bar phase offset so bars shimmer with voice energy rather
-            // than rendering as a static bar chart at the same level.
-            let phase = sin(t * 6 + Double(i) * 0.35)
-            let jitter = CGFloat(0.85 + 0.15 * phase)
-            return minBarHeight + CGFloat(l) * (maxBarHeight - minBarHeight) * jitter
+        let total = CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * barGap
+        let originX = (size.width - total) / 2
+        let center = Double(barCount - 1) / 2
+        for i in 0..<barCount {
+            // Per-bar phase so the bars shimmer with the voice rather than
+            // standing as one flat block.
+            let jitter = time.map { 0.85 + 0.15 * sin($0 * 6 + Double(i) * 0.35) } ?? 1
+            let height = minBarHeight + CGFloat(l * jitter) * (maxBarHeight - minBarHeight)
+            let rect = CGRect(
+                x: originX + CGFloat(i) * (barWidth + barGap),
+                y: (size.height - height) / 2,
+                width: barWidth,
+                height: height
+            )
+            let distance = abs(Double(i) - center) / center
+            let alpha = 0.35 + (1 - distance) * 0.55 * max(0.15, l)
+            graphics.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(CBColors.fg.opacity(alpha)))
         }
-    }
-
-    private func decay() {
-        heights = Array(repeating: minBarHeight, count: barCount)
     }
 }
 
