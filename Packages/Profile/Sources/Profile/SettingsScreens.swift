@@ -2,12 +2,7 @@ import SwiftUI
 import DesignSystem
 import Auth
 import Networking
-
-// SettingsHomeView used to be a nested landing page between Profile and the
-// individual category screens (Appearance, Recording, Notifications, AI,
-// Integrations, Team, Billing). It duplicated Profile's own rows, so build 11
-// flattened the hierarchy — Profile now links directly to each category and
-// SettingsHomeView is gone. Category screens below stay unchanged.
+import UserNotifications
 
 // MARK: - Appearance
 
@@ -15,7 +10,10 @@ struct AppearanceScreen: View {
     @Bindable var prefs: SettingsPrefs
     @Environment(\.dismiss) private var dismiss
 
-    private let accentSwatches: [String] = ["B4A5F5", "9CC4EE", "86D6A8", "F3B88A", "F0A3BF", "E6CF8F"]
+    private let accentSwatches: [(hex: String, name: String)] = [
+        ("B4A5F5", "Lavender"), ("9CC4EE", "Sky"), ("86D6A8", "Mint"),
+        ("F3B88A", "Peach"), ("F0A3BF", "Rose"), ("E6CF8F", "Sand"),
+    ]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,10 +22,6 @@ struct AppearanceScreen: View {
                 VStack(alignment: .leading, spacing: 0) {
                     pageHeader("Appearance", subtitle: "How Collabute looks on this device.")
                     themeSwatches
-                    SettingsGroup(label: "Text") {
-                        SettingsToggleRow(title: "Dynamic type", detail: "Follow iOS text size", isOn: $prefs.dynamicType)
-                        SettingsToggleRow(title: "Increase contrast", isOn: $prefs.increaseContrast)
-                    }
                     accentGroup
                     Color.clear.frame(height: 120)
                 }
@@ -46,6 +40,9 @@ struct AppearanceScreen: View {
                     themeCard(mode)
                 }
                 .buttonStyle(.cbPress(scale: 0.985, pressedOpacity: 0.9))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(mode.label) theme, \(mode.description)")
+                .accessibilityAddTraits(prefs.theme == mode ? [.isButton, .isSelected] : .isButton)
             }
         }
         .padding(.horizontal, 16)
@@ -97,9 +94,10 @@ struct AppearanceScreen: View {
     }
 
     private var accentGroup: some View {
-        SettingsGroup(label: "Accent") {
-            HStack(spacing: 12) {
-                ForEach(accentSwatches, id: \.self) { hex in
+        SettingsGroup(label: "Accent", footer: "Text size and contrast follow your iPhone's settings in Accessibility › Display & Text Size.") {
+            HStack(spacing: 4) {
+                ForEach(accentSwatches, id: \.hex) { swatch in
+                    let hex = swatch.hex
                     let selected = hex == prefs.accentHex
                     Button { prefs.accentHex = hex } label: {
                         Circle()
@@ -112,55 +110,19 @@ struct AppearanceScreen: View {
                                 color: selected ? Color(hex: UInt32(hex, radix: 16) ?? 0xB4A5F5).opacity(0.6) : .clear,
                                 radius: 6
                             )
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
+                    .accessibilityLabel(swatch.name)
+                    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                    .frame(maxWidth: .infinity)
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
-            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .padding(.horizontal, 12)
         }
-    }
-}
-
-// MARK: - Recording
-
-struct RecordingSettingsScreen: View {
-    @Bindable var prefs: SettingsPrefs
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: 0) {
-            SettingsTopBar(title: "Recording") { dismiss() }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    pageHeader("Recording", subtitle: "Capture, transcribe and review how you prefer.")
-
-                    SettingsGroup(
-                        label: "Capture",
-                        footer: "Live transcription uses on-device processing when possible. Audio is deleted after 30 days."
-                    ) {
-                        toggleRow(icon: "mic", title: "Auto-transcribe", detail: "Generate transcript in real time", binding: $prefs.autoTranscribe)
-                        toggleRow(icon: "person.wave.2", title: "Speaker diarization", detail: "Separate voices by speaker", binding: $prefs.diarize)
-                        toggleRow(icon: "waveform", title: "High-quality audio", detail: "48 kHz · larger files", binding: $prefs.hiFi)
-                    }
-
-                    SettingsGroup(label: "Overlay") {
-                        toggleRow(icon: "play.circle", title: "Floating pill", detail: "Draggable indicator during meetings", binding: $prefs.pillEnabled)
-                    }
-
-                    SettingsGroup(label: "AI follow-ups") {
-                        toggleRow(title: "Auto-summary", detail: "Generate summary when meeting ends", binding: $prefs.autoSummary)
-                        toggleRow(title: "Extract action items", binding: $prefs.extractActions)
-                        toggleRow(title: "Push to Linear/Jira", detail: "When tasks are extracted", binding: $prefs.pushTasks)
-                    }
-
-                    Color.clear.frame(height: 120)
-                }
-            }
-        }
-        .background(CBColors.bg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
     }
 }
 
@@ -168,6 +130,7 @@ struct RecordingSettingsScreen: View {
 
 struct NotificationsSettingsScreen: View {
     @Bindable var prefs: SettingsPrefs
+    @Bindable var permissions: PermissionsService
     let teamAPI: TeamAPI
     @Environment(\.dismiss) private var dismiss
 
@@ -193,23 +156,43 @@ struct NotificationsSettingsScreen: View {
                                 deliveryRow(category, mode: modes[category] ?? .immediate)
                             }
                         } else if let loadError {
-                            SettingsRow(systemImage: "exclamationmark.triangle", title: "Couldn't load", detail: loadError, action: { Task { await load() } }) {
+                            SettingsRow(systemImage: "exclamationmark.triangle", title: "Couldn't load", detail: loadError, action: { Task { await load() } }, trailing: {
                                 Text("Retry").font(.cb(size: 13, weight: .semibold)).foregroundStyle(CBColors.accent)
-                            }
+                            })
                         } else {
-                            SettingsRow(title: "Loading", detail: nil) { ProgressView().controlSize(.small) }
+                            SettingsRow(title: "Loading", detail: nil, trailing: { ProgressView().controlSize(.small) })
                         }
                     }
                     .padding(.bottom, CBSpacing.l)
 
-                    SettingsGroup(label: "On this iPhone") {
-                        toggleRow(title: "Meeting reminders", detail: "When a meeting on your calendar starts, with Record", binding: $prefs.notifUpcoming)
+                    SettingsGroup(
+                        label: "On this iPhone",
+                        footer: permissions.notifications == .denied
+                            ? "Notifications are off for Collabute, so reminders can't show. Turn them on in iOS Settings."
+                            : "A reminder two minutes before each meeting on your connected calendars, with a Record button."
+                    ) {
+                        toggleRow(title: "Meeting reminders", detail: "Before meetings on your calendar start", binding: $prefs.notifUpcoming)
+                        if permissions.notifications == .denied {
+                            SettingsRow(
+                                systemImage: "bell.slash",
+                                title: "Notifications are off",
+                                detail: "Open iOS Settings",
+                                action: { openSystemSettings() }
+                            ) { SettingsChevron() }
+                        } else if permissions.notifications == .notDetermined {
+                            SettingsRow(
+                                systemImage: "bell",
+                                title: "Allow notifications",
+                                detail: "Needed for reminders",
+                                action: { Task { _ = await permissions.requestNotifications() } }
+                            ) { SettingsChevron() }
+                        }
                     }
                     .padding(.bottom, CBSpacing.l)
 
                     SettingsGroup(
                         label: "Quiet hours",
-                        footer: "No sound or vibration during these times. Meeting reminders still come through."
+                        footer: "While you're using Collabute, its banners stay hidden during these hours; meeting reminders and mentions still show. To silence your whole iPhone, use a Focus in iOS Settings."
                     ) {
                         toggleRow(title: "Enabled", binding: $prefs.quietEnabled)
                         QuietHoursTimeRow(title: "From", minutes: $prefs.quietStartMinutes)
@@ -224,6 +207,19 @@ struct NotificationsSettingsScreen: View {
         .background(CBColors.bg.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .task { await load() }
+        .onAppear { permissions.refresh() }
+        .onChange(of: prefs.notifUpcoming) { _, on in
+            guard !on else { return }
+            Task { await Self.cancelMeetingReminders() }
+        }
+    }
+
+    /// The reminders UpcomingStore scheduled (identifier prefix
+    /// "meeting-start-"), cancelled at once when the switch goes off.
+    private static func cancelMeetingReminders() async {
+        let center = UNUserNotificationCenter.current()
+        let ids = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("meeting-start-") }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
     }
 
     private func deliveryRow(_ category: NotificationCategoryOption, mode: NotificationDelivery) -> some View {
@@ -293,11 +289,9 @@ private struct QuietHoursTimeRow: View {
     @Binding var minutes: Int
     @State private var expanded = false
 
+    /// In the phone's own 12- or 24-hour format.
     private var displayString: String {
-        let h = minutes / 60, m = minutes % 60
-        let hour12 = h == 0 ? 12 : (h > 12 ? h - 12 : h)
-        let ampm = h < 12 ? "AM" : "PM"
-        return String(format: "%d:%02d %@", hour12, m, ampm)
+        dateBinding.wrappedValue.formatted(date: .omitted, time: .shortened)
     }
 
     private var dateBinding: Binding<Date> {
@@ -327,7 +321,7 @@ private struct QuietHoursTimeRow: View {
                     .foregroundStyle(CBColors.muted)
             }
             if expanded {
-                DatePicker("", selection: dateBinding, displayedComponents: .hourAndMinute)
+                DatePicker(title, selection: dateBinding, displayedComponents: .hourAndMinute)
                     .datePickerStyle(.wheel)
                     .labelsHidden()
                     .frame(maxWidth: .infinity)
@@ -339,14 +333,9 @@ private struct QuietHoursTimeRow: View {
     }
 }
 
-// MARK: - AI (removed build 18 — model picker was surfacing Sonnet/Opus/Haiku
-// variants we don't actually route to. Reintroduce once the backend exposes
-// a real model selector. See earlier commit for the previous implementation.)
-
 // MARK: - Permissions
 
 struct PermissionsScreen: View {
-    @Bindable var prefs: SettingsPrefs
     @Bindable var permissions: PermissionsService
     @Environment(\.dismiss) private var dismiss
 
@@ -355,7 +344,7 @@ struct PermissionsScreen: View {
             SettingsTopBar(title: "Permissions") { dismiss() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    pageHeader("Permissions", subtitle: "Collabute needs these so it can capture audio, notify you and follow along during meetings.")
+                    pageHeader("Permissions", subtitle: "Collabute needs these to record meetings and remind you before they start.")
 
                     SettingsGroup {
                         permissionRow(
@@ -367,33 +356,11 @@ struct PermissionsScreen: View {
                         )
                         permissionRow(
                             title: "Notifications",
-                            detail: "Reminders before meetings start",
+                            detail: "Meeting reminders and summaries",
                             icon: "bell",
                             status: permissions.notifications,
                             action: { _ = await permissions.requestNotifications() }
                         )
-                        permissionRow(
-                            title: "Calendar",
-                            detail: "Auto-match recordings to events",
-                            icon: "calendar",
-                            status: permissions.calendar,
-                            action: { _ = await permissions.requestCalendar() }
-                        )
-                        permissionRow(
-                            title: "Contacts",
-                            detail: "Suggest attendees and assignees",
-                            icon: "person.2",
-                            status: permissions.contacts,
-                            action: { _ = await permissions.requestContacts() }
-                        )
-                    }
-
-                    SettingsGroup(
-                        label: "Background",
-                        footer: "Background Audio lets Collabute keep transcribing when the app is not in focus."
-                    ) {
-                        toggleRow(icon: "waveform", title: "Background audio", detail: "Record while the app is in background", binding: $prefs.bgAudio)
-                        toggleRow(icon: "clock", title: "Always-on Siri handoff", detail: "Continue conversations between devices", binding: $prefs.siriHandoff)
                     }
 
                     Color.clear.frame(height: 120)
@@ -428,8 +395,12 @@ struct PermissionsScreen: View {
             return AnyView(Chip("Granted", tint: .success, systemImage: "checkmark"))
         case .denied:
             return AnyView(
-                Button { openSettings() } label: { Chip("Open Settings", tint: .record) }
-                    .buttonStyle(.cbPress(scale: 0.96, pressedOpacity: 0.86))
+                Button { openSystemSettings() } label: {
+                    Chip("Open Settings", tint: .record)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.cbPress(scale: 0.96, pressedOpacity: 0.86))
             )
         case .restricted:
             return AnyView(Chip("Restricted", tint: .muted))
@@ -440,10 +411,12 @@ struct PermissionsScreen: View {
         }
     }
 
-    private func openSettings() {
-        if let url = URL(string: UIApplication.openSettingsURLString) {
-            UIApplication.shared.open(url)
-        }
+}
+
+@MainActor
+func openSystemSettings() {
+    if let url = URL(string: UIApplication.openSettingsURLString) {
+        UIApplication.shared.open(url)
     }
 }
 
@@ -475,8 +448,10 @@ func toggleRow(icon: String? = nil, title: String, detail: String? = nil, bindin
     SettingsToggleRow(systemImage: icon, title: title, detail: detail, isOn: binding)
 }
 
-// MARK: - Billing
+// MARK: - Plan
 
+/// The workspace's plan, read only. The app sells nothing and links to no
+/// purchase (App Review 3.1.1); plans are changed outside the app.
 struct BillingScreen: View {
     let teamAPI: TeamAPI
     let cacheOwner: String?
@@ -485,8 +460,6 @@ struct BillingScreen: View {
     @State private var entitlement: BillingEntitlementResponse?
     @State private var isLoading = false
     @State private var loadError: String?
-    @State private var openingPortal = false
-    @State private var notice: SettingsNotice?
 
     init(teamAPI: TeamAPI, initialTier: String? = nil, cacheOwner: String?) {
         self.teamAPI = teamAPI
@@ -494,8 +467,7 @@ struct BillingScreen: View {
         if let cached = SettingsDataCache.load(.billing, owner: cacheOwner, as: CachedBillingSettings.self) {
             _status = State(initialValue: cached.status)
             _entitlement = State(initialValue: cached.entitlement)
-        } else {
-            let tier = initialTier?.isEmpty == false ? initialTier! : "free"
+        } else if let tier = initialTier, !tier.isEmpty {
             _status = State(initialValue: BillingStatusResponse(
                 subscribed: tier != "free",
                 status: nil,
@@ -508,29 +480,28 @@ struct BillingScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SettingsTopBar(title: "Plan & billing") { dismiss() }
+            SettingsTopBar(title: "Plan") { dismiss() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    pageHeader("Plan & billing", subtitle: "Manage your subscription and invoices.")
-                    if let notice {
-                        SettingsNoticeBanner(notice: notice)
-                    }
+                    pageHeader("Plan", subtitle: "Your workspace's current plan.")
 
                     if let status {
                         planCard(status)
                         if let entitlement, status.currentTier == "free" {
                             usageGroup(entitlement)
                         }
-                        if let entitlement, entitlement.requiresPlanUpgrade {
-                            upsellGroup(entitlement)
-                        }
-                        manageGroup(status)
                     } else if let loadError {
                         SettingsErrorCard(
-                            title: "Couldn't load billing",
+                            title: "Couldn't load your plan",
                             message: loadError,
                             retry: { Task { await load() } }
                         )
+                    } else if isLoading {
+                        ProgressView()
+                            .tint(CBColors.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                            .accessibilityLabel("Loading your plan")
                     }
 
                     Color.clear.frame(height: 120)
@@ -542,8 +513,6 @@ struct BillingScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .task { await load() }
     }
-
-    // MARK: - Usage / upsell
 
     /// Mirrors desktop `billing-settings.tsx:367-409` — two thin progress
     /// bars showing meetings and AI actions usage against the free quota.
@@ -589,39 +558,9 @@ struct BillingScreen: View {
             }
             .frame(height: 6)
         }
-    }
-
-    /// Mirrors desktop `billing-settings.tsx:329-365` — surfaces the recommended
-    /// tier when team size has outgrown the current plan.
-    private func upsellGroup(_ e: BillingEntitlementResponse) -> some View {
-        let target = getDefaultPaidTier(requiredTier: e.requiredTier)
-        return SettingsGroup(label: "Recommended") {
-            HStack(spacing: 12) {
-                Image(systemName: "person.3.fill")
-                    .font(.cb(size: 15, weight: .semibold))
-                    .foregroundStyle(CBColors.accent)
-                    .frame(width: 30, height: 30)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(CBColors.accent.opacity(0.12))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(CBColors.accent.opacity(0.3), lineWidth: 0.5)
-                            )
-                    )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Your team size requires \(displayTierLabel(target))")
-                        .font(.cb(size: 13, weight: .semibold))
-                        .foregroundStyle(CBColors.fg)
-                    Text("\(e.acceptedMemberCount) active · \(e.pendingInviteCount) pending")
-                        .font(.cb(size: 11))
-                        .foregroundStyle(CBColors.muted)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue("\(used) of \(limit) used")
     }
 
     private func planCard(_ s: BillingStatusResponse) -> some View {
@@ -639,6 +578,7 @@ struct BillingScreen: View {
                                     .strokeBorder(CBColors.accent.opacity(0.3), lineWidth: 0.5)
                             )
                     )
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(s.displayTier)
                         .font(.cb(size: 16, weight: .bold))
@@ -646,6 +586,7 @@ struct BillingScreen: View {
                     Text(planSubtitle(s))
                         .font(.cb(size: 12))
                         .foregroundStyle(CBColors.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 Chip(
@@ -656,41 +597,20 @@ struct BillingScreen: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 16)
-        }
-    }
-
-    private func manageGroup(_ s: BillingStatusResponse) -> some View {
-        SettingsGroup(
-            footer: s.subscribed
-                ? "Opens the Stripe customer portal to change plan, update payment method, or view invoices."
-                : "Upgrade to unlock unlimited meetings, summaries and teammate seats."
-        ) {
-            SettingsRow(
-                systemImage: s.subscribed ? "creditcard" : "sparkles",
-                title: s.subscribed ? "Manage billing" : "Upgrade plan",
-                detail: openingPortal ? "Opening…" : nil,
-                action: { openPortal() }
-            ) {
-                if openingPortal {
-                    ProgressView().controlSize(.small).tint(CBColors.muted)
-                } else {
-                    SettingsChevron()
-                }
-            }
+            .accessibilityElement(children: .combine)
         }
     }
 
     private func planSubtitle(_ s: BillingStatusResponse) -> String {
         var parts: [String] = []
         if let interval = s.displayInterval { parts.append(interval) }
-        if let status = s.status { parts.append(status.capitalized) }
+        if let status = s.status { parts.append(status.replacingOccurrences(of: "_", with: " ").capitalized) }
         if let renew = s.currentPeriodEnd, s.subscribed {
-            parts.append("Renews \(renew.prefix(10))")
+            let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(renew))
+                ?? (try? Date.ISO8601FormatStyle().parse(renew))
+            parts.append("Renews \(date?.formatted(date: .abbreviated, time: .omitted) ?? String(renew.prefix(10)))")
         }
-        if parts.isEmpty, s.subscribed {
-            return "Subscription details refresh automatically"
-        }
-        return parts.isEmpty ? "No subscription" : parts.joined(separator: " · ")
+        return parts.isEmpty ? (s.subscribed ? "Paid plan" : "No paid plan") : parts.joined(separator: " · ")
     }
 
     private func load() async {
@@ -701,8 +621,7 @@ struct BillingScreen: View {
         async let entitlementTask: BillingEntitlementResponse = teamAPI.billingEntitlement()
         do {
             let loadedStatus = try await statusTask
-            // Entitlement is non-fatal — billing screen still renders status +
-            // portal even if it 404s for older orgs.
+            // Entitlement is optional: older workspaces answer 404.
             let loadedEntitlement = try? await entitlementTask
             status = loadedStatus
             entitlement = loadedEntitlement
@@ -713,29 +632,7 @@ struct BillingScreen: View {
             )
             loadError = nil
         } catch {
-            loadError = userFacingMessage(for: error)
-        }
-    }
-
-    private func openPortal() {
-        guard !openingPortal else { return }
-        openingPortal = true
-        Task {
-            defer { openingPortal = false }
-            do {
-                let response = try await teamAPI.billingPortal()
-                guard let url = URL(string: response.url) else {
-                    presentNotice(title: "Billing failed", message: "Couldn't open billing.", kind: .warning, binding: $notice)
-                    return
-                }
-                try await presentWebAuth(url: url)
-                // Refresh to pick up any tier change on return.
-                await load()
-            } catch is CancellationError {
-                // User closed the portal sheet.
-            } catch {
-                presentNotice(title: "Billing failed", message: userFacingMessage(for: error), kind: .warning, binding: $notice)
-            }
+            if status == nil { loadError = userFacingMessage(for: error) }
         }
     }
 }

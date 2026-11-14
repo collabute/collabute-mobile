@@ -8,15 +8,28 @@ import Realtime
 @MainActor
 @Observable
 public final class MeetingDetailStore {
+    public enum TranscriptState: Equatable { case loading, loaded, missing, failed(String) }
+
     public let meetingId: String
     let api: MeetingsAPI
+    private let currentUserFirstName: String?
 
-    public private(set) var detail: MeetingDetail?
-    public private(set) var transcript: MeetingTranscriptResponse?
+    public private(set) var detail: MeetingDetail? {
+        didSet { if oldValue?.participants != detail?.participants || oldValue?.participantsPreview != detail?.participantsPreview { rebuildTranscript() } }
+    }
+    public private(set) var transcript: MeetingTranscriptResponse? {
+        didSet { rebuildTranscript() }
+    }
+    public private(set) var transcriptState: TranscriptState = .loading
+    /// Speaker turns, built once per transcript instead of on every redraw.
+    private(set) var transcriptLayout = TranscriptLayout(blocks: [])
     public private(set) var actions: [DetectedAction] = []
     public private(set) var trail: MeetingTrailResponse?
     public private(set) var prep: MeetingPrepReport?
     public private(set) var loadError: String?
+    /// The meeting no longer exists (deleted here or on another device, or
+    /// removed after its recording failed to start).
+    public private(set) var isGone = false
     public private(set) var isRegenerating = false
     /// Actions being dispatched or dismissed right now.
     public private(set) var busyActionIds: Set<String> = []
@@ -24,20 +37,23 @@ public final class MeetingDetailStore {
     public var notice: String?
 
     private var pollTask: Task<Void, Never>?
+    private var livePollTask: Task<Void, Never>?
 
-    public init(meetingId: String, api: MeetingsAPI) {
+    public init(meetingId: String, api: MeetingsAPI, currentUserFirstName: String? = nil) {
         self.meetingId = meetingId
         self.api = api
+        self.currentUserFirstName = currentUserFirstName
     }
 
     public var shownActions: [DetectedAction] { actions.filter(\.isShown) }
     public var pendingActions: [DetectedAction] { shownActions.filter(\.isPending) }
 
     /// Notes the user keeps for this meeting. Desktop keeps notes local-first and
-    /// the server has no notes endpoint yet, so they stay on the phone.
+    /// the server has no notes endpoint yet, so they stay on the phone, kept
+    /// per signed-in account.
     public var notes: String {
-        get { UserDefaults.standard.string(forKey: "meeting.notes.\(meetingId)") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "meeting.notes.\(meetingId)") }
+        get { MeetingLocalData.notes(meetingId: meetingId, owner: MeetingLocalData.currentOwner) }
+        set { MeetingLocalData.setNotes(newValue, meetingId: meetingId, owner: MeetingLocalData.currentOwner) }
     }
 
     // MARK: - Loading
@@ -50,20 +66,32 @@ public final class MeetingDetailStore {
         async let prepTask: Void = loadPrep()
         _ = await (detailTask, transcriptTask, actionsTask, trailTask, prepTask)
         startBriefPollIfNeeded()
+        startLivePollIfNeeded()
     }
 
     public func loadDetail() async {
         do {
             detail = try await api.detail(id: meetingId)
             loadError = nil
+        } catch let error as APIError where error.isNotFound {
+            isGone = true
+            stop()
+        } catch is CancellationError {
         } catch {
             if detail == nil { loadError = UserFacingError.message(for: error) }
         }
     }
 
     public func loadTranscript() async {
-        if let transcript = try? await api.transcript(id: meetingId) {
-            self.transcript = transcript
+        if transcript == nil { transcriptState = .loading }
+        do {
+            transcript = try await api.transcript(id: meetingId)
+            transcriptState = .loaded
+        } catch let error as APIError where error.isNotFound {
+            if transcript == nil { transcriptState = .missing }
+        } catch is CancellationError {
+        } catch {
+            if transcript == nil { transcriptState = .failed(UserFacingError.message(for: error)) }
         }
     }
 
@@ -85,6 +113,15 @@ public final class MeetingDetailStore {
         }
     }
 
+    private func rebuildTranscript() {
+        let speakers = TranscriptSpeakers(
+            participants: detail?.participants ?? [],
+            participantsPreview: detail?.participantsPreview ?? [],
+            currentUserFirstName: currentUserFirstName
+        )
+        transcriptLayout = TranscriptLayout(blocks: speakers.blocks(transcript?.segments ?? []))
+    }
+
     /// Desktop polls every second while the brief is missing and the meeting is
     /// still being written up, in case the socket events don't arrive.
     private func startBriefPollIfNeeded() {
@@ -92,11 +129,31 @@ public final class MeetingDetailStore {
         pollTask = Task { [weak self] in
             for _ in 0..<180 {
                 guard let self, !Task.isCancelled else { return }
-                guard self.needsBrief else { return }
+                guard self.needsBrief, !self.isGone else { return }
                 try? await Task.sleep(for: .seconds(1))
                 await self.loadDetail()
                 if self.transcript == nil || self.transcript?.segments.isEmpty == true {
                     await self.loadTranscript()
+                }
+            }
+        }
+    }
+
+    /// A meeting recorded elsewhere (the Mac) can stay live for a while: the
+    /// desktop retries ending it for up to about 30 minutes, or deletes it if
+    /// the recording never started. Without the socket nothing would tell
+    /// this screen, so check every 20 seconds while it says live.
+    private func startLivePollIfNeeded() {
+        livePollTask?.cancel()
+        guard detail?.status == .inProgress else { return }
+        livePollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(20))
+                guard let self, !Task.isCancelled else { return }
+                await self.loadDetail()
+                guard !self.isGone, self.detail?.status == .inProgress else {
+                    if !self.isGone { Task { await self.load() } }
+                    return
                 }
             }
         }
@@ -114,6 +171,7 @@ public final class MeetingDetailStore {
 
     public func stop() {
         pollTask?.cancel()
+        livePollTask?.cancel()
     }
 
     // MARK: - Actions
