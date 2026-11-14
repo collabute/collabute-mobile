@@ -23,8 +23,8 @@ import UIKit
     static let schemes: [UITraitCollection] = [
         UITraitCollection(userInterfaceStyle: .dark),
         UITraitCollection(userInterfaceStyle: .light),
-        UITraitCollection(traitsFrom: [UITraitCollection(userInterfaceStyle: .dark), UITraitCollection(accessibilityContrast: .high)]),
-        UITraitCollection(traitsFrom: [UITraitCollection(userInterfaceStyle: .light), UITraitCollection(accessibilityContrast: .high)]),
+        UITraitCollection(userInterfaceStyle: .dark).modifyingTraits { $0.accessibilityContrast = .high },
+        UITraitCollection(userInterfaceStyle: .light).modifyingTraits { $0.accessibilityContrast = .high },
     ]
 
     @Test(arguments: schemes)
@@ -57,7 +57,7 @@ import UIKit
 
     @Test func increaseContrastStrengthensSecondaryInk() {
         let normal = UITraitCollection(userInterfaceStyle: .light)
-        let high = UITraitCollection(traitsFrom: [normal, UITraitCollection(accessibilityContrast: .high)])
+        let high = normal.modifyingTraits { $0.accessibilityContrast = .high }
         #expect(Self.contrast(CBColors.muted, on: CBColors.bg, high) > Self.contrast(CBColors.muted, on: CBColors.bg, normal))
     }
 }
