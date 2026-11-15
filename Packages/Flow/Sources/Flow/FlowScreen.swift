@@ -34,24 +34,32 @@ public struct FlowScreen: View {
 
     public var body: some View {
         let phase = CBDayPhase.current()
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+        CBFoldAware {
+            page {
                 header(phase)
                 hero
                     .padding(.top, CBSpacing.xl)
                 panel
                     .padding(.top, CBSpacing.xl)
-                if !flow.history.isEmpty {
-                    history
-                        .padding(.top, CBSpacing.xxl)
-                }
+                historySection
                 anywhere
                     .padding(.top, CBSpacing.xxl)
             }
-            .padding(.horizontal, CBSpacing.page)
-            .padding(.bottom, 120)
+        } primary: {
+            page {
+                header(phase)
+                hero
+                    .padding(.top, CBSpacing.xl)
+                panel
+                    .padding(.top, CBSpacing.xl)
+            }
+        } secondary: {
+            page {
+                historySection
+                anywhere
+                    .padding(.top, CBSpacing.xxl)
+            }
         }
-        .scrollIndicators(.hidden)
         .background(alignment: .top) {
             ZStack(alignment: .top) {
                 CBColors.bg
@@ -78,6 +86,27 @@ public struct FlowScreen: View {
         }
         .confirmationDialog("Clear all recent dictations?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear", role: .destructive) { flow.clearHistory() }
+        }
+    }
+
+    /// One scrolling column, capped in width on a wide display.
+    private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
+            .padding(.horizontal, CBSpacing.page)
+            .padding(.bottom, 120)
+            .cbReadableWidth()
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    @ViewBuilder
+    private var historySection: some View {
+        if !flow.history.isEmpty {
+            history
+                .padding(.top, CBSpacing.xxl)
         }
     }
 

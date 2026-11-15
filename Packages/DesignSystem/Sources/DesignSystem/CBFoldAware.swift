@@ -4,16 +4,18 @@ import SwiftUI
 /// when iPhone Duo is partly folded.
 ///
 /// With no active fold (every other iPhone, and iPhone Duo closed or fully
-/// open) it shows `flat`. While the fold divides the view it shows `primary`
-/// and `secondary` in the system's split arrangement: side by side when the
-/// view is wider than tall, otherwise `primary` above `secondary`.
+/// open) it shows `flat` as it is, unwrapped. While the fold divides the view
+/// it shows `primary` and `secondary` in the system's split arrangement: side
+/// by side when the view is wider than tall, otherwise `primary` above
+/// `secondary`.
 ///
 /// Build `flat` from the same pieces as the two parts and keep their state in
-/// a model, because switching between the layouts rebuilds the views.
+/// a model or in the enclosing screen, because switching layouts rebuilds them.
 public struct CBFoldAware<Flat: View, Primary: View, Secondary: View>: View {
     private let flat: Flat
     private let primary: Primary
     private let secondary: Secondary
+    @State private var foldIsActive = false
 
     public init(
         @ViewBuilder flat: () -> Flat,
@@ -26,25 +28,34 @@ public struct CBFoldAware<Flat: View, Primary: View, Secondary: View>: View {
     }
 
     public var body: some View {
-        GeometryReader { proxy in
-            Group {
-                #if DEBUG
-                if let simulated = Self.simulatedFold {
-                    simulatedHalves(simulated)
-                } else {
-                    arranged(proxy)
-                }
-                #else
-                arranged(proxy)
-                #endif
+        Group {
+            #if DEBUG
+            if let simulated = Self.simulatedFold {
+                simulatedHalves(simulated)
+            } else {
+                arranged
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            #else
+            arranged
+            #endif
+        }
+        .background {
+            if #available(iOS 27.1, *) {
+                GeometryReader { proxy in
+                    Color.clear.onChange(
+                        of: proxy.reservedRegions(kind: .division).contains(where: \.isActive),
+                        initial: true
+                    ) { _, active in
+                        foldIsActive = active
+                    }
+                }
+            }
         }
     }
 
     @ViewBuilder
-    private func arranged(_ proxy: GeometryProxy) -> some View {
-        if #available(iOS 27.1, *), proxy.reservedRegions(kind: .division).contains(where: \.isActive) {
+    private var arranged: some View {
+        if #available(iOS 27.1, *), foldIsActive {
             ArrangementView {
                 primary
             } secondary: {

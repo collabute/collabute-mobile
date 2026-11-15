@@ -71,7 +71,7 @@ struct ActivityScreen: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done", systemImage: "checkmark") { dismiss() }
                         .font(.cb(size: 15, weight: .semibold))
                         .foregroundStyle(CBColors.fg)
                 }

@@ -18,6 +18,7 @@ public struct MeetingsScreen: View {
     @State private var pendingDelete: MeetingListItem?
     @State private var notice: String?
     @FocusState private var searchFocused: Bool
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     let makeRecordingSession: () -> RecordingSession
     let chatClient: ChatClient?
@@ -42,14 +43,20 @@ public struct MeetingsScreen: View {
     }
 
     public var body: some View {
-        NavigationStack(path: $path) {
-            ZStack {
-                CBColors.bg.ignoresSafeArea()
-                content
-            }
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: MeetingListItem.self) { meeting in
-                MeetingDetailScreen(meeting: meeting, store: store, chatClient: chatClient, chatAPI: chatAPI, notificationCenter: notificationCenter)
+        Group {
+            if isSplit {
+                splitLayout
+            } else {
+                NavigationStack(path: $path) {
+                    ZStack {
+                        CBColors.bg.ignoresSafeArea()
+                        content
+                    }
+                    .toolbar(.hidden, for: .navigationBar)
+                    .navigationDestination(for: MeetingListItem.self) { meeting in
+                        MeetingDetailScreen(meeting: meeting, store: store, chatClient: chatClient, chatAPI: chatAPI, notificationCenter: notificationCenter)
+                    }
+                }
             }
         }
         .overlay(alignment: .bottom) { noticeBanner }
@@ -134,6 +141,59 @@ public struct MeetingsScreen: View {
         }
     }
 
+    private var isSplit: Bool { horizontalSizeClass == .regular }
+
+    /// On a wide display (iPhone Duo open) the list and the open meeting sit
+    /// side by side. The open meeting is the last one in `path`, so opening or
+    /// closing the phone keeps the same meeting on screen.
+    private var splitLayout: some View {
+        HStack(spacing: 0) {
+            ZStack {
+                CBColors.bg.ignoresSafeArea()
+                content
+            }
+            .frame(width: CBLayout.sidebarWidth)
+            Rectangle()
+                .fill(CBColors.hair)
+                .frame(width: 0.5)
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
+            NavigationStack {
+                Group {
+                    if let meeting = path.last {
+                        MeetingDetailScreen(
+                            meeting: meeting,
+                            store: store,
+                            chatClient: chatClient,
+                            chatAPI: chatAPI,
+                            notificationCenter: notificationCenter,
+                            onClose: { path.removeAll() }
+                        )
+                        .id(meeting.id)
+                    } else {
+                        noSelection
+                    }
+                }
+                .toolbar(.hidden, for: .navigationBar)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var noSelection: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "waveform")
+                .font(.cb(size: 24))
+                .foregroundStyle(CBColors.muted)
+                .accessibilityHidden(true)
+            Text("Pick a meeting to see its notes")
+                .font(.cb(size: 15, weight: .medium))
+                .foregroundStyle(CBColors.muted)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(CBColors.bg.ignoresSafeArea())
+    }
+
     @ViewBuilder
     private var content: some View {
         if store.groups.isEmpty {
@@ -182,6 +242,7 @@ public struct MeetingsScreen: View {
                 Color.clear.frame(height: 120)
             }
             .padding(.top, 4)
+            .cbReadableWidth()
         }
         .refreshable { await store.refresh() }
         .sheet(isPresented: $showSearch) {
@@ -467,9 +528,15 @@ public struct MeetingsScreen: View {
                 VStack(spacing: 0) {
                     Button {
                         showSearch = false
-                        path.append(m)
+                        if isSplit { path = [m] } else { path.append(m) }
                     } label: {
                         MeetingRowView(meeting: m)
+                            .background {
+                                if isSplit, path.last?.id == m.id {
+                                    RoundedRectangle(cornerRadius: CBRadius.m, style: .continuous)
+                                        .fill(CBColors.secondary)
+                                }
+                            }
                     }
                     .buttonStyle(.cbPress(scale: 0.99, pressedOpacity: 0.92))
                     .contextMenu {
