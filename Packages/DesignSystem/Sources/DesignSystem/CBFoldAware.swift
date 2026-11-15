@@ -40,6 +40,7 @@ public struct CBFoldAware<Flat: View, Primary: View, Secondary: View>: View {
             #endif
         }
         .background {
+            #if compiler(>=6.4.1)
             if #available(iOS 27.1, *) {
                 GeometryReader { proxy in
                     Color.clear.onChange(
@@ -50,11 +51,15 @@ public struct CBFoldAware<Flat: View, Primary: View, Secondary: View>: View {
                     }
                 }
             }
+            #endif
         }
     }
 
+    /// The fold APIs ship in the iOS 27.1 SDK (Swift 6.4.1). Built with an
+    /// older Xcode, such as CI's, the flat layout is all there is.
     @ViewBuilder
     private var arranged: some View {
+        #if compiler(>=6.4.1)
         if #available(iOS 27.1, *), foldIsActive {
             ArrangementView {
                 primary
@@ -65,6 +70,9 @@ public struct CBFoldAware<Flat: View, Primary: View, Secondary: View>: View {
         } else {
             flat
         }
+        #else
+        flat
+        #endif
     }
 
     #if DEBUG
