@@ -106,12 +106,17 @@ public final class ObveeSession {
     /// Button reaches the microphone at once.
     public var beforeConnect: (@MainActor () async -> Void)?
 
+    /// Stages and failures for the on-device diagnostics log, never what was said.
+    public var diagnostics: (@MainActor (String) -> Void)?
+
     public func start() async {
         guard !phase.isLive else { return }
         blockedInBackground = false
+        diagnostics?("obvee start: app state \(UIApplication.shared.applicationState.rawValue)")
         let consent = await VoiceConsent.shared.request()
         guard !phase.isLive else { return }
         guard consent == .granted else {
+            diagnostics?("obvee start: voice consent \(consent)")
             // In the background the intent opens Collabute and asks there.
             blockedInBackground = consent == .needsForeground
             return
@@ -150,6 +155,7 @@ public final class ObveeSession {
         do {
             try audio.start()
         } catch {
+            diagnostics?("obvee mic start failed: \((error as NSError).code), app state \(UIApplication.shared.applicationState.rawValue)")
             if UIApplication.shared.applicationState != .active {
                 blockedInBackground = true
                 end(nil)
@@ -165,6 +171,7 @@ public final class ObveeSession {
         do {
             token = try await api.sessionToken()
         } catch let error as APIError {
+            diagnostics?("obvee token failed: \(error)")
             switch error {
             case .server(let status, _) where status == 402: end(ObveeError.minutesOrPlan.localizedDescription)
             case .forbidden: end(ObveeError.minutesOrPlan.localizedDescription)
@@ -172,6 +179,7 @@ public final class ObveeSession {
             }
             return
         } catch {
+            diagnostics?("obvee token failed: \((error as NSError).domain) \((error as NSError).code)")
             end(ObveeError.connectionFailed.localizedDescription)
             return
         }
@@ -189,6 +197,7 @@ public final class ObveeSession {
         phase = .listening
         lastActivityAt = .now
         updateActivity(.listening, text: "")
+        diagnostics?("obvee listening")
 
         tasks.append(Task { [weak self] in await self?.receiveLoop(socket) })
         #if DEBUG
@@ -248,6 +257,7 @@ public final class ObveeSession {
     }
 
     private func end(_ reason: String?) {
+        diagnostics?("obvee end: \(reason ?? "done")")
         let wasLive = socket != nil
         tasks.forEach { $0.cancel() }
         tasks = []
@@ -311,6 +321,7 @@ public final class ObveeSession {
             } catch {
                 if phase.isLive, self.socket === socket {
                     obveeLog.error("obvee socket closed: \(socket.closeCode.rawValue, privacy: .public)")
+                    diagnostics?("obvee socket closed: \(socket.closeCode.rawValue)")
                     end("Obvee disconnected.")
                 }
                 return

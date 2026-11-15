@@ -236,7 +236,9 @@ struct CollabuteApp: App {
             if case .signedOut = auth.state { await auth.restore() }
             await auth.ensureFreshToken()
         }
+        obvee.diagnostics = { FlowDiagnostics.note($0) }
         ObveeIntentBridge.toggle = { [obvee] in
+            FlowDiagnostics.note("intent: obvee toggle, phase \(obvee.phase)")
             await obvee.toggle()
             return obvee.blockedInBackground
         }
