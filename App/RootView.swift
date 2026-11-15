@@ -191,10 +191,12 @@ struct RootView: View {
             default: break
             }
         }
-        // Obvee started from the Action Button or Siri while the app is open.
-        .onChange(of: obvee.phase.isLive) { _, live in
-            if live, scenePhase == .active { showObvee = true }
-        }
+        // Obvee started by Hey Obvee, Control Center or Siri shows whenever the
+        // app is in front while it runs, including when the intent opened the
+        // app and Obvee went live before the scene was active.
+        .onChange(of: obvee.phase.isLive) { showLiveObvee() }
+        .onChange(of: scenePhase) { showLiveObvee() }
+        .onAppear { showLiveObvee() }
         .fullScreenCover(isPresented: $showObvee) {
             ObveeView(session: obvee)
         }
@@ -260,6 +262,10 @@ struct RootView: View {
             await flow.stop()
         }
         #endif
+    }
+
+    private func showLiveObvee() {
+        if obvee.phase.isLive, scenePhase == .active { showObvee = true }
     }
 
     /// A job's receipt is its own chat session: open it on Home.
