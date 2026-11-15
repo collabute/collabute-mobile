@@ -87,8 +87,12 @@ targets:
         LSRequiresIPhoneOS: true
         UILaunchScreen:
           UIColorName: LaunchBackground
+        # Landscape as well as portrait: iPhone Duo is used folded like a tent
+        # or a laptop, and its inner display rotates whatever is listed here.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         # Recording a meeting, Flow and Obvee keep the microphone running when
         # the screen locks. Pushes are alert-only, so no remote-notification mode.
         UIBackgroundModes:

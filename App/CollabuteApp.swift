@@ -288,6 +288,15 @@ struct CollabuteApp: App {
             )
                 .preferredColorScheme(prefs.preferredColorScheme)
                 .tint(prefs.accentColor)
+                #if DEBUG
+                // CB_DEV_ORIENTATION=landscape rotates the app on launch (simulator tests).
+                .task {
+                    guard ProcessInfo.processInfo.environment["CB_DEV_ORIENTATION"] == "landscape" else { return }
+                    for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+                    }
+                }
+                #endif
                 .onOpenURL { url in
                     #if DEBUG
                     if url.host == "dev", url.pathComponents.dropFirst().first == "meeting",
