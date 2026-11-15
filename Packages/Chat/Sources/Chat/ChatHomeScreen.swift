@@ -51,7 +51,8 @@ public struct ChatHomeScreen: View {
                     }
                     .padding(.horizontal, CBSpacing.page)
                     .padding(.bottom, CBSpacing.m)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .frame(maxWidth: CBLayout.readableWidth, maxHeight: .infinity, alignment: .bottomLeading)
+                    .frame(maxWidth: .infinity)
                 } else {
                     ChatThreadView(conversation: conversation, onConnect: onConnect)
                 }
@@ -59,7 +60,9 @@ public struct ChatHomeScreen: View {
             .contentShape(Rectangle())
             .dismissesKeyboardOnTap()
             ChatNoticeBanner(conversation: conversation)
+                .cbReadableWidth()
             ChatComposer(conversation: conversation, placeholder: "Ask Collabute…", onVoice: onObveeTap)
+                .cbReadableWidth()
         }
         .background(alignment: .top) {
             ZStack(alignment: .top) {
@@ -80,9 +83,13 @@ public struct ChatHomeScreen: View {
             await conversation.refreshSessions()
             #if DEBUG
             // CB_DEV_CHAT_SEND="question" sends it once on launch (simulator tests).
-            if let text = ProcessInfo.processInfo.environment["CB_DEV_CHAT_SEND"], conversation.messages.isEmpty {
+            let env = ProcessInfo.processInfo.environment
+            if let text = env["CB_DEV_CHAT_SEND"], conversation.messages.isEmpty {
                 conversation.send(text)
             }
+            // CB_DEV_CHAT_SAMPLE=1 shows a canned thread; CB_DEV_CHAT_HISTORY=1 opens the conversations.
+            if env["CB_DEV_CHAT_SAMPLE"] == "1" { conversation.loadSample() }
+            if env["CB_DEV_CHAT_HISTORY"] == "1" { showHistory = true }
             #endif
         }
     }
@@ -117,6 +124,7 @@ public struct ChatHomeScreen: View {
         .padding(.horizontal, CBSpacing.page)
         .padding(.top, onField ? CBSpacing.l : CBSpacing.s)
         .padding(.bottom, CBSpacing.s)
+        .cbReadableWidth()
     }
 
     private var starters: some View {
@@ -214,7 +222,7 @@ struct ChatHistorySheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }.font(.cb(size: 15, weight: .semibold)).foregroundStyle(CBColors.fg)
+                    Button("Done", systemImage: "checkmark") { dismiss() }.font(.cb(size: 15, weight: .semibold)).foregroundStyle(CBColors.fg)
                 }
             }
             .task { await conversation.refreshSessions() }

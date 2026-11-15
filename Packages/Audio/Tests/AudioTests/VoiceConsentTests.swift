@@ -42,4 +42,22 @@ struct VoiceConsentStoreTests {
         consent.signedIn(accountId: "a")
         #expect(!consent.isGranted)
     }
+
+    @MainActor
+    @Test func aRelaunchKnowsTheAnswerBeforeTheLoginIsRestored() {
+        let (store, _) = store()
+        store.grant(account: "a")
+        VoiceConsent(store: store).signedIn(accountId: "a")
+        #expect(VoiceConsent(store: store).isGranted)
+    }
+
+    @MainActor
+    @Test func aRelaunchAfterSignOutAsksAgain() {
+        let (store, _) = store()
+        store.grant(account: "a")
+        let consent = VoiceConsent(store: store)
+        consent.signedIn(accountId: "a")
+        consent.signedOut()
+        #expect(!VoiceConsent(store: store).isGranted)
+    }
 }

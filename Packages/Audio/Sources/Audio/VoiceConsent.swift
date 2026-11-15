@@ -24,6 +24,13 @@ public struct VoiceConsentStore {
     public func clear(account: String) {
         defaults.removeObject(forKey: Self.key(account: account))
     }
+
+    /// The signed-in account, kept so a launch in the background (an intent)
+    /// knows whose answer to read before the login is restored.
+    public var signedInAccount: String? {
+        get { defaults.string(forKey: "voiceConsent.account") }
+        nonmutating set { defaults.set(newValue, forKey: "voiceConsent.account") }
+    }
 }
 
 /// The one-time disclosure every voice feature (meeting recording, Flow,
@@ -53,12 +60,14 @@ public final class VoiceConsent {
     init(store: VoiceConsentStore = VoiceConsentStore()) {
         self.store = store
         isGranted = false
+        account = store.signedInAccount ?? "default"
         isGranted = loadGranted()
     }
 
     /// Call at launch once signed in, and on every sign-in.
     public func signedIn(accountId: String) {
         account = accountId
+        store.signedInAccount = accountId
         isGranted = loadGranted()
     }
 
@@ -66,6 +75,7 @@ public final class VoiceConsent {
     /// asked again.
     public func signedOut() {
         store.clear(account: account)
+        store.signedInAccount = nil
         account = "default"
         isGranted = loadGranted()
         sheet?.dismiss(animated: false)

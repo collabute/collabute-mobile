@@ -474,3 +474,68 @@ public final class ChatConversation {
             .map { HistoryItem(role: $0.role.rawValue, content: String($0.text.prefix(4_000))) }
     }
 }
+
+#if DEBUG
+extension ChatConversation {
+    /// CB_DEV_CHAT_SAMPLE=1: a finished answer with long Markdown, a table, a
+    /// code block and tool cards, and a few past conversations (simulator checks).
+    func loadSample() {
+        let results = (try? JSONDecoder().decode([String: JSONValue].self, from: Data(#"""
+        {
+          "search": {"type": "web_search_results", "results": [
+            {"title": "Northwind launch checklist for the Q3 release and every team involved", "url": "https://www.northwind.co/launch"},
+            {"title": "Onboarding v2 rollout plan", "url": "https://docs.northwind.co/onboarding"},
+            {"title": "Android scope review notes", "url": "https://linear.app/northwind/android"}
+          ]},
+          "event": {"type": "calendar_event_preview", "requiresConfirmation": true, "pendingId": "p1", "event": {
+            "title": "Launch QA day", "attendees": ["priya@northwind.co", "sam@northwind.co", "daniel@northwind.co"],
+            "startTime": "2026-11-19T10:00:00Z", "endTime": "2026-11-19T12:00:00Z", "location": "Zoom",
+            "description": "Final QA pass before Thursday's launch. Bring the onboarding v2 checklist and the Android build notes."
+          }},
+          "file": {"type": "generated_file", "title": "Q3 launch brief", "kind": "pdf", "artifactId": "art_demo"}
+        }
+        """#.utf8))) ?? [:]
+        var answer = ChatMessage(role: .assistant, text: """
+        ## Q3 launch sync
+
+        In yesterday's **Q3 launch sync** the team agreed to move the launch to **Thursday, Nov 20** so design can sign off on onboarding first, and to ship onboarding v2 behind a flag for 10% of new teams before going to everyone a week later.
+
+        | Owner | Task | Due |
+        | --- | --- | --- |
+        | Priya Nair | Final onboarding designs | Tue, Nov 18 |
+        | Sam Lee | Launch email draft | Wed, Nov 19 |
+        | Daniel Ortiz | Cut offline mode from Android v1 | Wed, Nov 19 |
+
+        - **Pricing:** keep the Pro price; add an annual plan with two months free.
+        - **Risk:** the Android build is a week behind, so offline mode leaves v1 instead of the date slipping.
+
+        > Fine, Thursday the twentieth it is. Let's ship onboarding v2 behind a flag first.
+
+        ```json
+        { "flag": "onboarding_v2", "rollout": { "newTeams": 0.1, "fullRolloutAfterDays": 7 }, "owner": "priya@northwind.co" }
+        ```
+
+        1. Post the new date in #launch.
+        2. Book the QA day on Wednesday.
+        3. Send the brief to Acme Health before their renewal call.
+        """)
+        answer.steps = [
+            .init(id: "s1", label: "Searched your meetings", status: "complete", toolCallId: nil),
+            .init(id: "s2", label: "Read the Q3 launch sync", status: "complete", toolCallId: nil),
+        ]
+        answer.cards = [
+            ChatToolCard(id: "c1", name: "web_search", result: results["search"]),
+            ChatToolCard(id: "c2", name: "create_calendar_event", result: results["event"], confirmation: .pending),
+            ChatToolCard(id: "c3", name: "generate_document", result: results["file"]),
+        ]
+        sessions = [
+            ChatSessionSummary(id: "conv_demo", title: "Q3 launch sync recap", preview: "What did we decide in the Q3 launch sync?", updatedAt: .now),
+            ChatSessionSummary(id: "conv_acme", title: "Acme Health renewal prep", preview: "Prep me for the Acme Health renewal call", updatedAt: .now),
+            ChatSessionSummary(id: "conv_hiring", title: "Senior iOS hiring debrief", preview: "Summarize the hiring debrief", updatedAt: .now),
+        ]
+        conversationId = "conv_demo"
+        messages = [ChatMessage(role: .user, text: "What did we decide in the Q3 launch sync? Put the owners in a table."), answer]
+        followUps = ["Draft the launch email", "Who owns the Android scope cut?"]
+    }
+}
+#endif

@@ -11,20 +11,38 @@ public struct LoginScreen: View {
     public var body: some View {
         let phase = CBDayPhase.current()
         GeometryReader { geo in
-            ZStack(alignment: .top) {
-                CBColors.bg.ignoresSafeArea()
-
-                // The field: the same time-of-day landscape as desktop Home.
-                CBLandscape(phase: phase)
-                    .frame(height: (geo.size.height + geo.safeAreaInsets.top) * 0.58)
-                    .ignoresSafeArea(edges: .top)
-                    .accessibilityHidden(true)
-
-                ScrollView {
-                    content(phase: phase)
-                        .frame(minHeight: geo.size.height, alignment: .top)
+            if geo.size.width > geo.size.height {
+                // Wide (landscape, iPhone Duo open): the field beside the sign-in.
+                HStack(spacing: 0) {
+                    CBLandscape(phase: phase, fade: false)
+                        .frame(width: geo.size.width * 0.5)
+                        .ignoresSafeArea()
+                        .accessibilityHidden(true)
+                    ScrollView {
+                        content(titleInk: CBColors.fg)
+                            .frame(maxWidth: 440)
+                            .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
                 }
-                .scrollBounceBehavior(.basedOnSize)
+                .background(CBColors.bg.ignoresSafeArea())
+            } else {
+                ZStack(alignment: .top) {
+                    CBColors.bg.ignoresSafeArea()
+
+                    // The field: the same time-of-day landscape as desktop Home.
+                    CBLandscape(phase: phase)
+                        .frame(height: (geo.size.height + geo.safeAreaInsets.top) * 0.58)
+                        .ignoresSafeArea(edges: [.top, .horizontal])
+                        .accessibilityHidden(true)
+
+                    ScrollView {
+                        content(titleInk: phase.ink)
+                            .frame(maxWidth: CBLayout.formWidth)
+                            .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                }
             }
         }
         .onChange(of: auth.lastError) { _, error in
@@ -33,12 +51,12 @@ public struct LoginScreen: View {
         }
     }
 
-    private func content(phase: CBDayPhase) -> some View {
+    private func content(titleInk: Color) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Collabute")
                 .font(.cbDisplay(size: 24, weight: .medium))
                 .tracking(-0.3)
-                .foregroundStyle(phase.ink)
+                .foregroundStyle(titleInk)
                 .padding(.top, CBSpacing.s)
                 .accessibilityAddTraits(.isHeader)
 

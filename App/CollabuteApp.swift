@@ -236,7 +236,9 @@ struct CollabuteApp: App {
             if case .signedOut = auth.state { await auth.restore() }
             await auth.ensureFreshToken()
         }
+        obvee.diagnostics = { FlowDiagnostics.note($0) }
         ObveeIntentBridge.toggle = { [obvee] in
+            FlowDiagnostics.note("intent: obvee toggle, phase \(obvee.phase)")
             await obvee.toggle()
             return obvee.blockedInBackground
         }
@@ -286,6 +288,15 @@ struct CollabuteApp: App {
             )
                 .preferredColorScheme(prefs.preferredColorScheme)
                 .tint(prefs.accentColor)
+                #if DEBUG
+                // CB_DEV_ORIENTATION=landscape rotates the app on launch (simulator tests).
+                .task {
+                    guard ProcessInfo.processInfo.environment["CB_DEV_ORIENTATION"] == "landscape" else { return }
+                    for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+                    }
+                }
+                #endif
                 .onOpenURL { url in
                     #if DEBUG
                     if url.host == "dev", url.pathComponents.dropFirst().first == "meeting",

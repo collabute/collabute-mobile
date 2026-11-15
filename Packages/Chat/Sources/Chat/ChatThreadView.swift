@@ -59,6 +59,7 @@ public struct ChatThreadView: View {
                 .padding(.horizontal, CBSpacing.page)
                 .padding(.top, CBSpacing.m)
                 .padding(.bottom, CBSpacing.l)
+                .cbReadableWidth()
             }
             .scrollDismissesKeyboard(.interactively)
             .dismissesKeyboardOnTap()

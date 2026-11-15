@@ -162,28 +162,84 @@ public struct RecordingScreen: View {
         }
     }
 
+    /// Portrait stacks everything; a wide screen puts the transcript beside the
+    /// clock and controls; partly folded, the transcript takes one side of the
+    /// fold and the controls the other (the lower half on a table).
     private var recordingView: some View {
+        CBFoldAware {
+            GeometryReader { geo in
+                Group {
+                    if geo.size.width > geo.size.height {
+                        VStack(spacing: 0) {
+                            topBar
+                            HStack(spacing: 0) {
+                                captureColumn(levelHeight: min(120, max(48, geo.size.height * 0.16)))
+                                    .frame(width: min(420, geo.size.width * 0.42))
+                                LiveTranscriptView(session: session)
+                                    .cbReadableWidth()
+                                    .padding(.vertical, 12)
+                            }
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            topBar
+                            RecordingClock(session: session)
+                                .padding(.top, 20)
+                            notice
+                            LiveLevel(session: session)
+                                .frame(height: 120)
+                                .padding(.horizontal, 24)
+                            LiveTranscriptView(session: session)
+                                .cbReadableWidth()
+                                .padding(.bottom, 12)
+                            controls
+                                .padding(.bottom, 14)
+                            consentLine
+                        }
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
+        } primary: {
+            VStack(spacing: 0) {
+                topBar
+                LiveTranscriptView(session: session)
+                    .cbReadableWidth()
+                    .padding(.vertical, 12)
+            }
+        } secondary: {
+            captureColumn(levelHeight: 72)
+        }
+    }
+
+    private func captureColumn(levelHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
-            topBar
+            Spacer(minLength: 0)
             RecordingClock(session: session)
-                .padding(.top, 20)
-            RecordingNotice(session: session)
-                .padding(.horizontal, 24)
-                .padding(.top, 12)
+            notice
             LiveLevel(session: session)
-                .frame(height: 120)
+                .frame(height: levelHeight)
                 .padding(.horizontal, 24)
-            LiveTranscriptView(session: session)
-                .padding(.bottom, 12)
             controls
                 .padding(.bottom, 14)
-            Text("Let everyone know they're being recorded.")
-                .font(.cb(size: 12))
-                .foregroundStyle(CBColors.muted)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-                .padding(.bottom, 16)
+            consentLine
+            Spacer(minLength: 0)
         }
+    }
+
+    private var notice: some View {
+        RecordingNotice(session: session)
+            .padding(.horizontal, 24)
+            .padding(.top, 12)
+    }
+
+    private var consentLine: some View {
+        Text("Let everyone know they're being recorded.")
+            .font(.cb(size: 12))
+            .foregroundStyle(CBColors.muted)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 16)
     }
 
     // MARK: - UI parts
