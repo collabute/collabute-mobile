@@ -25,6 +25,7 @@ struct AppearanceScreen: View {
                     accentGroup
                     Color.clear.frame(height: 120)
                 }
+                .cbReadableWidth(CBLayout.formWidth)
             }
         }
         .background(CBColors.bg.ignoresSafeArea())
@@ -201,6 +202,7 @@ struct NotificationsSettingsScreen: View {
 
                     Color.clear.frame(height: 120)
                 }
+                .cbReadableWidth(CBLayout.formWidth)
             }
             .refreshable { await load() }
         }
@@ -365,6 +367,7 @@ struct PermissionsScreen: View {
 
                     Color.clear.frame(height: 120)
                 }
+                .cbReadableWidth(CBLayout.formWidth)
             }
         }
         .background(CBColors.bg.ignoresSafeArea())
@@ -506,6 +509,7 @@ struct BillingScreen: View {
 
                     Color.clear.frame(height: 120)
                 }
+                .cbReadableWidth(CBLayout.formWidth)
             }
             .refreshable { await load() }
         }

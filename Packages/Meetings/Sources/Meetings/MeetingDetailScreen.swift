@@ -12,6 +12,10 @@ public struct MeetingDetailScreen: View {
     private let store: MeetingsStore
     private let notificationCenter: CBNotificationCenter?
     private let currentUserFirstName: String?
+    /// Set when the screen is the detail column beside the meetings list, where
+    /// there is nothing to go back to: no Back button, and closing clears the
+    /// selection instead.
+    private let onClose: (() -> Void)?
     @State private var detailStore: MeetingDetailStore
     @State private var chat: ChatConversation?
     @Environment(\.dismiss) private var dismiss
@@ -37,8 +41,10 @@ public struct MeetingDetailScreen: View {
         chatClient: ChatClient? = nil,
         chatAPI: ChatAPI? = nil,
         notificationCenter: CBNotificationCenter? = nil,
-        currentUserFirstName: String? = nil
+        currentUserFirstName: String? = nil,
+        onClose: (() -> Void)? = nil
     ) {
+        self.onClose = onClose
         self.initialMeeting = meeting
         self.store = store
         self.notificationCenter = notificationCenter
@@ -104,6 +110,7 @@ public struct MeetingDetailScreen: View {
                         content
                     }
                     .padding(.bottom, CBSpacing.xxl * 2)
+                    .cbReadableWidth()
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
@@ -146,7 +153,7 @@ public struct MeetingDetailScreen: View {
                 Task {
                     if await detailStore.delete() {
                         store.removeMeeting(id: meeting.id)
-                        dismiss()
+                        close()
                     }
                 }
             }
@@ -155,12 +162,18 @@ public struct MeetingDetailScreen: View {
         }
     }
 
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
     // MARK: - Top bar
 
     private var topBar: some View {
         HStack(spacing: CBSpacing.s) {
-            GlassPillButton(systemImage: "chevron.left") { dismiss() }
-                .accessibilityLabel("Back")
+            if onClose == nil {
+                GlassPillButton(systemImage: "chevron.left") { dismiss() }
+                    .accessibilityLabel("Back")
+            }
             Spacer()
             if access?.canShare ?? true, brief != nil, !detailStore.isGone {
                 GlassPillButton(systemImage: "square.and.arrow.up") { showShare = true }
@@ -389,7 +402,7 @@ public struct MeetingDetailScreen: View {
                 .font(.cb(size: 14))
                 .foregroundStyle(CBColors.muted)
                 .multilineTextAlignment(.center)
-            Button("Back to meetings") { dismiss() }
+            Button("Back to meetings") { close() }
                 .font(.cb(size: 15, weight: .semibold))
                 .foregroundStyle(CBColors.accent)
                 .frame(minHeight: 44)

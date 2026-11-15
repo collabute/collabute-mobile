@@ -31,7 +31,7 @@ public struct WaveformVisualizer: View {
                 Self.draw(in: &graphics, size: size, level: isActive ? level : 0, time: reduceMotion ? nil : time)
             }
         }
-        .frame(height: 180)
+        .frame(maxHeight: 180)
         .accessibilityHidden(true)
     }
 
@@ -44,7 +44,8 @@ public struct WaveformVisualizer: View {
             // Per-bar phase so the bars shimmer with the voice rather than
             // standing as one flat block.
             let jitter = time.map { 0.85 + 0.15 * sin($0 * 6 + Double(i) * 0.35) } ?? 1
-            let height = minBarHeight + CGFloat(l * jitter) * (maxBarHeight - minBarHeight)
+            let tallest = min(maxBarHeight, size.height)
+            let height = minBarHeight + CGFloat(l * jitter) * max(0, tallest - minBarHeight)
             let rect = CGRect(
                 x: originX + CGFloat(i) * (barWidth + barGap),
                 y: (size.height - height) / 2,

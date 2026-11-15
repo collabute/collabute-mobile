@@ -52,6 +52,7 @@ public struct ProfileScreen: View {
                     footerVersion
                     Color.clear.frame(height: 120)
                 }
+                .cbReadableWidth(CBLayout.formWidth)
             }
             .background(CBColors.bg.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
@@ -483,6 +484,7 @@ private struct TeamMembersScreen: View {
 
                     Color.clear.frame(height: 120)
                 }
+                .cbReadableWidth(CBLayout.formWidth)
             }
             .refreshable { await reload() }
         }

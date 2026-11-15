@@ -59,6 +59,7 @@ struct ConnectorsScreen: View {
 
                     Color.clear.frame(height: 120).id("end")
                 }
+                .cbReadableWidth(CBLayout.formWidth)
             }
             .refreshable { await load() }
             #if DEBUG
@@ -74,6 +75,12 @@ struct ConnectorsScreen: View {
         .background(CBColors.bg.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .task { await load() }
+        #if DEBUG
+        // CB_DEV_CALDAV=1 opens the CalDAV sheet.
+        .onAppear {
+            if ProcessInfo.processInfo.environment["CB_DEV_CALDAV"] == "1" { caldavSheet = CaldavSheet(kind: .caldav) }
+        }
+        #endif
         .sheet(item: $caldavSheet) { sheet in
             CaldavSheetView(
                 sheet: sheet,
@@ -545,7 +552,7 @@ private struct CaldavSheetView: View {
             .navigationTitle(sheet.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Done", systemImage: "checkmark") { dismiss() } }
             }
             .alert("Password for \(reauthAccount?.email ?? reauthAccount?.username ?? "")", isPresented: Binding(
                 get: { reauthAccount != nil }, set: { if !$0 { reauthAccount = nil } }
