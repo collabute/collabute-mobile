@@ -33,7 +33,7 @@ public struct LoginScreen: View {
                     // The field: the same time-of-day landscape as desktop Home.
                     CBLandscape(phase: phase)
                         .frame(height: (geo.size.height + geo.safeAreaInsets.top) * 0.58)
-                        .ignoresSafeArea(edges: .top)
+                        .ignoresSafeArea(edges: [.top, .horizontal])
                         .accessibilityHidden(true)
 
                     ScrollView {

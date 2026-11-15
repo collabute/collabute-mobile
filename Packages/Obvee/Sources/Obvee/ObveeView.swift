@@ -66,10 +66,11 @@ public struct ObveeView: View {
         }
     }
 
-    /// 280 points on every iPhone in portrait; larger on a wide display and
-    /// smaller where the height is short.
+    /// 280 points on an iPhone in portrait; larger on a wide display, and
+    /// smaller where the height is short (iPhone Duo closed), leaving about
+    /// 420 points for the title, captions and End.
     private static func stackedOrbDiameter(in size: CGSize) -> CGFloat {
-        min(max(280, min(360, size.width * 0.42)), max(160, size.height * 0.45))
+        min(max(280, min(360, size.width * 0.42)), max(160, size.height - 420))
     }
 
     private var title: some View {
