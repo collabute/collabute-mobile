@@ -20,6 +20,9 @@ public struct ProfileScreen: View {
     @State private var isLoadingMembers = false
     @State private var membersLoadError: String?
     @State private var showSignOutConfirm = false
+    @State private var showDeleteConfirm = false
+    @State private var isDeletingAccount = false
+    @State private var deleteAccountError: String?
     @Environment(\.openURL) private var openURL
 
     public init(
@@ -264,6 +267,51 @@ public struct ProfileScreen: View {
                 }
                 Button("Cancel", role: .cancel) {}
             }
+
+            SettingsGroup(footer: "Permanently deletes your account, meetings, transcripts and connected apps. Workspaces where you're the only member are deleted too.") {
+                SettingsRow(
+                    systemImage: "trash",
+                    title: isDeletingAccount ? "Deleting account…" : "Delete account",
+                    danger: true,
+                    action: {
+                        guard !isDeletingAccount else { return }
+                        profileLog.info("tap → deleteAccount prompt")
+                        showDeleteConfirm = true
+                    },
+                    trailing: {
+                        if isDeletingAccount { ProgressView() }
+                    }
+                )
+            }
+            .alert("Delete your account?", isPresented: $showDeleteConfirm) {
+                Button("Delete account", role: .destructive) {
+                    profileLog.info("tap → deleteAccount confirmed")
+                    Task { await deleteAccount() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Your account, meetings, transcripts and connected apps will be permanently deleted. This can't be undone.")
+            }
+            .alert(
+                "Couldn't delete your account",
+                isPresented: Binding(get: { deleteAccountError != nil }, set: { if !$0 { deleteAccountError = nil } })
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(deleteAccountError ?? "")
+            }
+        }
+    }
+
+    private func deleteAccount() async {
+        isDeletingAccount = true
+        defer { isDeletingAccount = false }
+        do {
+            try await teamAPI.deleteAccount()
+            await onSignOut()
+        } catch {
+            profileLog.error("deleteAccount failed: \(String(describing: error), privacy: .public)")
+            deleteAccountError = "Something went wrong. Please try again, or contact support@collabute.ai."
         }
     }
 

@@ -163,6 +163,13 @@ public struct TeamAPI: Sendable {
         try await client.post("/api/billing/portal", body: BillingPortalBody(returnUrl: returnUrl))
     }
 
+    // MARK: - Account
+
+    /// Permanently deletes the signed-in account (gateway `DELETE /api/users/me`).
+    public func deleteAccount() async throws {
+        let _: ActionSuccessResponse = try await client.delete("/api/users/me")
+    }
+
     // MARK: - Wire bodies
 
     private struct IntegrationSettingsUpdateBody: Codable, Sendable {
