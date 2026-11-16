@@ -40,7 +40,7 @@ struct ConnectorsScreen: View {
                     if let notice { SettingsNoticeBanner(notice: notice) }
                     if loading && !hasLoaded { checkingLine }
 
-                    section("Calendars", [.google, .outlook, .icloud, .caldav])
+                    section("Calendars", [.google, .outlook, .icloud, .caldav].filter { $0 != .outlook || snapshot[$0].connected })
                     section(
                         "Scheduling",
                         [.calendly, .calcom].filter { snapshot[$0].connected || snapshot[$0].available },

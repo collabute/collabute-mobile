@@ -23,7 +23,7 @@ public struct ChatComposer: View {
     @FocusState private var focused: Bool
 
     static let mentionable: [(id: String, label: String)] = [
-        ("google_calendar", "Google Calendar"), ("outlook_calendar", "Outlook"), ("linear", "Linear"),
+        ("google_calendar", "Google Calendar"), ("linear", "Linear"),
         ("slack", "Slack"), ("notion", "Notion"), ("github", "GitHub"), ("vercel", "Vercel"), ("posthog", "PostHog"),
     ]
     private static let maxFiles = 5
