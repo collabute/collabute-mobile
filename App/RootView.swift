@@ -133,7 +133,7 @@ struct RootView: View {
                 ChatHomeScreen(
                     conversation: chatHome,
                     onConnect: { _ in selection = .profile },
-                    today: AnyView(TodayMeetingsView(store: upcoming, onRecord: record)),
+                    today: AnyView(TodayMeetingsView(store: upcoming, onRecord: { record($0) })),
                     inboxBadge: inbox.unreadCount,
                     onInboxTap: { showInbox = true },
                     onObveeTap: { showObvee = true }
@@ -182,7 +182,7 @@ struct RootView: View {
         .tint(prefs.accentHex.uppercased() == "B4A5F5" ? CBColors.accent : prefs.accentColor)
         .onChange(of: selection) { old, newTab in
             if newTab == .record {
-                recordingSession = makeRecordingSession()
+                record(nil)
                 withAnimation(reduceMotion ? nil : CBMotion.fast) { selection = old == .record ? .chat : old }
                 return
             }
@@ -215,7 +215,8 @@ struct RootView: View {
         .fullScreenCover(item: $recordingSession) { session in
             RecordingScreen(session: session)
                 .onDisappear {
-                    recordingSession = nil
+                    // A newer session may already be presented; only forget this one.
+                    if recordingSession?.id == session.id { recordingSession = nil }
                     Task { await meetingsStore.refresh() }
                 }
         }
@@ -288,8 +289,12 @@ struct RootView: View {
         }
     }
 
-    /// Record a calendar meeting: linked to its event, like desktop.
-    private func record(_ event: CalendarEvent) {
+    /// Record a meeting; a calendar one is linked to its event, like desktop.
+    /// One recording at a time: a reminder or the Record tab never replaces
+    /// a recording that is starting, running or saving. Its full-screen
+    /// recorder is already in front, so there's nothing else to show.
+    private func record(_ event: CalendarEvent?) {
+        guard recordingSession == nil, !RecordingSession.isInProgress else { return }
         let session = makeRecordingSession()
         session.calendarEvent = event
         recordingSession = session

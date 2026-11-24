@@ -457,8 +457,10 @@ public final class RecordingSession: Identifiable {
         state = .stopping
 
         let background = UIApplication.shared.beginBackgroundTask(withName: "recording.finish")
-        Task { [weak self] in
-            await self?.finishStop(save: save, meetingId: id)
+        // Strong: the finish must run even when nothing holds the session
+        // any more (its screen went away mid-recording).
+        Task {
+            await finishStop(save: save, meetingId: id)
             if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
         }
     }
@@ -466,6 +468,21 @@ public final class RecordingSession: Identifiable {
     public func cancelAndDiscard() {
         stop(save: false)
     }
+
+    /// The recorder's screen went away while a recording was starting or
+    /// running. A safety net: keep what was captured, and give the microphone
+    /// and the recording slot back so Flow, Obvee and the next recording work.
+    public func screenDismissed() {
+        switch state {
+        case .preparing: stop(save: false)
+        case .recording, .paused: stop(save: true)
+        default: break
+        }
+    }
+
+    /// A recording is starting, running or stopping somewhere in the app;
+    /// another one can't start until it's done.
+    public static var isInProgress: Bool { RecordingSlot.shared.isOccupied }
 
     /// Tries the end call again now (the failure view's Try Again).
     public func retryFinalize() async {

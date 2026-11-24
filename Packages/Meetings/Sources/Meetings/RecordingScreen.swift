@@ -21,6 +21,7 @@ public struct RecordingScreen: View {
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
         .task { if session.state == .idle { await session.start() } }
+        .onDisappear { session.screenDismissed() }
         .onChange(of: session.state) { _, newValue in
             if case .finished = newValue { dismiss() }
             if let announcement = Self.announcement(for: newValue) {

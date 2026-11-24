@@ -68,7 +68,7 @@ public struct MeetingsScreen: View {
                     // screen rendered with skeleton placeholders.
                     let finishedId = session.meetingId
                     let startedAt = session.startedAt ?? Date()
-                    recordingSession = nil
+                    if recordingSession?.id == session.id { recordingSession = nil }
                     if let id = finishedId {
                         path.append(MeetingListItem.processingPlaceholder(id: id, startedAt: startedAt))
                     }
@@ -442,7 +442,10 @@ public struct MeetingsScreen: View {
     }
 
     private var recordCTA: some View {
-        Button(action: { recordingSession = makeRecordingSession() }) {
+        Button(action: {
+            guard recordingSession == nil, !RecordingSession.isInProgress else { return }
+            recordingSession = makeRecordingSession()
+        }) {
             HStack(spacing: 16) {
                 ZStack {
                     Circle().fill(CBColors.fg.opacity(0.04))
