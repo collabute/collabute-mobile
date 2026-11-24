@@ -72,6 +72,9 @@ public final class RecordingSession: Identifiable {
         case live
         /// The link is down; audio is held and sent when it's back.
         case reconnecting
+        /// The link has been down longer than the phone can hold audio: the
+        /// oldest held audio is being dropped, `lostSeconds` so far.
+        case losingAudio(lostSeconds: Double)
         /// The client gave up: audio isn't being saved.
         case notSaving
         /// Live transcription is off in Settings: nothing is sent.
@@ -105,14 +108,21 @@ public final class RecordingSession: Identifiable {
     public var delivery: Delivery {
         guard activeOptions.autoTranscribe else { return .transcriptionOff }
         guard let client = streamClient else { return state == .preparing ? .connecting : .notSaving }
-        if client.isGivenUp { return .notSaving }
-        switch client.connectionState {
+        return Self.delivery(connection: client.connectionState, isGivenUp: client.isGivenUp, lostSeconds: client.lostSeconds)
+    }
+
+    nonisolated static func delivery(connection: AudioStreamClient.ConnectionState, isGivenUp: Bool, lostSeconds: Double) -> Delivery {
+        if isGivenUp { return .notSaving }
+        switch connection {
         case .connected: return .live
         case .connecting: return .connecting
-        case .reconnecting, .disconnected: return .reconnecting
+        case .reconnecting, .disconnected: return lostSeconds > 0 ? .losingAudio(lostSeconds: lostSeconds) : .reconnecting
         case .failed: return .notSaving
         }
     }
+
+    /// Seconds of audio that will never reach the server.
+    public var lostSeconds: Double { streamClient?.lostSeconds ?? 0 }
 
     /// Seconds of audio held on the phone waiting for the server.
     public var heldSeconds: Double { streamClient?.heldSeconds ?? 0 }

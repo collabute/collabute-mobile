@@ -1,3 +1,4 @@
+import Audio
 import Foundation
 import Testing
 @testable import Meetings
@@ -273,5 +274,22 @@ struct MeetingListMergeTests {
         let existing = [item("a", minutesAgo: 1), item("b", minutesAgo: 2)]
         let next = [item("b", minutesAgo: 2), item("c", minutesAgo: 3)]
         #expect(MeetingsStore.appending(next, to: existing).map(\.id) == ["a", "b", "c"])
+    }
+}
+
+@Suite("Recording delivery")
+struct RecordingDeliveryTests {
+    @Test func aDropHoldsAudioUntilTheBufferOverflows() {
+        #expect(RecordingSession.delivery(connection: .reconnecting(attempt: 2), isGivenUp: false, lostSeconds: 0) == .reconnecting)
+        #expect(RecordingSession.delivery(connection: .disconnected, isGivenUp: false, lostSeconds: 0) == .reconnecting)
+        #expect(RecordingSession.delivery(connection: .reconnecting(attempt: 9), isGivenUp: false, lostSeconds: 12.5) == .losingAudio(lostSeconds: 12.5))
+        #expect(RecordingSession.delivery(connection: .disconnected, isGivenUp: false, lostSeconds: 0.5) == .losingAudio(lostSeconds: 0.5))
+    }
+
+    @Test func otherStates() {
+        #expect(RecordingSession.delivery(connection: .connected, isGivenUp: false, lostSeconds: 30) == .live)
+        #expect(RecordingSession.delivery(connection: .connecting, isGivenUp: false, lostSeconds: 0) == .connecting)
+        #expect(RecordingSession.delivery(connection: .failed("x"), isGivenUp: false, lostSeconds: 0) == .notSaving)
+        #expect(RecordingSession.delivery(connection: .reconnecting(attempt: 1), isGivenUp: true, lostSeconds: 40) == .notSaving)
     }
 }

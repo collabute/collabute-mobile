@@ -386,6 +386,8 @@ private struct RecordingStatusChip: View {
                     Chip("Reconnecting", tint: .warning, systemImage: "wifi.exclamationmark")
                 case .notSaving:
                     Chip("Not saving", tint: .record, systemImage: "exclamationmark.triangle.fill")
+                case .losingAudio:
+                    Chip("Losing audio", tint: .record, systemImage: "exclamationmark.triangle.fill")
                 case .connecting:
                     Chip("Connecting", tint: .muted, systemImage: "circle.dotted")
                 case .live, .transcriptionOff:
@@ -428,13 +430,22 @@ private struct RecordingNotice: View {
             return held > 0
                 ? "No connection. Holding \(held)s of audio to send when it's back."
                 : "No connection. Audio is held and sent when it's back."
+        case .losingAudio(let lost):
+            return "No connection for too long. Only the last \(Int(session.heldSeconds))s of audio can be held, so \(Self.duration(lost)) has been lost so far."
         case .notSaving:
             return "Collabute can't reach the server, so this audio isn't being saved. Stop to keep what was saved."
         case .transcriptionOff:
             return "Live transcription is off in Settings, so this recording won't get a transcript."
-        case .live, .connecting:
+        case .live:
+            let lost = session.lostSeconds
+            return lost > 0 ? "About \(Self.duration(lost)) of this recording couldn't be saved." : nil
+        case .connecting:
             return nil
         }
+    }
+
+    static func duration(_ seconds: Double) -> String {
+        Duration.seconds(Int(seconds.rounded())).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated))
     }
 }
 
