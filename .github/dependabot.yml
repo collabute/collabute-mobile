@@ -1,0 +1,22 @@
+version: 2
+updates:
+  # Packages that declare the remote Swift dependencies (socket.io-client-swift
+  # and, through it, Starscream). After merging an update, run
+  # `scripts/bootstrap.sh --update-lock` so Config/Package.resolved follows.
+  - package-ecosystem: swift
+    directories:
+      - /Packages/Audio
+      - /Packages/Realtime
+    schedule:
+      interval: weekly
+    groups:
+      socket-io:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
