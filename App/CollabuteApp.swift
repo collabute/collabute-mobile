@@ -308,6 +308,12 @@ struct CollabuteApp: App {
                 }
                 .onChange(of: auth.state) { _, newState in handleAuthChange(newState) }
                 .onChange(of: scenePhase) { _, newPhase in handleScenePhase(newPhase) }
+                .onChange(of: realtime.state) { old, new in
+                    // Meeting events sent while the socket was down are lost.
+                    guard new == .connected, old != .connected, case .signedIn = auth.state else { return }
+                    let stores = stores
+                    Task { await stores.meetings.refreshIfStale() }
+                }
                 .onChange(of: stores.inbox.unreadCount) { _, count in
                     guard case .signedIn = auth.state else { return }
                     Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) }
@@ -373,6 +379,7 @@ struct CollabuteApp: App {
         case .active:
             let stores = stores
             Task { await realtime.connect() }
+            Task { await stores.meetings.refreshIfStale() }
             Task { await stores.upcoming.load() }
             Task { await stores.inbox.refreshCount() }
             flow.warmUp()

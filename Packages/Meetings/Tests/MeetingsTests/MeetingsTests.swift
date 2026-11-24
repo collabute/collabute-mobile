@@ -293,3 +293,31 @@ struct RecordingDeliveryTests {
         #expect(RecordingSession.delivery(connection: .reconnecting(attempt: 1), isGivenUp: true, lostSeconds: 40) == .notSaving)
     }
 }
+
+@Suite("Refresh timing")
+struct RefreshTimingTests {
+    @Test func listIsStaleAfterThirtySecondsOrWhenNeverLoaded() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(MeetingsStore.isStale(lastLoadedAt: nil, now: now))
+        #expect(!MeetingsStore.isStale(lastLoadedAt: now.addingTimeInterval(-10), now: now))
+        #expect(!MeetingsStore.isStale(lastLoadedAt: now.addingTimeInterval(-30), now: now))
+        #expect(MeetingsStore.isStale(lastLoadedAt: now.addingTimeInterval(-31), now: now))
+    }
+
+    @Test func briefPollBacksOffAndKeepsGoingWhileProcessing() {
+        let delays = (0..<60).map { MeetingDetailStore.briefPollDelay(attempt: $0, isProcessing: true) }
+        #expect(delays[0] == .seconds(1))
+        #expect(delays[19] == .seconds(1))
+        #expect(delays[20] == .seconds(5))
+        #expect(delays[43] == .seconds(5))
+        #expect(delays[44] == .seconds(15))
+        #expect(MeetingDetailStore.briefPollDelay(attempt: 5_000, isProcessing: true) == .seconds(15))
+        let firstThreeMinutes = delays.prefix(44).compactMap { $0 }.reduce(Duration.zero, +)
+        #expect(firstThreeMinutes == .seconds(140))
+    }
+
+    @Test func briefPollStopsForAFinishedMeetingWithoutABrief() {
+        #expect(MeetingDetailStore.briefPollDelay(attempt: 43, isProcessing: false) == .seconds(5))
+        #expect(MeetingDetailStore.briefPollDelay(attempt: 44, isProcessing: false) == nil)
+    }
+}

@@ -35,6 +35,9 @@ public final class MeetingsStore {
     /// A loaded row still says live.
     var hasLiveMeeting: Bool { items.contains { $0.status == .inProgress } }
     private var nextPage = 2
+    /// When the first page last loaded, for `refreshIfStale`.
+    private var lastLoadedAt: Date?
+    nonisolated static let staleAfter: TimeInterval = 30
     private var loadTask: Task<Void, Never>?
     private var refreshQueued = false
     /// Bumped whenever the account changes, so a response for the previous
@@ -107,6 +110,19 @@ public final class MeetingsStore {
 
     public func refresh() async {
         await load()
+    }
+
+    /// Back in front, or the realtime socket reconnected: changes made while
+    /// the socket was closed never arrived, so reload a list that is older
+    /// than `staleAfter`.
+    public func refreshIfStale() async {
+        guard loadTask == nil, Self.isStale(lastLoadedAt: lastLoadedAt, now: .now) else { return }
+        await load()
+    }
+
+    nonisolated static func isStale(lastLoadedAt: Date?, now: Date) -> Bool {
+        guard let lastLoadedAt else { return true }
+        return now.timeIntervalSince(lastLoadedAt) > staleAfter
     }
 
     public func loadMore() async {
@@ -216,6 +232,7 @@ public final class MeetingsStore {
             apply(merged)
             LocalSnapshotCache.save(merged, key: Self.cacheKey, owner: cacheOwner)
             lastRefreshError = nil
+            lastLoadedAt = .now
             loadedGeneration = generation
             state = .loaded(isRefreshing: false)
         } catch {
@@ -236,6 +253,7 @@ public final class MeetingsStore {
         totalMeetings = 0
         hasMore = false
         nextPage = 2
+        lastLoadedAt = nil
         lastRefreshError = nil
         loadMoreError = nil
         state = .idle

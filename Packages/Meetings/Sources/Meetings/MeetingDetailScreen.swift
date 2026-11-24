@@ -34,6 +34,8 @@ public struct MeetingDetailScreen: View {
     @State private var showRename = false
     @State private var renameText = ""
     @State private var showDeleteConfirm = false
+    @State private var wasInBackground = false
+    @Environment(\.scenePhase) private var scenePhase
 
     public init(
         meeting: MeetingListItem,
@@ -132,6 +134,19 @@ public struct MeetingDetailScreen: View {
             if streaming == false { Task { await detailStore.loadDetail(); await detailStore.loadActions() } }
         }
         .onChange(of: meeting.status) { _, _ in Task { await detailStore.load() } }
+        // The socket is closed in the background: whatever changed meanwhile
+        // (the brief, the transcript) is only picked up by a reload.
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                wasInBackground = true
+            case .active where wasInBackground:
+                wasInBackground = false
+                Task { await detailStore.load() }
+            default:
+                break
+            }
+        }
         .onChange(of: detailStore.isGone) { _, gone in
             if gone { store.removeMeeting(id: meeting.id) }
         }
