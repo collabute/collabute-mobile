@@ -23,8 +23,6 @@ public final class UpcomingStore {
 
     public private(set) var events: [CalendarEvent] = []
     public private(set) var isLoaded = false
-    /// Set by the notification's Record action; the app shell opens the recorder.
-    public var pendingRecordEvent: CalendarEvent?
     let api: MeetingsAPI
 
     public init(api: MeetingsAPI) {
@@ -76,7 +74,6 @@ public final class UpcomingStore {
         generation += 1
         events = []
         isLoaded = false
-        pendingRecordEvent = nil
         lastLoad = .distantPast
         Task { await Self.cancelReminders() }
     }

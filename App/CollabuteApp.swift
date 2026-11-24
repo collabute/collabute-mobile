@@ -33,7 +33,7 @@ final class AccountStores {
         jobs = JobsStore(client: apiClient)
     }
 
-    /// Realtime events and notification taps reach the current stores only.
+    /// Realtime events reach the current stores only.
     func wire(_ center: CBNotificationCenter) {
         center.onInboxNotification = { [weak inbox] item in inbox?.insert(item) }
         center.onMeetingStatusChange = { [weak meetings] change in
@@ -43,18 +43,6 @@ final class AccountStores {
         center.onMeetingOverviewCompleted = { [weak meetings] overview in
             meetings?.applyOverviewCompleted(overview)
             Task { await meetings?.refresh() }
-        }
-        center.onNavigate = { [weak meetings, weak upcoming] target in
-            switch target {
-            case .meeting(let id):
-                meetings?.openMeetingFromDeepLink(id: id)
-            case .recordEvent(let id, let title, let start, let end, let url):
-                upcoming?.pendingRecordEvent = upcoming?.event(id: id)
-                    ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url)
-            case .task, .inbox, .home, .url:
-                // Tasks were removed from the app (as on desktop).
-                break
-            }
         }
     }
 }
@@ -446,6 +434,7 @@ struct CollabuteApp: App {
         obvee.reset()
         VoiceConsent.shared.signedOut()
         notificationCenter.clearAll()
+        notificationCenter.pendingTap = nil
         stores.meetings.reset()
         stores.upcoming.reset()
         let fresh = AccountStores(apiClient: apiClient, meetingsAPI: meetingsAPI, chatClient: chatClient, chatAPI: chatAPI)

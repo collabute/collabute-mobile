@@ -119,16 +119,15 @@ import Networking
         #expect(CBNotificationCenter.tapTarget(for: item("SYSTEM", nil, "/app/path")) == .inbox)
     }
 
-    @MainActor @Test func coldLaunchTapIsDeliveredOnceTheAppIsReady() {
+    /// A cold-launch tap waits for the app shell, which opens the latest one.
+    @MainActor @Test func aTapWaitsUntilTheAppShellOpensIt() {
         let center = CBNotificationCenter()
         center.navigate(to: .meeting(id: "m1"))
-        var received: [TapTarget] = []
-        center.onNavigate = { received.append($0) }
-        #expect(received == [.meeting(id: "m1")])
-        center.onNavigate = { received.append($0) }
-        #expect(received.count == 1)
+        #expect(center.pendingTap == .meeting(id: "m1"))
         center.navigate(to: .inbox)
-        #expect(received == [.meeting(id: "m1"), .inbox])
+        #expect(center.pendingTap == .inbox)
+        center.clearAll()
+        #expect(center.pendingTap == .inbox)
     }
 }
 

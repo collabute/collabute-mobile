@@ -139,7 +139,7 @@ struct RootView: View {
                     onObveeTap: { showObvee = true }
                 )
                 .sheet(isPresented: $showInbox) {
-                    ActivityScreen(inbox: inbox, routines: routines, jobs: jobs, onOpen: openFromInbox, onOpenJob: openJob)
+                    ActivityScreen(inbox: inbox, routines: routines, jobs: jobs, onOpen: open, onOpenJob: openJob)
                         .presentationBackground(CBColors.bg)
                 }
             }
@@ -201,16 +201,17 @@ struct RootView: View {
             ObveeView(session: obvee)
         }
         // A meeting opened from a notification, the inbox or a link lands on
-        // the Meetings tab from wherever the user is.
-        .onChange(of: meetingsStore.pendingDeepLinkMeetingId) { _, id in
+        // the Meetings tab from wherever the user is. `initial`: a tap that
+        // cold-launched the app was set before the tabs appeared.
+        .onChange(of: meetingsStore.pendingDeepLinkMeetingId, initial: true) { _, id in
             guard id != nil else { return }
             showInbox = false
             selection = .meetings
         }
-        .onChange(of: upcoming.pendingRecordEvent) { _, event in
-            guard let event else { return }
-            upcoming.pendingRecordEvent = nil
-            record(event)
+        .onChange(of: notificationCenter.pendingTap, initial: true) { _, target in
+            guard let target else { return }
+            notificationCenter.pendingTap = nil
+            open(target)
         }
         .fullScreenCover(item: $recordingSession) { session in
             RecordingScreen(session: session)
@@ -275,7 +276,8 @@ struct RootView: View {
         Task { await chatHome.openSession(id: job.conversationId, title: job.title) }
     }
 
-    private func openFromInbox(_ target: TapTarget) {
+    /// Where a notification tap or an inbox item leads.
+    private func open(_ target: TapTarget) {
         switch target {
         case .meeting(let id):
             selection = .meetings
@@ -283,9 +285,16 @@ struct RootView: View {
         case .url(let url):
             openURL(url)
         case .recordEvent(let id, let title, let start, let end, let url):
+            showInbox = false
             record(upcoming.event(id: id) ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url))
-        case .task, .inbox, .home:
-            break
+        case .inbox, .task:
+            // Tasks were removed from the app (as on desktop); the item is
+            // still in the inbox.
+            selection = .chat
+            showInbox = true
+        case .home:
+            showInbox = false
+            selection = .chat
         }
     }
 
