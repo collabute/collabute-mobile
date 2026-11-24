@@ -361,7 +361,9 @@ struct CollabuteApp: App {
             Task { await stores.inbox.refreshCount() }
             Task {
                 if scenePhase != .background { await realtime.connect() }
-                await pushService.requestAndRegister()
+                // No prompt here: Activity and Settings › Notifications ask in
+                // context. This only re-registers a device that already allowed it.
+                await pushService.registerIfAuthorized()
             }
         case .signedOut:
             realtime.disconnect()
