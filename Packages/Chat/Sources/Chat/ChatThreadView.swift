@@ -10,6 +10,7 @@ public struct ChatThreadView: View {
     var emptyState: AnyView?
     @State private var atBottom = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     public init(conversation: ChatConversation, onConnect: ((String) -> Void)? = nil, emptyState: AnyView? = nil) {
         self.conversation = conversation
@@ -61,6 +62,7 @@ public struct ChatThreadView: View {
                 .padding(.bottom, CBSpacing.l)
                 .cbReadableWidth()
             }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
             .scrollDismissesKeyboard(.interactively)
             .dismissesKeyboardOnTap()
             .onScrollGeometryChange(for: Bool.self) { geo in
@@ -68,9 +70,15 @@ public struct ChatThreadView: View {
             } action: { _, isAtBottom in
                 atBottom = isAtBottom
             }
-            .onChange(of: conversation.messages.count) { old, new in
+            .onChange(of: TranscriptShape(conversation.messages)) { old, new in
+                // Another conversation (opened, or reloaded from the server)
+                // lands at its end without scrolling through it.
+                if old.firstId != new.firstId {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                    return
+                }
                 // A question the user just asked always brings them down.
-                let sentByUser = new > old && conversation.messages.dropLast().last?.role == .user
+                let sentByUser = new.count > old.count && conversation.messages.dropLast().last?.role == .user
                 guard atBottom || sentByUser else { return }
                 if reduceMotion {
                     proxy.scrollTo("bottom", anchor: .bottom)
@@ -80,6 +88,9 @@ public struct ChatThreadView: View {
             }
             .onChange(of: conversation.messages.last?.text.count) { _, _ in
                 if atBottom { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await conversation.recoverCutOffTurn() } }
             }
             .overlay(alignment: .bottom) {
                 if !atBottom, !conversation.messages.isEmpty {
@@ -101,6 +112,17 @@ public struct ChatThreadView: View {
                 }
             }
         }
+    }
+}
+
+/// What tells a new message from a different conversation.
+private struct TranscriptShape: Equatable {
+    let firstId: String?
+    let count: Int
+
+    init(_ messages: [ChatMessage]) {
+        firstId = messages.first?.id
+        count = messages.count
     }
 }
 

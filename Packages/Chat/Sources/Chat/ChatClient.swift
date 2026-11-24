@@ -5,8 +5,15 @@ import Networking
 /// dropped mid-answer.
 public enum ChatStreamError: Error, Sendable, Equatable {
     case interrupted
+    /// The socket went away mid-answer (often the app being suspended).
+    case connectionLost
 
-    public var userMessage: String { "The answer was cut off. Try again." }
+    public var userMessage: String {
+        switch self {
+        case .interrupted: return "The answer was cut off. Try again."
+        case .connectionLost: return "Connection lost. Try again."
+        }
+    }
 }
 
 /// Server-sent events from the chat endpoints: one `data: {json}` event per
@@ -98,11 +105,11 @@ public struct ChatClient: Sendable {
         }
     }
 
-    static func error(for error: URLError) -> APIError {
-        switch error.code {
-        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed: return .offline
-        default: return .transport(error.localizedDescription)
-        }
+    /// A dropped socket isn't being offline: it is what a suspended app sees
+    /// on return, with the network fine.
+    static func error(for error: URLError) -> Error {
+        if error.code == .networkConnectionLost { return ChatStreamError.connectionLost }
+        return APIError.from(transportError: error)
     }
 }
 

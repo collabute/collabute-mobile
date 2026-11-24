@@ -2,6 +2,7 @@ import Foundation
 import Networking
 import Observation
 import os
+import UIKit
 
 private let chatLog = Logger(subsystem: "com.collabute.mobile", category: "chat")
 
@@ -31,7 +32,16 @@ public final class ChatConversation {
     private var turn = UUID()
     private var lastTurnBody: TurnBody?
     private var pendingText = ""
+    private var pendingReasoning = ""
     private var flushTask: Task<Void, Never>?
+    /// The last turn was cut off mid-answer; the server may still have
+    /// finished it.
+    private var turnWasCutOff = false
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    /// Recently opened conversations, shown at once while they revalidate.
+    private var sessionCache: [String: [ChatMessage]] = [:]
+    private var sessionCacheOrder: [String] = []
+    private static let sessionCacheLimit = 8
     private var historyLoad = UUID()
     private var turnStarted = ContinuousClock.now
     private var sawFirstText = false
@@ -76,11 +86,12 @@ public final class ChatConversation {
         startTurn(body: makeBody(text: nil, attachments: [], mentions: [], history: historyForRequest(), selection: .init(pendingId: pendingId, optionId: optionId)))
     }
 
-    /// Ask the failed turn again, with the same request.
+    /// Ask the failed turn again, with the same request in the conversation
+    /// the first attempt may already have started.
     public func retry() {
         guard canRetry, let body = lastTurnBody else { return }
         messages.removeLast()
-        startTurn(body: body)
+        startTurn(body: body.continuing(conversationId))
     }
 
     /// Stop the answer where it is. An answer with nothing in it yet is
@@ -90,7 +101,8 @@ public final class ChatConversation {
         streamTask?.cancel()
         streamTask = nil
         turn = UUID()
-        flushPendingText()
+        flushPending()
+        endBackgroundTime()
         isStreaming = false
         if let last = messages.last, last.role == .assistant, !last.isReceipt,
            last.text.isEmpty, last.cards.isEmpty, last.error == nil {
@@ -103,6 +115,7 @@ public final class ChatConversation {
     private func startTurn(body: TurnBody) {
         followUps = []
         lastTurnBody = body
+        turnWasCutOff = false
         var assistant = ChatMessage(role: .assistant, text: "")
         assistant.isStreaming = true
         messages.append(assistant)
@@ -129,6 +142,7 @@ public final class ChatConversation {
         turn = current
         turnStarted = .now
         sawFirstText = false
+        beginBackgroundTime()
         streamTask = Task { [weak self] in
             var failure: Error?
             do {
@@ -146,9 +160,11 @@ public final class ChatConversation {
     }
 
     private func finishTurn(error: Error?) {
-        flushPendingText()
+        flushPending()
+        endBackgroundTime()
         isStreaming = false
         streamTask = nil
+        turnWasCutOff = error is ChatStreamError
         setLast { message in
             message.isStreaming = false
             if let error {
@@ -167,7 +183,7 @@ public final class ChatConversation {
     // MARK: - Events
 
     private func apply(_ event: ChatStreamEvent) {
-        if event.type != "chunk" { flushPendingText() }
+        if event.type != "chunk", event.type != "reasoning" { flushPending() }
         logTiming(event)
         switch event.type {
         case "conversation_id":
@@ -175,7 +191,7 @@ public final class ChatConversation {
         case "chunk":
             if let text = event.content { appendText(text) }
         case "reasoning":
-            if let text = event.content { setLast { $0.reasoning += text } }
+            if let text = event.content { appendReasoning(text) }
         case "step":
             guard let step = event.step else { return }
             setLast { message in
@@ -223,21 +239,87 @@ public final class ChatConversation {
 
     private func appendText(_ text: String) {
         pendingText += text
+        scheduleFlush()
+    }
+
+    private func appendReasoning(_ text: String) {
+        pendingReasoning += text
+        scheduleFlush()
+    }
+
+    private func scheduleFlush() {
         guard flushTask == nil else { return }
         flushTask = Task { [weak self] in
             try? await Task.sleep(for: Self.flushInterval)
             guard !Task.isCancelled else { return }
-            self?.flushPendingText()
+            self?.flushPending()
         }
     }
 
-    private func flushPendingText() {
+    private func flushPending() {
         flushTask?.cancel()
         flushTask = nil
-        guard !pendingText.isEmpty else { return }
+        guard !pendingText.isEmpty || !pendingReasoning.isEmpty else { return }
         let text = pendingText
+        let reasoning = pendingReasoning
         pendingText = ""
-        setLast { $0.text += text }
+        pendingReasoning = ""
+        setLast { message in
+            message.text += text
+            message.reasoning += reasoning
+        }
+    }
+
+    // MARK: - Background
+
+    /// About 30 s of background time, so switching apps mid-answer doesn't
+    /// suspend the process and drop the stream.
+    private func beginBackgroundTime() {
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "chat.turn") { [weak self] in
+            self?.endBackgroundTime()
+        }
+    }
+
+    private func endBackgroundTime() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
+
+    /// Back in front after a turn was cut off: the server may have finished
+    /// the answer. Show its stored copy instead of the error when it has one.
+    public func recoverCutOffTurn() async {
+        guard turnWasCutOff, !isStreaming else { return }
+        let id = conversationId
+        guard let stored = try? await storedMessages(),
+              turnWasCutOff, !isStreaming, conversationId == id,
+              let recovered = Self.recovered(local: messages, stored: stored) else { return }
+        turnWasCutOff = false
+        messages = recovered
+        cacheCurrentSession()
+    }
+
+    /// The stored conversation when it holds an answer to every question
+    /// asked here; nil when the cut-off answer never made it to the server.
+    nonisolated static func recovered(local: [ChatMessage], stored: [ChatMessage]) -> [ChatMessage]? {
+        let asked = local.filter { $0.role == .user }.count
+        guard asked > 0, let last = stored.last, last.role == .assistant,
+              !last.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              stored.filter({ $0.role == .user }).count >= asked else { return nil }
+        return stored
+    }
+
+    private func storedMessages() async throws -> [ChatMessage]? {
+        let stored: [ChatStoredMessage]
+        switch scope {
+        case .home:
+            guard let conversationId else { return nil }
+            stored = try await api.messages(sessionId: conversationId)
+        case .meeting(let id):
+            stored = try await api.meetingMessages(meetingId: id)
+        }
+        return stored.map { ChatMessage(id: $0.id ?? UUID().uuidString, role: $0.role == "user" ? .user : .assistant, text: $0.content) }
     }
 
     /// Timings only: event kinds, tool names and elapsed time. Anything that
@@ -309,12 +391,14 @@ public final class ChatConversation {
 
     public func newChat() {
         stop()
+        cacheCurrentSession()
         historyLoad = UUID()
         isLoadingHistory = false
         messages = []
         followUps = []
         conversationId = nil
         lastTurnBody = nil
+        turnWasCutOff = false
     }
 
     public func refreshSessions() async {
@@ -322,24 +406,47 @@ public final class ChatConversation {
         sessions = response.sessions
     }
 
+    /// Shows the copy from the last visit at once, if there is one, and
+    /// replaces it only when the server's differs.
     public func open(_ session: ChatSessionSummary) async {
         stop()
+        cacheCurrentSession()
         let load = UUID()
         historyLoad = load
-        isLoadingHistory = true
         conversationId = session.id
         followUps = []
-        messages = []
         lastTurnBody = nil
+        turnWasCutOff = false
+        let cached = sessionCache[session.id]
+        messages = cached ?? []
+        isLoadingHistory = cached == nil
         do {
             let stored = try await api.messages(sessionId: session.id)
             guard historyLoad == load else { return }
-            messages = stored.map { ChatMessage(id: $0.id ?? UUID().uuidString, role: $0.role == "user" ? .user : .assistant, text: $0.content) }
+            let fresh = stored.map { ChatMessage(id: $0.id ?? UUID().uuidString, role: $0.role == "user" ? .user : .assistant, text: $0.content) }
+            if !Self.sameTranscript(messages, fresh) { messages = fresh }
+            cacheCurrentSession()
         } catch {
             guard historyLoad == load else { return }
-            notice = "Couldn't open that conversation. \(UserFacingError.message(for: error))"
+            if cached == nil {
+                notice = "Couldn't open that conversation. \(UserFacingError.message(for: error))"
+            }
         }
         isLoadingHistory = false
+    }
+
+    nonisolated static func sameTranscript(_ a: [ChatMessage], _ b: [ChatMessage]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { $0.role == $1.role && $0.text == $1.text }
+    }
+
+    private func cacheCurrentSession() {
+        guard scope == .home, let id = conversationId, !messages.isEmpty, !isStreaming else { return }
+        sessionCache[id] = messages
+        sessionCacheOrder.removeAll { $0 == id }
+        sessionCacheOrder.append(id)
+        if sessionCacheOrder.count > Self.sessionCacheLimit {
+            sessionCache[sessionCacheOrder.removeFirst()] = nil
+        }
     }
 
     /// Open a session by id (a background job's receipt).
@@ -381,6 +488,8 @@ public final class ChatConversation {
         do {
             try await api.delete(sessionId: session.id)
             if conversationId == session.id { newChat() }
+            sessionCache[session.id] = nil
+            sessionCacheOrder.removeAll { $0 == session.id }
         } catch {
             sessions = before
             notice = "Couldn't delete the conversation. \(UserFacingError.message(for: error))"
@@ -442,6 +551,21 @@ public final class ChatConversation {
     enum TurnBody {
         case home(HomeRequest)
         case meeting(MeetingRequest)
+
+        /// The same request, in the conversation the server has since
+        /// assigned (a retry after `conversation_id` arrived).
+        func continuing(_ conversationId: String?) -> TurnBody {
+            guard case .home(let request) = self, let conversationId else { return self }
+            return .home(HomeRequest(
+                message: request.message,
+                parts: request.parts,
+                conversationId: conversationId,
+                history: request.history,
+                selection: request.selection,
+                providerContext: request.providerContext,
+                timezone: request.timezone
+            ))
+        }
     }
 
     private func makeBody(text: String?, attachments: [ChatAttachment], mentions: [String], history: [HistoryItem], selection: Selection?) -> TurnBody {
