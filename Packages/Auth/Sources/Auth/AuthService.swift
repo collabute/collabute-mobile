@@ -34,6 +34,13 @@ public final class AuthService: NSObject {
     /// older generation drops its result instead of resurrecting a session.
     private var generation = 0
     private var lastRefreshAt: Date?
+    /// Refreshes that failed without a verdict (offline, 429, 5xx) since the
+    /// last success. Each waits twice as long; past the cap the timer stops
+    /// and the next request tries again.
+    private var transientRefreshFailures = 0
+    /// 401s for a token minted seconds ago. The second one ends the session.
+    private var freshTokenRejections = 0
+    static let maxScheduledRefreshRetries = 5
 
     private var webAuthSession: ASWebAuthenticationSession?
     private var anchorProvider: AnchorProvider?
@@ -378,6 +385,8 @@ public final class AuthService: NSObject {
         generation += 1
         self.tokens = tokens
         tokensLoaded = true
+        transientRefreshFailures = 0
+        freshTokenRejections = 0
         lastError = nil
         authLog.info("callback: signed in")
         state = .signedIn(user)
@@ -470,6 +479,8 @@ public final class AuthService: NSObject {
         refreshTask = nil
         refreshInFlight = nil
         lastRefreshAt = nil
+        transientRefreshFailures = 0
+        freshTokenRejections = 0
         webAuthSession?.cancel()
         webAuthSession = nil
         anchorProvider = nil
@@ -519,7 +530,13 @@ public final class AuthService: NSObject {
         }
         if let refreshInFlight { return await refreshInFlight.value }
         if let lastRefreshAt, Date().timeIntervalSince(lastRefreshAt) < 10 {
-            // A token minted seconds ago was rejected: refreshing again won't help.
+            // A token minted seconds ago was rejected: refreshing again won't
+            // help. Twice means the session is gone, so ask for sign-in.
+            freshTokenRejections += 1
+            if freshTokenRejections >= 2 {
+                authLog.warning("unauthorized: fresh token rejected again → sessionExpired")
+                expireSession(user: nil)
+            }
             return .rejected
         }
         guard current.refreshToken != nil else {
@@ -652,8 +669,8 @@ public final class AuthService: NSObject {
             http = httpResponse
         } catch {
             guard startedGeneration == generation else { return .rejected }
-            authLog.warning("refresh: transport error, retrying in 30s")
-            scheduleRefresh(after: 30)
+            authLog.warning("refresh: transport error")
+            scheduleRetryAfterTransientFailure()
             return .unavailable
         }
 
@@ -661,17 +678,19 @@ public final class AuthService: NSObject {
         // belongs to a session that no longer exists.
         guard startedGeneration == generation else { return .rejected }
 
-        if http.statusCode == 401 {
-            authLog.warning("refresh: refresh token rejected → sessionExpired")
-            expireSession(user: nil)
-            return .rejected
+        if Self.isTransientRefreshFailure(status: http.statusCode) {
+            // 429, 5xx, a bad gateway minute: stay signed in and try again.
+            authLog.warning("refresh: transient \(http.statusCode, privacy: .public)")
+            scheduleRetryAfterTransientFailure()
+            return .unavailable
         }
+        // Anything else that isn't a usable 2xx (401, 400 or 403 for a revoked
+        // token, a body without a token) is the gateway's verdict.
         guard (200..<300).contains(http.statusCode),
               let refreshed = try? JSONDecoder().decode(RefreshResponse.self, from: data) else {
-            // 429, 5xx, a bad gateway minute: stay signed in and try again.
-            authLog.warning("refresh: transient \(http.statusCode, privacy: .public), retrying in 30s")
-            scheduleRefresh(after: 30)
-            return .unavailable
+            authLog.warning("refresh: rejected (\(http.statusCode, privacy: .public)) → sessionExpired")
+            expireSession(user: nil)
+            return .rejected
         }
 
         let newTokens = AuthTokens.issued(
@@ -685,6 +704,8 @@ public final class AuthService: NSObject {
         }
         tokens = newTokens
         lastRefreshAt = Date()
+        transientRefreshFailures = 0
+        freshTokenRejections = 0
         if let user = refreshed.user {
             try? store.saveUser(user)
             switch state {
@@ -697,6 +718,24 @@ public final class AuthService: NSObject {
         authLog.info("refresh: success")
         scheduleSilentRefresh(for: newTokens)
         return .refreshed(newTokens.accessToken)
+    }
+
+    /// Server answers that say nothing about the token: try again later.
+    nonisolated static func isTransientRefreshFailure(status: Int) -> Bool {
+        status == 408 || status == 429 || (500..<600).contains(status)
+    }
+
+    /// 30 s, then twice as long each time. Past the cap the timer stops: the
+    /// next request (`validAccessToken` or a 401) tries again on its own.
+    private func scheduleRetryAfterTransientFailure() {
+        transientRefreshFailures += 1
+        guard transientRefreshFailures <= Self.maxScheduledRefreshRetries else {
+            authLog.warning("refresh: \(self.transientRefreshFailures, privacy: .public) transient failures, stopping the timer")
+            refreshTask?.cancel()
+            refreshTask = nil
+            return
+        }
+        scheduleRefresh(after: 30 * pow(2, Double(transientRefreshFailures - 1)))
     }
 
     private func startWebAuth(url: URL, scheme: String) async throws -> URL {
