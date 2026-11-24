@@ -97,6 +97,7 @@ struct CollabuteApp: App {
             }
         }()
 
+        CBLandscapeImages.prewarm()
         let auth = AuthService()
         // One token source for every client: refreshed first when it has
         // expired, so a request after a suspension doesn't start with a 401.
