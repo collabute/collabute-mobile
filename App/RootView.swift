@@ -45,6 +45,8 @@ struct RootView: View {
     /// "Not now" on the expired-session sheet: keep browsing, with a banner
     /// to sign back in.
     @State private var expiredSheetDismissed = false
+    /// Off until the session has been restored, so launch never crossfades.
+    @State private var animatesAuthChanges = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -63,48 +65,50 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            // One `mainTabs` for signed-in and expired, so an expired session
-            // keeps every tab's navigation and scroll state underneath.
-            if isSignedOut {
+            // One `mainTabs` for signed-in, expired and signing back in, so an
+            // expired session keeps every tab's navigation and scroll state.
+            switch auth.state {
+            case .restoring:
+                CBColors.bg.ignoresSafeArea()
+            case .signingIn where !auth.isReauthenticating, .signedOut:
                 LoginScreen(auth: auth)
                     .transition(.opacity)
-            } else {
+            case .signingIn, .signedIn, .sessionExpired:
                 mainTabs
                     .transition(.opacity)
-                    .overlay(alignment: .bottom) {
-                        if isExpired, !expiredSheetDismissed {
-                            Color.black.opacity(0.55)
-                                .ignoresSafeArea()
-                                .accessibilityHidden(true)
-                                .overlay(alignment: .bottom) {
-                                    SessionExpiredSheet(
-                                        onDismiss: { expiredSheetDismissed = true },
-                                        onReauth: { Task { await auth.login() } }
-                                    )
-                                    .accessibilityAddTraits(.isModal)
-                                }
-                                .transition(.opacity)
-                        }
+                    .sheet(isPresented: expiredSheetPresented) {
+                        SessionExpiredSheet(
+                            isSigningIn: auth.isReauthenticating,
+                            errorMessage: auth.lastError.map(\.userMessage),
+                            onDismiss: { expiredSheetDismissed = true },
+                            onReauth: { Task { await auth.login() } }
+                        )
                     }
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        if isExpired, expiredSheetDismissed { expiredBanner }
+                        if needsReauth, expiredSheetDismissed { expiredBanner }
                     }
             }
         }
-        .animation(reduceMotion ? nil : CBMotion.settle, value: stateKey)
-        .onChange(of: stateKey) { _, _ in expiredSheetDismissed = false }
-    }
-
-    private var isSignedOut: Bool {
-        switch auth.state {
-        case .signedOut, .signingIn: return true
-        case .signedIn, .sessionExpired: return false
+        .animation(animatesAuthChanges && !reduceMotion ? CBMotion.settle : nil, value: stateKey)
+        .onAppear { animatesAuthChanges = stateKey != Self.restoringKey }
+        .onChange(of: stateKey) { _, key in
+            animatesAuthChanges = key != Self.restoringKey
+            if !needsReauth { expiredSheetDismissed = false }
         }
     }
 
-    private var isExpired: Bool {
+    /// Expired, or signing back in from there.
+    private var needsReauth: Bool {
         if case .sessionExpired = auth.state { return true }
-        return false
+        return auth.isReauthenticating
+    }
+
+    /// Swiping the sheet away is "Not now".
+    private var expiredSheetPresented: Binding<Bool> {
+        Binding(
+            get: { needsReauth && !expiredSheetDismissed },
+            set: { if !$0, needsReauth { expiredSheetDismissed = true } }
+        )
     }
 
     private var expiredBanner: some View {
@@ -118,6 +122,7 @@ struct RootView: View {
                 .font(.cb(size: 13, weight: .semibold))
                 .foregroundStyle(CBColors.accent)
                 .frame(minHeight: 44)
+                .disabled(auth.isReauthenticating)
         }
         .padding(.horizontal, CBSpacing.page)
         .background(CBColors.cardElev)
@@ -295,9 +300,12 @@ struct RootView: View {
         recordingSession = session
     }
 
+    private static let restoringKey = 4
+
     /// Stable animation key — collapses `AuthState` to a tag that SwiftUI can diff.
     private var stateKey: Int {
         switch auth.state {
+        case .restoring:       return Self.restoringKey
         case .signedOut:       return 0
         case .signingIn:       return 1
         case .signedIn:        return 2
@@ -309,7 +317,7 @@ struct RootView: View {
         switch auth.state {
         case .signedIn(let user), .sessionExpired(let user):
             user.organizationName
-        case .signedOut, .signingIn:
+        case .signedOut, .signingIn, .restoring:
             nil
         }
     }

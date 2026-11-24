@@ -151,7 +151,10 @@ struct CollabuteApp: App {
         // iOS only lets a background app start recording right away.
         flow.beforeConnect = { [weak auth] in
             guard let auth else { return }
-            if case .signedOut = auth.state { await auth.restore() }
+            switch auth.state {
+            case .signedOut, .restoring: await auth.restore()
+            case .signingIn, .signedIn, .sessionExpired: break
+            }
             await auth.ensureFreshToken()
         }
         FlowIntentBridge.toggle = { [flow] in
@@ -233,7 +236,10 @@ struct CollabuteApp: App {
         // The Action Button, Control Center and Siri reach Obvee through these.
         obvee.beforeConnect = { [weak auth] in
             guard let auth else { return }
-            if case .signedOut = auth.state { await auth.restore() }
+            switch auth.state {
+            case .signedOut, .restoring: await auth.restore()
+            case .signingIn, .signedIn, .sessionExpired: break
+            }
             await auth.ensureFreshToken()
         }
         obvee.diagnostics = { FlowDiagnostics.note($0) }
@@ -369,7 +375,7 @@ struct CollabuteApp: App {
             notificationCenter.clearAll()
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
-        case .signingIn:
+        case .signingIn, .restoring:
             break
         }
     }

@@ -8,6 +8,9 @@ import Networking
 private let authLog = Logger(subsystem: "com.collabute.mobile", category: "AuthService")
 
 public enum AuthState: Sendable, Equatable {
+    /// Tokens are stored but there is no user to show yet (no cached
+    /// profile, or the Keychain is locked until first unlock).
+    case restoring
     case signedOut
     case signingIn
     case signedIn(AuthUser)
@@ -59,10 +62,60 @@ public final class AuthService: NSObject {
         self.apiURL = apiURL
         self.session = session
         super.init()
+        loadInitialState()
     }
+
+    /// Reads the Keychain synchronously (both reads are local and take a few
+    /// milliseconds), so a signed-in launch draws the tabs on its first frame
+    /// instead of LoginScreen. `restore()` then does the network work.
+    private func loadInitialState() {
+        #if DEBUG
+        if let fake = Self.devFakeState {
+            state = fake
+            return
+        }
+        #endif
+        let stored: AuthTokens?
+        do {
+            stored = try store.readTokens()
+        } catch .unavailable {
+            state = .restoring
+            return
+        } catch {
+            return
+        }
+        tokensLoaded = true
+        tokens = stored
+        guard stored != nil else { return }
+        state = store.loadUser().map { .signedIn($0) } ?? .restoring
+    }
+
+    #if DEBUG
+    /// Debug builds only: CB_DEV_FAKE_SESSION=1 shows the signed-in UI with a
+    /// placeholder user and no tokens, for looking at screens in the simulator;
+    /// =expired shows the same user with the session-expired prompt.
+    private static var devFakeState: AuthState? {
+        let user = AuthUser(id: "dev", email: "dev@collabute.ai", name: "Dev Preview")
+        switch ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] {
+        case "1": return .signedIn(user)
+        case "expired": return .sessionExpired(user)
+        default: return nil
+        }
+    }
+    #endif
 
     public var isAwaitingCallback: Bool {
         pendingPKCE != nil
+    }
+
+    /// A sign-in started from a signed-in or expired session: the app keeps
+    /// its screens mounted underneath instead of going back to LoginScreen.
+    public var isReauthenticating: Bool {
+        guard case .signingIn = state else { return false }
+        switch stateBeforeLogin {
+        case .signedIn, .sessionExpired: return true
+        case .signedOut, .signingIn, .restoring: return false
+        }
     }
 
     public nonisolated static func isAuthCallbackURL(_ url: URL) -> Bool {
@@ -91,18 +144,9 @@ public final class AuthService: NSObject {
 
     private func performRestore() async {
         #if DEBUG
-        // Debug builds only: CB_DEV_FAKE_SESSION=1 shows the signed-in UI with a
-        // placeholder user and no tokens, for looking at screens in the simulator;
-        // =expired shows the same user with the session-expired prompt.
-        switch ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] {
-        case "1":
-            state = .signedIn(AuthUser(id: "dev", email: "dev@collabute.ai", name: "Dev Preview"))
+        if let fake = Self.devFakeState {
+            state = fake
             return
-        case "expired":
-            state = .sessionExpired(AuthUser(id: "dev", email: "dev@collabute.ai", name: "Dev Preview"))
-            return
-        default:
-            break
         }
         #endif
         let stored: AuthTokens?
@@ -124,11 +168,13 @@ public final class AuthService: NSObject {
             return
         }
 
-        // Show the cached user at once so the UI doesn't flash LoginScreen
-        // while the network work below runs.
+        // Show the cached user at once so the UI doesn't wait on the network
+        // work below.
         let cached = store.loadUser()
         if let cached {
             state = .signedIn(cached)
+        } else if case .signedOut = state {
+            state = .restoring
         }
 
         if stored.isExpired(buffer: 30) {
@@ -139,17 +185,30 @@ public final class AuthService: NSObject {
             }
             authLog.info("restore: tokens stale, refreshing before UI settles")
             await refresh()
-            if cached == nil, case .signedOut = state, let tokens {
+            if cached == nil, case .restoring = state, let tokens {
                 await loadSessionUser(token: tokens.accessToken)
             }
+            settleRestoring()
             return
         }
 
         scheduleSilentRefresh(for: stored)
         let restoredGeneration = generation
-        Task { [weak self] in
-            await self?.upgradeUser(token: stored.accessToken, generation: restoredGeneration, hadCachedUser: cached != nil)
+        guard cached != nil else {
+            // Nothing to show until the profile arrives.
+            await upgradeUser(token: stored.accessToken, generation: restoredGeneration, hadCachedUser: false)
+            settleRestoring()
+            return
         }
+        Task { [weak self] in
+            await self?.upgradeUser(token: stored.accessToken, generation: restoredGeneration, hadCachedUser: true)
+        }
+    }
+
+    /// Tokens but no user, and the network couldn't supply one: offer
+    /// sign-in rather than a blank screen. A later refresh still signs in.
+    private func settleRestoring() {
+        if case .restoring = state { state = .signedOut }
     }
 
     /// Refreshes the cached profile from /api/auth/session. A failure keeps
@@ -160,7 +219,7 @@ public final class AuthService: NSObject {
             guard restoredGeneration == generation, tokens != nil else { return }
             try? store.saveUser(user)
             switch state {
-            case .signedIn, .signedOut: state = .signedIn(user)
+            case .signedIn, .signedOut, .restoring: state = .signedIn(user)
             case .signingIn, .sessionExpired: break
             }
         } catch {
@@ -176,7 +235,10 @@ public final class AuthService: NSObject {
         let current = generation
         guard let user = try? await fetchSessionUser(token: token), current == generation, tokens != nil else { return }
         try? store.saveUser(user)
-        if case .signedOut = state { state = .signedIn(user) }
+        switch state {
+        case .signedOut, .restoring: state = .signedIn(user)
+        case .signedIn, .signingIn, .sessionExpired: break
+        }
     }
 
     private func restoreWhenUnlocked() {
@@ -490,9 +552,12 @@ public final class AuthService: NSObject {
     private func fail(_ error: AuthError) {
         lastError = error
         switch stateBeforeLogin {
-        case .sessionExpired, .signedIn:
+        case .sessionExpired:
+            // Its tokens are already gone; the user and their screens stay.
+            state = stateBeforeLogin
+        case .signedIn:
             state = tokens == nil ? .signedOut : stateBeforeLogin
-        case .signedOut, .signingIn:
+        case .signedOut, .signingIn, .restoring:
             state = .signedOut
         }
     }
@@ -508,7 +573,7 @@ public final class AuthService: NSObject {
         let known: AuthUser?
         switch state {
         case .signedIn(let current), .sessionExpired(let current): known = current
-        case .signedOut, .signingIn: known = user ?? store.loadUser()
+        case .signedOut, .signingIn, .restoring: known = user ?? store.loadUser()
         }
         store.clear()
         if let known { try? store.saveUser(known) }
@@ -623,7 +688,7 @@ public final class AuthService: NSObject {
         if let user = refreshed.user {
             try? store.saveUser(user)
             switch state {
-            case .signedIn, .sessionExpired: state = .signedIn(user)
+            case .signedIn, .sessionExpired, .restoring: state = .signedIn(user)
             case .signedOut, .signingIn: break
             }
         } else if case .sessionExpired(let user) = state {

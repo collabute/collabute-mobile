@@ -331,7 +331,7 @@ public struct ProfileScreen: View {
         switch state {
         case .signedIn(let user), .sessionExpired(let user):
             return "\(user.organizationId ?? "personal")/\(user.id)"
-        case .signedOut, .signingIn:
+        case .signedOut, .signingIn, .restoring:
             return nil
         }
     }
