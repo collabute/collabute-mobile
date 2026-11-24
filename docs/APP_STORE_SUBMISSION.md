@@ -73,7 +73,7 @@ Only someone with the Account Holder or Admin role can do these.
 
 ## 3. Build, archive and upload
 
-Prerequisites: Xcode 27.2, XcodeGen 2.46, signed in to the team in Xcode.
+Prerequisites: Xcode 27.2, XcodeGen 2.48, signed in to the team in Xcode.
 
 1. Raise the build number in `project.yml` (`CURRENT_PROJECT_VERSION`) for every upload; raise
    `MARKETING_VERSION` for every new App Store version. Commit.
