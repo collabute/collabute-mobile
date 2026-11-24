@@ -321,3 +321,45 @@ struct RefreshTimingTests {
         #expect(MeetingDetailStore.briefPollDelay(attempt: 44, isProcessing: false) == nil)
     }
 }
+
+@Suite("Time passing")
+@MainActor
+struct TimePassingTests {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func scheduled(_ id: String, startsIn minutes: Double) -> MeetingListItem {
+        let start = now.addingTimeInterval(minutes * 60)
+        return MeetingListItem(
+            id: id, title: id, source: .manual, status: .scheduled,
+            scheduledStart: start, actualStart: nil, actualEnd: nil, createdAt: start,
+            participantCount: 0, taskCount: 0, hasTranscription: false,
+            mode: .standard, participantsPreview: nil, viewerAccess: nil
+        )
+    }
+
+    @Test func aMeetingLeavesUpNextOnceItIsPast() {
+        let items = [scheduled("soon", startsIn: 5), scheduled("later", startsIn: 60)]
+        let before = MeetingsStore.summarize(items, now: now, calendar: .current)
+        #expect(before.groups.map(\.label) == ["Up next"])
+        let after = MeetingsStore.summarize(items, now: now.addingTimeInterval(10 * 60), calendar: .current)
+        #expect(after.groups.map(\.label) == ["Up next", "Recent"])
+        #expect(after.groups[0].items.map(\.id) == ["later"])
+        #expect(after.groups[1].items.map(\.id) == ["soon"])
+    }
+
+    @Test func relativeLabelsCountDown() {
+        let start = now.addingTimeInterval(5 * 60)
+        #expect(MeetingRowView.relative(to: start, now: now) == "in 5m")
+        #expect(MeetingRowView.relative(to: start, now: now.addingTimeInterval(4 * 60)) == "in 1m")
+        #expect(MeetingRowView.relative(to: start, now: now.addingTimeInterval(6 * 60)) == nil)
+        #expect(TodayMeetingsView.until(start, now: now) == "in 5m")
+        #expect(TodayMeetingsView.until(start, now: now.addingTimeInterval(5 * 60)) == nil)
+    }
+
+    @Test func happeningNowFollowsTheClock() {
+        let event = CalendarEvent(id: "e", title: "Sync", startTime: now, endTime: now.addingTimeInterval(1800), meetingUrl: nil)
+        #expect(!event.isHappening(at: now.addingTimeInterval(-60)))
+        #expect(event.isHappening(at: now.addingTimeInterval(60)))
+        #expect(!event.isHappening(at: now.addingTimeInterval(1800)))
+    }
+}

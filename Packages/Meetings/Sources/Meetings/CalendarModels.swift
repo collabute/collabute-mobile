@@ -41,7 +41,7 @@ public struct CalendarEvent: Codable, Sendable, Hashable, Identifiable {
         isDismissed = try c.decodeIfPresent(Bool.self, forKey: .isDismissed) ?? false
     }
 
-    public var isHappeningNow: Bool { startTime <= .now && endTime > .now }
+    public func isHappening(at now: Date) -> Bool { startTime <= now && endTime > now }
     /// Only web links; a calendar can hold any text in this field.
     public var joinURL: URL? {
         guard let url = meetingUrl.flatMap(URL.init(string:)), url.scheme == "https" || url.scheme == "http" else { return nil }

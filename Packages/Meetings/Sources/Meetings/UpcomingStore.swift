@@ -30,8 +30,10 @@ public final class UpcomingStore {
     }
 
     /// Events still to come or happening now, soonest first.
-    public var upcoming: [CalendarEvent] {
-        events.filter { $0.endTime > .now }.sorted { $0.startTime < $1.startTime }
+    public var upcoming: [CalendarEvent] { upcoming(at: .now) }
+
+    public func upcoming(at now: Date) -> [CalendarEvent] {
+        events.filter { $0.endTime > now }.sorted { $0.startTime < $1.startTime }
     }
 
     private var lastLoad = Date.distantPast

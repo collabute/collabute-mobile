@@ -281,6 +281,15 @@ public final class MeetingsStore {
         if totalMeetings < items.count { totalMeetings = items.count }
     }
 
+    /// Re-sorts "Up next" and "Recent" and the counts for the current time,
+    /// without a reload.
+    public func regroupForCurrentTime() {
+        let summary = Self.summarize(items, now: Date(), calendar: .current)
+        if summary.groups != groups { groups = summary.groups }
+        if summary.thisWeek != totalThisWeek { totalThisWeek = summary.thisWeek }
+        if summary.today != totalToday { totalToday = summary.today }
+    }
+
     private func updateMeeting(
         id: String,
         transform: (MeetingListItem) -> MeetingListItem

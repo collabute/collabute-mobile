@@ -106,6 +106,15 @@ public struct MeetingsScreen: View {
         .task(id: store.hasLiveMeeting) {
             await refreshWhileLive()
         }
+        .task {
+            // "Up next" and the week and today counts move as time passes.
+            while !Task.isCancelled {
+                let second = Calendar.current.component(.second, from: .now)
+                try? await Task.sleep(for: .seconds(60 - second))
+                guard !Task.isCancelled else { return }
+                store.regroupForCurrentTime()
+            }
+        }
     }
 
     /// No socket event says a live meeting was deleted (the Mac removes one
@@ -675,8 +684,10 @@ struct MeetingRowView: View {
                 Text("Couldn't process").foregroundStyle(CBColors.destructive)
             case .scheduled:
                 Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)).foregroundStyle(CBColors.muted)
-                if let until = Self.relative(to: meeting.scheduledStart ?? meeting.startDateForGrouping) {
-                    Text("· \(until)").foregroundStyle(CBColors.accent)
+                TimelineView(.everyMinute) { context in
+                    if let until = Self.relative(to: meeting.scheduledStart ?? meeting.startDateForGrouping, now: context.date) {
+                        Text("· \(until)").foregroundStyle(CBColors.accent)
+                    }
                 }
             default:
                 Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)).foregroundStyle(CBColors.muted)
@@ -703,8 +714,8 @@ struct MeetingRowView: View {
         .font(.cb(size: 12))
     }
 
-    static func relative(to date: Date) -> String? {
-        let seconds = date.timeIntervalSinceNow
+    static func relative(to date: Date, now: Date) -> String? {
+        let seconds = date.timeIntervalSince(now)
         guard seconds > 0, seconds < 24 * 3600 else { return nil }
         let minutes = Int(seconds / 60)
         return minutes < 60 ? "in \(max(minutes, 1))m" : "in \(minutes / 60)h"
