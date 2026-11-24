@@ -95,7 +95,8 @@ final class ChatStubProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let handler = Self.lock.withLock({ Self.handlers[request.url?.host ?? ""] }) else {
+        let host = self.request.url?.host ?? ""
+        guard let handler = Self.lock.withLock({ Self.handlers[host] }) else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
