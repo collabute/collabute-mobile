@@ -8,17 +8,24 @@ public struct CBMarkdown: View {
     let text: String
     let font: Font
     let color: Color
+    let isStreaming: Bool
 
-    public init(_ text: String, font: Font = CBTypography.body, color: Color = CBColors.fg) {
+    /// - Parameter isStreaming: the text is still growing. Its intermediate
+    ///   versions are never shown again, so they stay out of the caches and
+    ///   don't evict the finished messages around them.
+    public init(_ text: String, font: Font = CBTypography.body, color: Color = CBColors.fg, isStreaming: Bool = false) {
         self.text = text
         self.font = font
         self.color = color
+        self.isStreaming = isStreaming
     }
 
     public var body: some View {
+        let blocks = isStreaming ? Self.blocks(text) : Self.cachedBlocks(text)
         VStack(alignment: .leading, spacing: CBSpacing.m) {
-            ForEach(Array(Self.cachedBlocks(text).enumerated()), id: \.offset) { _, block in
-                view(for: block)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                // Only the last block of a growing text is still changing.
+                view(for: block, cache: !isStreaming || index < blocks.count - 1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -126,15 +133,15 @@ public struct CBMarkdown: View {
     // MARK: - Views
 
     @ViewBuilder
-    private func view(for block: Block) -> some View {
+    private func view(for block: Block, cache: Bool) -> some View {
         switch block {
         case .heading(let level, let text):
-            Text(Self.inline(text))
+            Text(Self.inline(text, cache: cache))
                 .font(level == 1 ? .cbDisplay(size: 22, weight: .medium) : .cb(size: level == 2 ? 16 : 15, weight: .semibold))
                 .foregroundStyle(color)
                 .padding(.top, level <= 2 ? CBSpacing.xs : 0)
         case .paragraph(let text):
-            Text(Self.inline(text))
+            Text(Self.inline(text, cache: cache))
                 .font(font)
                 .foregroundStyle(color)
                 .lineSpacing(3)
@@ -144,7 +151,7 @@ public struct CBMarkdown: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: CBSpacing.s) {
                         Circle().fill(CBColors.muted).frame(width: 4, height: 4).offset(y: -3)
-                        Text(Self.inline(item)).font(font).foregroundStyle(color).lineSpacing(3)
+                        Text(Self.inline(item, cache: cache)).font(font).foregroundStyle(color).lineSpacing(3)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -154,7 +161,7 @@ public struct CBMarkdown: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     HStack(alignment: .firstTextBaseline, spacing: CBSpacing.s) {
                         Text("\(index + 1).").font(.cbMono(size: 13)).foregroundStyle(CBColors.muted)
-                        Text(Self.inline(item)).font(font).foregroundStyle(color).lineSpacing(3)
+                        Text(Self.inline(item, cache: cache)).font(font).foregroundStyle(color).lineSpacing(3)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -162,7 +169,7 @@ public struct CBMarkdown: View {
         case .quote(let text):
             HStack(spacing: CBSpacing.m) {
                 Rectangle().fill(CBColors.accent.opacity(0.6)).frame(width: 2)
-                Text(Self.inline(text)).font(font).italic().foregroundStyle(CBColors.fgSoft)
+                Text(Self.inline(text, cache: cache)).font(font).italic().foregroundStyle(CBColors.fgSoft)
                     .fixedSize(horizontal: false, vertical: true)
             }
         case .code(let text):
@@ -182,7 +189,7 @@ public struct CBMarkdown: View {
     /// mail schemes: AI output can't hand the user a `javascript:`, `tel:`,
     /// `file:` or another app's URL. Parsed once per distinct text, so a
     /// streamed answer only re-parses the block that is still growing.
-    nonisolated public static func inline(_ text: String) -> AttributedString {
+    nonisolated public static func inline(_ text: String, cache: Bool = true) -> AttributedString {
         let key = text as NSString
         if let hit = inlineCache.object(forKey: key) { return hit.value }
         var parsed = (try? AttributedString(
@@ -191,7 +198,7 @@ public struct CBMarkdown: View {
         )) ?? AttributedString(text)
         let unsafe = parsed.runs.compactMap { run in run.link.map { isSafeLink($0) ? nil : run.range } ?? nil }
         for range in unsafe { parsed[range].link = nil }
-        inlineCache.setObject(Box(parsed), forKey: key)
+        if cache { inlineCache.setObject(Box(parsed), forKey: key) }
         return parsed
     }
 
@@ -208,13 +215,13 @@ public struct CBMarkdown: View {
         return parsed
     }
 
-    private final class Box<Value>: @unchecked Sendable {
+    final class Box<Value>: @unchecked Sendable {
         let value: Value
         init(_ value: Value) { self.value = value }
     }
 
     // NSCache is thread-safe; entries are immutable boxes.
-    nonisolated(unsafe) private static let inlineCache: NSCache<NSString, Box<AttributedString>> = {
+    nonisolated(unsafe) static let inlineCache: NSCache<NSString, Box<AttributedString>> = {
         let cache = NSCache<NSString, Box<AttributedString>>()
         cache.countLimit = 600
         return cache

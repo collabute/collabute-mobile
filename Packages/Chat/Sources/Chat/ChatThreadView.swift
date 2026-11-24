@@ -182,7 +182,7 @@ struct AssistantMessageView: View, Equatable {
                     ToolCardView(card: card, messageId: message.id, conversation: conversation, onConnect: onConnect)
                 }
                 if !message.text.isEmpty {
-                    CBMarkdown(message.text)
+                    CBMarkdown(message.text, isStreaming: message.isStreaming)
                         .textSelection(.enabled)
                 } else if message.isStreaming, message.cards.allSatisfy({ !$0.isLoading }), message.steps.isEmpty {
                     TypingDots()

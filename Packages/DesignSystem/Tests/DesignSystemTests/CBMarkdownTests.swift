@@ -84,4 +84,13 @@ import Testing
         #expect(CBMarkdown.isRightToLeft("12 שלום"))
         #expect(!CBMarkdown.isRightToLeft("Hello سلام"))
     }
+
+    @Test func growingTextStaysOutOfTheInlineCache() {
+        let growing = "Streaming **answer** \(UUID().uuidString)"
+        _ = CBMarkdown.inline(growing, cache: false)
+        #expect(CBMarkdown.inlineCache.object(forKey: growing as NSString) == nil)
+        let finished = "Finished **answer** \(UUID().uuidString)"
+        let parsed = CBMarkdown.inline(finished)
+        #expect(CBMarkdown.inlineCache.object(forKey: finished as NSString)?.value == parsed)
+    }
 }
