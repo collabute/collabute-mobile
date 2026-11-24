@@ -284,7 +284,7 @@ struct RootView: View {
             openURL(url)
         case .recordEvent(let id, let title, let start, let end, let url):
             record(upcoming.event(id: id) ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url))
-        case .task, .inbox:
+        case .task, .inbox, .home:
             break
         }
     }

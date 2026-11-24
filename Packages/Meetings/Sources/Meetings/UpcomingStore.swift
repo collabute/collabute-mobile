@@ -2,6 +2,7 @@ import Foundation
 import Networking
 import Observation
 import os
+import Realtime
 import UserNotifications
 
 private let upcomingLog = Logger(subsystem: "com.collabute.mobile", category: "calendar")
@@ -13,7 +14,7 @@ private let upcomingLog = Logger(subsystem: "com.collabute.mobile", category: "c
 @Observable
 public final class UpcomingStore {
     public nonisolated static let notificationCategory = "COLLABUTE_MEETING_START"
-    public nonisolated static let recordAction = "RECORD"
+    public nonisolated static let recordAction = TapTarget.recordAction
     nonisolated static let reminderPrefix = "meeting-start-"
     /// Minutes before the start that the reminder shows.
     nonisolated static let leadMinutes = 2

@@ -82,12 +82,29 @@ import Networking
             "recordEventId": "evt_1", "recordEventTitle": String(repeating: "x", count: 500),
             "recordEventStart": 1_800_000_000.0, "recordEventEnd": 1_700_000_000.0,
             "recordEventUrl": "zoommtg://join?x",
-        ])
+        ], action: TapTarget.recordAction)
         guard case let .recordEvent(id, title, start, end, url) = target else { Issue.record("expected recordEvent"); return }
         #expect(id == "evt_1")
         #expect(title.count == 200)
         #expect(end >= start)
         #expect(url == nil)
+    }
+
+    /// The reminder says "Tap Record": opening it must not start a recording.
+    @Test(arguments: [nil, "com.apple.UNNotificationDefaultActionIdentifier", "SOMETHING_ELSE"] as [String?])
+    func onlyTheRecordButtonRecords(action: String?) {
+        let reminder: [String: Any] = ["type": "meeting_upcoming", "recordEventId": "evt_1", "recordEventTitle": "Standup"]
+        #expect(TapTarget.from(userInfo: reminder, action: action) == .home)
+        guard case .recordEvent(let id, let title, _, _, _) = TapTarget.from(userInfo: reminder, action: TapTarget.recordAction) else {
+            Issue.record("expected recordEvent"); return
+        }
+        #expect(id == "evt_1")
+        #expect(title == "Standup")
+    }
+
+    @Test(arguments: [TapTarget.home, .inbox, .meeting(id: "m1"), .task(id: "t1"), .url(URL(string: "https://collabute.ai/x")!)])
+    func appGeneratedTargetsRoundTrip(_ target: TapTarget) {
+        #expect(TapTarget.from(userInfo: target.notificationUserInfo) == target)
     }
 
     @MainActor @Test func inboxSourceTypesFromTheGatewayRoute() {

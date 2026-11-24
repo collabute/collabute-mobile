@@ -6,6 +6,8 @@ public enum TapTarget: Sendable, Equatable {
     case meeting(id: String)
     case task(id: String)
     case inbox
+    /// Home, where Today lists the meeting with Join and Record.
+    case home
     case url(URL)
     /// "Record" on a meeting-starting notification.
     case recordEvent(id: String, title: String, start: Date, end: Date, meetingUrl: String?)
@@ -15,17 +17,25 @@ public enum TapTarget: Sendable, Equatable {
         case .meeting(let id): return ["meetingId": id]
         case .task(let id): return ["taskId": id]
         case .inbox: return ["target": "inbox"]
+        case .home: return ["target": "home"]
         case .url(let url): return ["url": url.absoluteString]
         case .recordEvent(let id, _, _, _, _): return ["recordEventId": id]
         }
     }
 
+    /// The meeting reminder's Record button.
+    public static let recordAction = "RECORD"
+
     /// Where a notification's payload leads. Anything in it is untrusted (a
     /// push can be crafted by whoever holds the APNs key, a local one by a
     /// bug): ids must be valid path segments and links must be plain https,
     /// otherwise the tap just opens the inbox.
-    public static func from(userInfo: [AnyHashable: Any]) -> TapTarget {
+    ///
+    /// Only the reminder's Record button (`action`) records; a plain tap on
+    /// the reminder opens Home, where the meeting shows with Join and Record.
+    public static func from(userInfo: [AnyHashable: Any], action: String? = nil) -> TapTarget {
         if let eventId = validId(userInfo["recordEventId"]) {
+            guard action == recordAction else { return .home }
             let start = (userInfo["recordEventStart"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? Date()
             let end = (userInfo["recordEventEnd"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? start.addingTimeInterval(3600)
             let title = (userInfo["recordEventTitle"] as? String).map { String($0.prefix(200)) }
@@ -40,6 +50,7 @@ public enum TapTarget: Sendable, Equatable {
         if let meetingId = validId(userInfo["meetingId"]) { return .meeting(id: meetingId) }
         if let taskId = validId(userInfo["taskId"]) { return .task(id: taskId) }
         if let url = safeURL(userInfo["url"]) { return .url(url) }
+        if userInfo["target"] as? String == "home" { return .home }
         return .inbox
     }
 

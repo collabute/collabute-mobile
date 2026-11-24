@@ -51,7 +51,7 @@ final class AccountStores {
             case .recordEvent(let id, let title, let start, let end, let url):
                 upcoming?.pendingRecordEvent = upcoming?.event(id: id)
                     ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url)
-            case .task, .inbox, .url:
+            case .task, .inbox, .home, .url:
                 // Tasks were removed from the app (as on desktop).
                 break
             }

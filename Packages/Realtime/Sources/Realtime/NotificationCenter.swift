@@ -195,7 +195,7 @@ public final class CBNotificationCenter {
                 type: "calendar_reminder",
                 title: "\(title) in \(minutes)m",
                 subtitle: nil,
-                tapTarget: .inbox
+                tapTarget: .home
             )
         }
     }
