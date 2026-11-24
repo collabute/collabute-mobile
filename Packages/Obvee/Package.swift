@@ -21,11 +21,13 @@ let package = Package(
                 .product(name: "Networking", package: "Networking"),
                 .product(name: "FlowShared", package: "FlowShared"),
                 .product(name: "Audio", package: "Audio"),
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
         .testTarget(
             name: "ObveeTests",
-            dependencies: ["Obvee"]
+            dependencies: ["Obvee"],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
     ]
 )

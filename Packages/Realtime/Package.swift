@@ -19,8 +19,13 @@ let package = Package(
                 .product(name: "DesignSystem", package: "DesignSystem"),
                 .product(name: "Networking", package: "Networking"),
                 .product(name: "SocketIO", package: "socket.io-client-swift"),
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
-        .testTarget(name: "RealtimeTests", dependencies: ["Realtime"]),
+        .testTarget(
+            name: "RealtimeTests",
+            dependencies: ["Realtime"],
+            swiftSettings: [.treatAllWarnings(as: .error)]
+        ),
     ]
 )

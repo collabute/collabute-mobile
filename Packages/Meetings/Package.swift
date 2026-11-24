@@ -23,13 +23,15 @@ let package = Package(
                 .product(name: "Audio", package: "Audio"),
                 .product(name: "Chat", package: "Chat"),
                 .product(name: "Realtime", package: "Realtime"),
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
         .testTarget(
             name: "MeetingsTests",
             dependencies: [
                 "Meetings",
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
     ]
 )
