@@ -13,7 +13,7 @@ public struct MeetingGroup: Identifiable, Hashable, Sendable {
 @Observable
 @MainActor
 public final class MeetingsStore {
-    public enum LoadState: Equatable { case idle, loading, loaded(isRefreshing: Bool), failed(String) }
+    public enum LoadState: Equatable { case idle, loading, loaded, failed(String) }
     public static let cacheKey = "meetings.list"
     static let pageSize = 50
 
@@ -221,7 +221,7 @@ public final class MeetingsStore {
 
     private func performLoad() async {
         let generation = generation
-        state = groups.isEmpty ? .loading : .loaded(isRefreshing: true)
+        if groups.isEmpty { state = .loading }
         do {
             let page = try await api.page(1, limit: Self.pageSize)
             guard generation == self.generation else { return }
@@ -234,12 +234,12 @@ public final class MeetingsStore {
             lastRefreshError = nil
             lastLoadedAt = .now
             loadedGeneration = generation
-            state = .loaded(isRefreshing: false)
+            state = .loaded
         } catch {
             guard generation == self.generation else { return }
             let message = UserFacingError.message(for: error)
             lastRefreshError = message
-            state = groups.isEmpty ? .failed(message) : .loaded(isRefreshing: false)
+            state = groups.isEmpty ? .failed(message) : .loaded
         }
     }
 
