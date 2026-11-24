@@ -175,6 +175,7 @@ public final class ObveeSession {
             switch error {
             case .server(let status, _) where status == 402: end(ObveeError.minutesOrPlan.localizedDescription)
             case .forbidden: end(ObveeError.minutesOrPlan.localizedDescription)
+            case .invalidURL: end(ObveeError.connectionFailed.localizedDescription)
             default: end(error.userMessage)
             }
             return
@@ -183,7 +184,13 @@ public final class ObveeSession {
             end(ObveeError.connectionFailed.localizedDescription)
             return
         }
-        guard phase.isLive, let url = URL(string: token.url) else { return }
+        guard phase.isLive else { return }
+        // The mic and the arbiter lease are already held: never leave them
+        // waiting on a socket that can't open.
+        guard let url = URL(string: token.url) else {
+            end(ObveeError.connectionFailed.localizedDescription)
+            return
+        }
         sessionId = token.sessionId ?? sessionId
         obveeLog.info("obvee: token for \(token.model ?? "?", privacy: .public)")
 
