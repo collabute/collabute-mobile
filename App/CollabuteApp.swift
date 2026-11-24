@@ -104,14 +104,14 @@ struct CollabuteApp: App {
         let tokenProvider: TokenProvider = { [weak auth] in
             await auth?.validAccessToken()
         }
-        let apiClient = APIClient(
-            tokenProvider: tokenProvider,
-            unauthorizedHandler: { [weak auth] rejected in
-                await auth?.handleUnauthorized(rejectedToken: rejected) ?? .rejected
-            }
-        )
+        // Every client that sends the token asks the session about a 401, so a
+        // revoked session refreshes or prompts sign-in the same way everywhere.
+        let unauthorizedHandler: UnauthorizedHandler = { [weak auth] rejected in
+            await auth?.handleUnauthorized(rejectedToken: rejected) ?? .rejected
+        }
+        let apiClient = APIClient(tokenProvider: tokenProvider, unauthorizedHandler: unauthorizedHandler)
         let meetingsAPI = MeetingsAPI(client: apiClient)
-        let chatClient = ChatClient(tokenProvider: tokenProvider)
+        let chatClient = ChatClient(tokenProvider: tokenProvider, unauthorizedHandler: unauthorizedHandler)
         let chatAPI = ChatAPI(client: apiClient)
         UpcomingStore.registerNotificationCategory()
         let notificationCenter = CBNotificationCenter()
@@ -231,7 +231,7 @@ struct CollabuteApp: App {
         self.meetingsAPI = meetingsAPI
         self.chatClient = chatClient
         self.chatAPI = chatAPI
-        let obvee = ObveeSession(api: ObveeAPI(client: apiClient, tokenProvider: tokenProvider))
+        let obvee = ObveeSession(api: ObveeAPI(client: apiClient, tokenProvider: tokenProvider, unauthorizedHandler: unauthorizedHandler))
         _obvee = State(initialValue: obvee)
         // The Action Button, Control Center and Siri reach Obvee through these.
         obvee.beforeConnect = { [weak auth] in
