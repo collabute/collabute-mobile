@@ -35,6 +35,7 @@ struct RootView: View {
     var obvee: ObveeSession
     var makeRecordingSession: () -> RecordingSession
     var onSignOut: @MainActor () async -> Void
+    var onDeleteAccount: @MainActor () async throws -> Void
     @SceneStorage("rootTab") private var selection: AppTab = Self.initialSelection()
     #if DEBUG
     private static var devFlowRan = false
@@ -178,7 +179,7 @@ struct RootView: View {
             }
 
             Tab("Profile", systemImage: "person.circle", value: AppTab.profile) {
-                ProfileScreen(auth: auth, teamAPI: teamAPI, prefs: prefs, onSignOut: onSignOut)
+                ProfileScreen(auth: auth, teamAPI: teamAPI, prefs: prefs, onSignOut: onSignOut, onDeleteAccount: onDeleteAccount)
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
@@ -344,7 +345,8 @@ struct RootView: View {
         jobs: JobsStore(client: client),
         obvee: ObveeSession(api: ObveeAPI(client: client) { nil }),
         makeRecordingSession: { RecordingSession(api: meetingsAPI, tokenProvider: { nil }) },
-        onSignOut: {}
+        onSignOut: {},
+        onDeleteAccount: {}
     )
     .preferredColorScheme(.dark)
 }

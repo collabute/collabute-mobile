@@ -10,6 +10,9 @@ public struct ProfileScreen: View {
     let auth: AuthService
     let teamAPI: TeamAPI
     let onSignOut: @MainActor () async -> Void
+    /// Deletes the account on the server, then ends the session on this
+    /// device without any further authenticated calls.
+    let onDeleteAccount: @MainActor () async throws -> Void
     /// Shared with the app root. Changes here also drive the app-level
     /// `.preferredColorScheme`, `.tint`, and dynamic-type modifiers, so a
     /// theme tap in this tab instantly repaints the rest of the app.
@@ -29,12 +32,14 @@ public struct ProfileScreen: View {
         auth: AuthService,
         teamAPI: TeamAPI,
         prefs: SettingsPrefs,
-        onSignOut: @escaping @MainActor () async -> Void
+        onSignOut: @escaping @MainActor () async -> Void,
+        onDeleteAccount: @escaping @MainActor () async throws -> Void
     ) {
         self.auth = auth
         self.teamAPI = teamAPI
         self.prefs = prefs
         self.onSignOut = onSignOut
+        self.onDeleteAccount = onDeleteAccount
         let owner = Self.cacheOwner(for: auth.state)
         let cachedMembers = SettingsDataCache.load(.teamMembers, owner: owner, as: [TeamMember].self) ?? []
         _members = State(initialValue: cachedMembers)
@@ -307,8 +312,7 @@ public struct ProfileScreen: View {
         isDeletingAccount = true
         defer { isDeletingAccount = false }
         do {
-            try await teamAPI.deleteAccount()
-            await onSignOut()
+            try await onDeleteAccount()
         } catch {
             profileLog.error("deleteAccount failed: \(String(describing: error), privacy: .public)")
             deleteAccountError = "Something went wrong. Please try again, or contact support@collabute.ai."

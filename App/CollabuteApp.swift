@@ -290,7 +290,8 @@ struct CollabuteApp: App {
                 jobs: stores.jobs,
                 obvee: obvee,
                 makeRecordingSession: makeRecordingSession,
-                onSignOut: performSignOut
+                onSignOut: performSignOut,
+                onDeleteAccount: deleteAccount
             )
                 .preferredColorScheme(prefs.preferredColorScheme)
                 .tint(prefs.accentColor)
@@ -407,28 +408,53 @@ struct CollabuteApp: App {
 
     private func performSignOut() async {
         guard signOutTask == nil else { return }
-        let pushService = pushService
         let task = Task { @MainActor in
-            // Tell the gateway to stop pushing to this device while the
-            // session can still authenticate. Bounded, so a dead network
-            // never holds sign-out hostage; on failure the token stays
-            // persisted and the next account's registration rebinds it.
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { try? await pushService.unregister() }
-                group.addTask { try? await Task.sleep(for: .seconds(5)) }
-                await group.next()
-                group.cancelAll()
-            }
-            realtime.disconnect()
-            obvee.stop(reason: nil)
-            SettingsDataCache.clearAll()
-            clearFeatureSnapshots()
-            endAccount()
-            auth.signOut()
+            await unregisterPush()
+            endSession()
         }
         signOutTask = task
         await task.value
         signOutTask = nil
+    }
+
+    /// Push is unregistered first, while the account can still authenticate.
+    /// Once the DELETE succeeds the session ends locally in the same step, so
+    /// nothing else calls the gateway with the dead account's token (a 401
+    /// there would refresh, fail, and flash "Session expired").
+    private func deleteAccount() async throws {
+        guard signOutTask == nil else { return }
+        await unregisterPush()
+        do {
+            try await teamAPI.deleteAccount()
+        } catch {
+            let pushService = pushService
+            Task { await pushService.registerIfAuthorized() }
+            throw error
+        }
+        endSession()
+    }
+
+    /// Tells the gateway to stop pushing to this device. Bounded, so a dead
+    /// network never holds sign-out hostage; on failure the token stays
+    /// persisted and the next account's registration rebinds it.
+    private func unregisterPush() async {
+        let pushService = pushService
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { try? await pushService.unregister() }
+            group.addTask { try? await Task.sleep(for: .seconds(5)) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    /// Ends the session on this device only, with no network calls.
+    private func endSession() {
+        realtime.disconnect()
+        obvee.stop(reason: nil)
+        SettingsDataCache.clearAll()
+        clearFeatureSnapshots()
+        endAccount()
+        auth.signOut()
     }
 
     private func beginAccount(_ user: AuthUser) {
