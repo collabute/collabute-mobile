@@ -44,6 +44,9 @@ public final class MeetingsStore {
     /// account is thrown away.
     private var generation = 0
     private var loadedGeneration: Int?
+    /// `LocalSnapshotCache.clearCount` when this list started; a later clear
+    /// (a sign-out, an expired session) means the list must be reloaded.
+    private var snapshotClears = 0
 
     /// Set by the app's URL handler to push a given meeting onto the stack.
     /// MeetingsScreen observes this and performs the navigation.
@@ -60,8 +63,12 @@ public final class MeetingsStore {
         cacheOwner = owner
         MeetingLocalData.setOwner(owner)
         clearInMemory()
-        if let cached = LocalSnapshotCache.load([MeetingListItem].self, key: Self.cacheKey, owner: owner), !cached.isEmpty {
+        let generation = generation
+        Task {
+            guard let cached = await LocalSnapshotCache.load([MeetingListItem].self, key: Self.cacheKey, owner: owner),
+                  !cached.isEmpty, generation == self.generation, items.isEmpty else { return }
             apply(cached)
+            if case .failed = state { state = .loaded }
         }
     }
 
@@ -82,7 +89,7 @@ public final class MeetingsStore {
     /// this account loaded (a sign-out cleared the saved copy, or the account
     /// changed).
     public func loadIfNeeded() async {
-        if !groups.isEmpty, LocalSnapshotCache.load([MeetingListItem].self, key: Self.cacheKey, owner: cacheOwner) == nil {
+        if !groups.isEmpty, LocalSnapshotCache.clearCount(key: Self.cacheKey) != snapshotClears {
             clearInMemory()
         }
         guard loadedGeneration != generation || state == .idle else { return }
@@ -176,7 +183,7 @@ public final class MeetingsStore {
         guard items.contains(where: { $0.id == id }) else { return }
         totalMeetings = max(totalMeetings - 1, 0)
         apply(items.filter { $0.id != id })
-        LocalSnapshotCache.save(items, key: Self.cacheKey, owner: cacheOwner)
+        saveSnapshot()
     }
 
     public func applyStatusChange(_ change: MeetingStatusChange) {
@@ -230,7 +237,7 @@ public final class MeetingsStore {
             hasMore = page.hasMore
             totalMeetings = page.total
             apply(merged)
-            LocalSnapshotCache.save(merged, key: Self.cacheKey, owner: cacheOwner)
+            saveSnapshot()
             lastRefreshError = nil
             lastLoadedAt = .now
             loadedGeneration = generation
@@ -243,7 +250,13 @@ public final class MeetingsStore {
         }
     }
 
+    /// Only the first page: older pages are loaded again as the user scrolls.
+    private func saveSnapshot() {
+        LocalSnapshotCache.save(Array(items.prefix(Self.pageSize)), key: Self.cacheKey, owner: cacheOwner)
+    }
+
     private func clearInMemory() {
+        snapshotClears = LocalSnapshotCache.clearCount(key: Self.cacheKey)
         generation += 1
         loadedGeneration = nil
         items = []
