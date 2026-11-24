@@ -6,7 +6,7 @@
   "type": "module",
   "workspaces": [],
   "dependencies": {
-    "deepsec": "2.3.12"
+    "deepsec": "2.3.16"
   },
   "overrides": {
     "minimatch": "11.0.1",
