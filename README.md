@@ -7,7 +7,8 @@ workspace settings.
 
 ## Requirements
 
-- Xcode 26 or later with an iOS 26 simulator runtime. CI uses the default Xcode on GitHub's `macos-26` image.
+- Xcode 27.2 with the iOS 27.2 simulator runtime (the app still deploys to iOS 26). CI runs Xcode 27.2 on
+  GitHub's `xcode-27` image.
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.46 (`brew install xcodegen`, or
   `scripts/install-xcodegen.sh` for the pinned, checksum-verified copy CI uses).
 
