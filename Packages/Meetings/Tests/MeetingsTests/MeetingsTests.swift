@@ -1,5 +1,6 @@
 import Audio
 import Foundation
+import SwiftUI
 import Testing
 @testable import Meetings
 
@@ -361,5 +362,23 @@ struct TimePassingTests {
         #expect(!event.isHappening(at: now.addingTimeInterval(-60)))
         #expect(event.isHappening(at: now.addingTimeInterval(60)))
         #expect(!event.isHappening(at: now.addingTimeInterval(1800)))
+    }
+}
+
+@Suite("Recording haptics")
+struct RecordingFeedbackTests {
+    @Test func startPauseStopAndFailureAreFelt() {
+        #expect(RecordingScreen.feedback(from: .preparing, to: .recording) == .start)
+        #expect(RecordingScreen.feedback(from: .paused, to: .recording) == .start)
+        #expect(RecordingScreen.feedback(from: .recording, to: .paused) == .impact(weight: .medium))
+        #expect(RecordingScreen.feedback(from: .recording, to: .stopping) == .stop)
+        #expect(RecordingScreen.feedback(from: .preparing, to: .failed(message: "x")) == .error)
+    }
+
+    @Test func quietTransitions() {
+        #expect(RecordingScreen.feedback(from: .idle, to: .preparing) == nil)
+        #expect(RecordingScreen.feedback(from: .paused, to: .paused) == nil)
+        #expect(RecordingScreen.feedback(from: .stopping, to: .finished(meetingId: "m")) == nil)
+        #expect(RecordingScreen.feedback(from: .stopping, to: .idle) == nil)
     }
 }

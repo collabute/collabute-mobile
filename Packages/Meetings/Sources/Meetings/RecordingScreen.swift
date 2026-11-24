@@ -22,6 +22,7 @@ public struct RecordingScreen: View {
         .preferredColorScheme(.dark)
         .task { if session.state == .idle { await session.start() } }
         .onDisappear { session.screenDismissed() }
+        .sensoryFeedback(trigger: session.state) { old, new in Self.feedback(from: old, to: new) }
         .onChange(of: session.state) { _, newValue in
             if case .finished = newValue { dismiss() }
             if let announcement = Self.announcement(for: newValue) {
@@ -322,6 +323,17 @@ public struct RecordingScreen: View {
         .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
         .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel(label)
+    }
+
+    /// Felt when recording starts or resumes, pauses, stops or fails.
+    nonisolated static func feedback(from old: RecordingSession.State, to new: RecordingSession.State) -> SensoryFeedback? {
+        switch new {
+        case .recording: return .start
+        case .paused: return old == .recording ? .impact(weight: .medium) : nil
+        case .stopping: return .stop
+        case .failed: return .error
+        default: return nil
+        }
     }
 
     private static func announcement(for state: RecordingSession.State) -> String? {
