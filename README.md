@@ -28,7 +28,7 @@ Don't build with `CODE_SIGNING_ALLOWED=NO`. Simulator builds are ad-hoc signed a
 the entitlements; without it, saving the session fails with Keychain error -34018.
 
 Debug builds only: launch with `CB_DEV_FAKE_SESSION=1` (and `CB_DEV_INITIAL_TAB=0…3`) to see the signed-in
-screens without logging in. None of the `CB_DEV_*` hooks exist in Staging or Release builds.
+screens without logging in. None of the `CB_DEV_*` hooks exist in Release builds.
 
 ## Tests
 
@@ -74,12 +74,12 @@ socket share one host.
 | Configuration | Backend | Used by |
 |---|---|---|
 | Debug | `http://localhost:8080` | `CollabuteMobile` scheme run/test |
-| Staging | `https://api-dev.collabute.ai` | `CollabuteMobile` scheme archive (internal TestFlight) |
-| Release | `https://api.collabute.ai` | `CollabuteMobile Production` scheme archive (App Store) |
+| Release | `https://api.collabute.ai` | `CollabuteMobile` and `CollabuteMobile Production` scheme archives (TestFlight, App Store) |
 
-A build phase fails Staging and Release builds whose URLs aren't https/wss, and Release builds that point
-at a dev, staging or localhost host. Debug-only behaviour stays behind `#if DEBUG`, which Staging and
-Release don't define.
+There is no DEV backend: builds talk to a local gateway (Debug) or production (Release).
+
+A build phase fails Release builds whose URLs aren't https/wss or that point at a dev, staging or localhost
+host. Debug-only behaviour stays behind `#if DEBUG`, which Release doesn't define.
 
 ## Dependencies
 

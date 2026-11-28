@@ -12,12 +12,10 @@ options:
 
 configs:
   Debug: debug
-  Staging: release
   Release: release
 
 configFiles:
   Debug: Config/Debug.xcconfig
-  Staging: Config/Staging.xcconfig
   Release: Config/Release.xcconfig
 
 settings:
@@ -80,7 +78,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # Backend URLs — `$(VAR)` substitution happens at build time from the
-        # active xcconfig (Debug → localhost, Staging → dev backend,
+        # active xcconfig (Debug → localhost,
         # Release → production backend).
         CBApiURL: $(COLLABUTE_API_URL)
         CBWsURL: $(COLLABUTE_WS_URL)
@@ -143,7 +141,7 @@ targets:
         runOnlyWhenInstalling: false
         basedOnDependencyAnalysis: false
         script: |
-          if [[ "$CONFIGURATION" = "Release" || "$CONFIGURATION" = "Staging" ]]; then
+          if [ "$CONFIGURATION" = "Release" ]; then
             if [[ "$COLLABUTE_API_URL" != https://* ]]; then
               echo "error: Release requires https:// for COLLABUTE_API_URL, got: $COLLABUTE_API_URL"
               exit 1
@@ -217,11 +215,11 @@ schemes:
       gatherCoverageData: false
       targets: []
     profile:
-      config: Staging
+      config: Release
     analyze:
       config: Debug
     archive:
-      config: Staging
+      config: Release
       customArchiveName: CollabuteMobile-Development
       revealArchiveInOrganizer: true
     management:
