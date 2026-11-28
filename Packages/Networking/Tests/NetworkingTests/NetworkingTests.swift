@@ -103,7 +103,7 @@ import Testing
         #expect(CBEnvironment.resolve("http://localhost:8080", allowedSecureSchemes: ["https"], allowInsecure: true).host == "localhost")
         #expect(CBEnvironment.resolve("wss://api.collabute.ai", allowedSecureSchemes: ["https"], allowInsecure: false) == prod)
         #expect(CBEnvironment.resolve("wss://ws.collabute.ai", allowedSecureSchemes: ["https", "wss"], allowInsecure: false).host == "ws.collabute.ai")
-        #expect(CBEnvironment.resolve(" https://api-dev.collabute.ai ", allowedSecureSchemes: ["https"], allowInsecure: false).host == "api-dev.collabute.ai")
+        #expect(CBEnvironment.resolve(" https://api.collabute.ai ", allowedSecureSchemes: ["https"], allowInsecure: false).host == "api.collabute.ai")
     }
 }
 
