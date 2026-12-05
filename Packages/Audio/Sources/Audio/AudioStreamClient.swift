@@ -1,5 +1,6 @@
 import Foundation
 import SocketIO
+import Starscream
 import Observation
 import OSLog
 
@@ -165,7 +166,11 @@ public final class AudioStreamClient {
 
     /// The gateway accepts the upgrade only with a Bearer header; the token
     /// is fixed per manager, so every attempt builds a new one (no built-in
-    /// reconnects).
+    /// reconnects). `FoundationSecurity` runs the system trust evaluation.
+    /// Starscream's engine accepts any certificate when no pinner is set.
+    /// URLSession (`useCustomEngine(false)`) is not used: socket.io 16.1.1
+    /// ignores that engine's connection errors, so a failed socket never
+    /// reconnects.
     nonisolated static func socketConfig(token: String) -> SocketIOClientConfiguration {
         [
             .forceWebsockets(true),
@@ -173,6 +178,7 @@ public final class AudioStreamClient {
             .extraHeaders(["Authorization": "Bearer \(token)"]),
             .compress,
             .log(false),
+            .security(FoundationSecurity()),
         ]
     }
 

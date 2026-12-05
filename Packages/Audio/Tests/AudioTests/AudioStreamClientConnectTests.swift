@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import SocketIO
+import Starscream
 import Testing
 @testable import Audio
 
@@ -20,6 +21,22 @@ struct AudioStreamClientConnectTests {
         #expect(headers == ["Authorization": "Bearer abc"])
         #expect(reconnects == false)
         #expect(websocketsOnly)
+    }
+
+    @Test func configEvaluatesServerTrust() {
+        var customEngine: Bool?
+        var systemTrust = false
+        for option in AudioStreamClient.socketConfig(token: "abc") {
+            switch option {
+            case .useCustomEngine(let enabled): customEngine = enabled
+            case .security(let pinner): systemTrust = pinner is FoundationSecurity
+            default: break
+            }
+        }
+        // A nil pinner accepts any certificate. URLSession ignores this pinner
+        // and drops connection errors, so the custom engine has to stay on.
+        #expect(customEngine != false)
+        #expect(systemTrust)
     }
 
     @Test func reconnectWaitGrowsToFiveSeconds() {

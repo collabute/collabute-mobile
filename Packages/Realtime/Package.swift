@@ -11,6 +11,7 @@ let package = Package(
         .package(path: "../DesignSystem"),
         .package(path: "../Networking"),
         .package(url: "https://github.com/socketio/socket.io-client-swift", .upToNextMinor(from: "16.1.1")),
+        .package(url: "https://github.com/daltoniam/Starscream", exact: "4.0.8"),
     ],
     targets: [
         .target(
@@ -19,8 +20,16 @@ let package = Package(
                 .product(name: "DesignSystem", package: "DesignSystem"),
                 .product(name: "Networking", package: "Networking"),
                 .product(name: "SocketIO", package: "socket.io-client-swift"),
+                .product(name: "Starscream", package: "Starscream"),
             ]
         ),
-        .testTarget(name: "RealtimeTests", dependencies: ["Realtime"]),
+        .testTarget(
+            name: "RealtimeTests",
+            dependencies: [
+                "Realtime",
+                .product(name: "SocketIO", package: "socket.io-client-swift"),
+                .product(name: "Starscream", package: "Starscream"),
+            ]
+        ),
     ]
 )
