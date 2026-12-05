@@ -1,5 +1,6 @@
 import Foundation
 import SocketIO
+import Starscream
 import Observation
 import OSLog
 import Networking
@@ -101,9 +102,11 @@ public final class RealtimeEventsClient {
     // MARK: - Connection
 
     /// Bearer on the upgrade, and no built-in reconnects (this client
-    /// reconnects itself). `useCustomEngine(false)` is URLSession, which
-    /// evaluates the server certificate. Starscream's engine accepts any
-    /// certificate when no pinner is set.
+    /// reconnects itself). `FoundationSecurity` runs the system trust
+    /// evaluation. Starscream's engine accepts any certificate when no
+    /// pinner is set. URLSession (`useCustomEngine(false)`) is not used:
+    /// socket.io 16.1.1 ignores that engine's connection errors, so a
+    /// failed socket never reconnects.
     nonisolated static func socketConfig(token: String) -> SocketIOClientConfiguration {
         [
             .forceWebsockets(true),
@@ -112,7 +115,7 @@ public final class RealtimeEventsClient {
             .handleQueue(.main),
             .compress,
             .log(false),
-            .useCustomEngine(false),
+            .security(FoundationSecurity()),
         ]
     }
 
