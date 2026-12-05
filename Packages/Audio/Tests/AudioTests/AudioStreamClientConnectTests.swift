@@ -22,6 +22,15 @@ struct AudioStreamClientConnectTests {
         #expect(websocketsOnly)
     }
 
+    @Test func configUsesURLSessionTrust() {
+        var customEngine: Bool?
+        for option in AudioStreamClient.socketConfig(token: "abc") {
+            if case .useCustomEngine(let enabled) = option { customEngine = enabled }
+        }
+        // Absent means Starscream's default engine, which accepts any certificate.
+        #expect(customEngine == false)
+    }
+
     @Test func reconnectWaitGrowsToFiveSeconds() {
         let delays = (1...6).map { AudioStreamClient.reconnectDelay(attempt: $0) }
         #expect(delays == [.seconds(1), .seconds(2), .seconds(4), .seconds(5), .seconds(5), .seconds(5)])

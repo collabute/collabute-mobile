@@ -21,6 +21,12 @@ let package = Package(
                 .product(name: "SocketIO", package: "socket.io-client-swift"),
             ]
         ),
-        .testTarget(name: "RealtimeTests", dependencies: ["Realtime"]),
+        .testTarget(
+            name: "RealtimeTests",
+            dependencies: [
+                "Realtime",
+                .product(name: "SocketIO", package: "socket.io-client-swift"),
+            ]
+        ),
     ]
 )

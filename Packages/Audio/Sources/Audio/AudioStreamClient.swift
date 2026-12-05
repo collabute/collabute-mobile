@@ -165,7 +165,9 @@ public final class AudioStreamClient {
 
     /// The gateway accepts the upgrade only with a Bearer header; the token
     /// is fixed per manager, so every attempt builds a new one (no built-in
-    /// reconnects).
+    /// reconnects). `useCustomEngine(false)` is URLSession, which evaluates
+    /// the server certificate. Starscream's engine accepts any certificate
+    /// when no pinner is set.
     nonisolated static func socketConfig(token: String) -> SocketIOClientConfiguration {
         [
             .forceWebsockets(true),
@@ -173,6 +175,7 @@ public final class AudioStreamClient {
             .extraHeaders(["Authorization": "Bearer \(token)"]),
             .compress,
             .log(false),
+            .useCustomEngine(false),
         ]
     }
 
