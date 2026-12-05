@@ -24,7 +24,10 @@ let package = Package(
         ),
         .testTarget(
             name: "RealtimeTests",
-            dependencies: ["Realtime"],
+            dependencies: [
+                "Realtime",
+                .product(name: "SocketIO", package: "socket.io-client-swift"),
+            ],
             swiftSettings: [.treatAllWarnings(as: .error)]
         ),
     ]

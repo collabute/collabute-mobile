@@ -1,4 +1,5 @@
 import Foundation
+import SocketIO
 import Testing
 import Networking
 @testable import Realtime
@@ -158,6 +159,30 @@ import Networking
 
 @MainActor
 @Suite struct RealtimeClientTests {
+    @Test func configUsesURLSessionTrust() {
+        var headers: [String: String]?
+        var reconnects: Bool?
+        var websocketsOnly = false
+        var customEngine: Bool?
+        var callbackQueue: String?
+        for option in RealtimeEventsClient.socketConfig(token: "abc") {
+            switch option {
+            case .extraHeaders(let value): headers = value
+            case .reconnects(let value): reconnects = value
+            case .forceWebsockets(let value): websocketsOnly = value
+            case .useCustomEngine(let enabled): customEngine = enabled
+            case .handleQueue(let queue): callbackQueue = queue.label
+            default: break
+            }
+        }
+        #expect(headers == ["Authorization": "Bearer abc"])
+        #expect(reconnects == false)
+        #expect(websocketsOnly)
+        #expect(callbackQueue == DispatchQueue.main.label)
+        // Absent means Starscream's default engine, which accepts any certificate.
+        #expect(customEngine == false)
+    }
+
     @Test func reconnectBackoffGrowsWithJitterAndIsCapped() {
         #expect(RealtimeEventsClient.reconnectDelay(attempt: 1, random: 0) == .milliseconds(500))
         #expect(RealtimeEventsClient.reconnectDelay(attempt: 1, random: 1) == .milliseconds(1000))

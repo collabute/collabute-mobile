@@ -100,6 +100,22 @@ public final class RealtimeEventsClient {
 
     // MARK: - Connection
 
+    /// Bearer on the upgrade, and no built-in reconnects (this client
+    /// reconnects itself). `useCustomEngine(false)` is URLSession, which
+    /// evaluates the server certificate. Starscream's engine accepts any
+    /// certificate when no pinner is set.
+    nonisolated static func socketConfig(token: String) -> SocketIOClientConfiguration {
+        [
+            .forceWebsockets(true),
+            .reconnects(false),
+            .extraHeaders(["Authorization": "Bearer \(token)"]),
+            .handleQueue(.main),
+            .compress,
+            .log(false),
+            .useCustomEngine(false),
+        ]
+    }
+
     private func openSocket() async {
         opening = true
         defer { opening = false }
@@ -114,17 +130,7 @@ public final class RealtimeEventsClient {
 
         connectionID &+= 1
         let id = connectionID
-        let manager = SocketManager(
-            socketURL: wsBaseURL,
-            config: [
-                .forceWebsockets(true),
-                .reconnects(false),
-                .extraHeaders(["Authorization": "Bearer \(token)"]),
-                .handleQueue(.main),
-                .compress,
-                .log(false),
-            ]
-        )
+        let manager = SocketManager(socketURL: wsBaseURL, config: Self.socketConfig(token: token))
         let socket = manager.socket(forNamespace: "/ws")
         self.manager = manager
         self.socket = socket
