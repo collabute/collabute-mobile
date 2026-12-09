@@ -7,8 +7,9 @@ workspace settings.
 
 ## Requirements
 
-- Xcode 26 or later with an iOS 26 simulator runtime. CI uses the default Xcode on GitHub's `macos-26` image.
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.46 (`brew install xcodegen`, or
+- Xcode 27.2 with the iOS 27.2 simulator runtime (the app still deploys to iOS 26). CI runs Xcode 27.2 on
+  GitHub's `xcode-27` image.
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.48 (`brew install xcodegen`, or
   `scripts/install-xcodegen.sh` for the pinned, checksum-verified copy CI uses).
 
 ## Getting started
@@ -37,9 +38,10 @@ scripts/test.sh
 ```
 
 Builds the app for the simulator, then runs `xcodebuild test` for every package that has a
-`Packages/<Pkg>/Tests` directory (Swift Testing). It picks the newest iPhone simulator unless
-`DESTINATION` is set, and keeps going after a failure so one run reports every broken package. The
-GitHub workflow `.github/workflows/ios.yml` runs the same script on every pull request.
+`Packages/<Pkg>/Tests` directory (Swift Testing). Package tests resolve from `Config/Package.resolved` and
+reuse the app build's package checkouts, so they never re-resolve or fetch on their own. It picks the newest
+iPhone simulator unless `DESTINATION` is set, and keeps going after a failure so one run reports every broken
+package. The GitHub workflow `.github/workflows/ios.yml` runs the same script on every pull request.
 
 ## Repository layout
 

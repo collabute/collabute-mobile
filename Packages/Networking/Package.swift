@@ -8,7 +8,14 @@ let package = Package(
         .library(name: "Networking", targets: ["Networking"]),
     ],
     targets: [
-        .target(name: "Networking"),
-        .testTarget(name: "NetworkingTests", dependencies: ["Networking"]),
+        .target(
+            name: "Networking",
+            swiftSettings: [.treatAllWarnings(as: .error)]
+        ),
+        .testTarget(
+            name: "NetworkingTests",
+            dependencies: ["Networking"],
+            swiftSettings: [.treatAllWarnings(as: .error)]
+        ),
     ]
 )

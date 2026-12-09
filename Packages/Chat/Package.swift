@@ -17,8 +17,13 @@ let package = Package(
             dependencies: [
                 .product(name: "DesignSystem", package: "DesignSystem"),
                 .product(name: "Networking", package: "Networking"),
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
-        .testTarget(name: "ChatTests", dependencies: ["Chat"]),
+        .testTarget(
+            name: "ChatTests",
+            dependencies: ["Chat"],
+            swiftSettings: [.treatAllWarnings(as: .error)]
+        ),
     ]
 )

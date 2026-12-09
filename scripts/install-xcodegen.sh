@@ -4,8 +4,8 @@
 # install, so every machine generates the same project.
 set -eu
 
-version="2.46.0"
-sha256="4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806"
+version="2.48.0"
+sha256="620c9f0dc10849f94728ab5df52d225ebab8187439dd6fee1925e59e80dff892"
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 dest="$repo_root/build/tools/xcodegen-$version"

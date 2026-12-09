@@ -10,8 +10,13 @@ let package = Package(
     targets: [
         .target(
             name: "DesignSystem",
-            resources: [.process("Resources")]
+            resources: [.process("Resources")],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
-        .testTarget(name: "DesignSystemTests", dependencies: ["DesignSystem"]),
+        .testTarget(
+            name: "DesignSystemTests",
+            dependencies: ["DesignSystem"],
+            swiftSettings: [.treatAllWarnings(as: .error)]
+        ),
     ]
 )

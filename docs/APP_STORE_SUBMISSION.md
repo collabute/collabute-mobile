@@ -72,7 +72,7 @@ Only someone with the Account Holder or Admin role can do these.
 
 ## 3. Build, archive and upload
 
-Prerequisites: Xcode 26 or later, XcodeGen 2.46, signed in to the team in Xcode.
+Prerequisites: Xcode 27.2, XcodeGen 2.48, signed in to the team in Xcode.
 
 1. Raise the build number in `project.yml` (`CURRENT_PROJECT_VERSION`) for every upload; raise
    `MARKETING_VERSION` for every new App Store version. Commit.
@@ -109,7 +109,8 @@ Prerequisites: Xcode 26 or later, XcodeGen 2.46, signed in to the team in Xcode.
 
 **Xcode Cloud** works the same way: `ci_scripts/ci_post_clone.sh` installs the pinned XcodeGen and generates the
 project with the committed `Config/Package.resolved`. Create an archive workflow on the
-`CollabuteMobile Production` scheme with "TestFlight and App Store" distribution.
+`CollabuteMobile Production` scheme with "TestFlight and App Store" distribution, and set its environment to
+Xcode 27.2 so it matches CI (Xcode Cloud's Xcode version lives in App Store Connect, not in the repo).
 
 ## 4. App Store Connect fields
 
