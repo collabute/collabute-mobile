@@ -72,10 +72,15 @@ for tests_dir in Packages/*/Tests; do
   package_dir=$(dirname "$tests_dir")
   package=$(basename "$package_dir")
   echo "--- Testing $package"
+  # Pin the package to the app's lockfile and reuse the app build's checkouts,
+  # so package tests neither re-resolve versions nor fetch from GitHub.
+  cp Config/Package.resolved "$package_dir/Package.resolved"
   if ! (cd "$package_dir" && xcodebuild test \
       -scheme "$package" \
       -destination "$DESTINATION" \
       -derivedDataPath "$derived_data-tests" \
+      -clonedSourcePackagesDirPath "$derived_data/SourcePackages" \
+      -disableAutomaticPackageResolution \
       -resultBundlePath "$results_dir/$package.xcresult" \
       -jobs "$jobs" \
       -quiet); then

@@ -1,4 +1,5 @@
 import AVFoundation
+import Audio
 import Foundation
 
 /// Microphone capture for Flow: 24 kHz mono 16-bit PCM, the format desktop
@@ -157,18 +158,8 @@ final class FlowAudioCapture: @unchecked Sendable {
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
         guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else { return }
 
-        var supplied = false
-        var error: NSError?
-        converter.convert(to: out, error: &error) { _, status in
-            if supplied {
-                status.pointee = .noDataNow
-                return nil
-            }
-            supplied = true
-            status.pointee = .haveData
-            return buffer
-        }
-        guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData?[0] else { return }
+        do { try converter.convert(buffer, into: out) } catch { return }
+        guard out.frameLength > 0, let samples = out.int16ChannelData?[0] else { return }
 
         let count = Int(out.frameLength)
         var peak: Int32 = 0

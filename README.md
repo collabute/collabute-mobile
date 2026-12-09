@@ -7,8 +7,9 @@ workspace settings.
 
 ## Requirements
 
-- Xcode 26 or later with an iOS 26 simulator runtime. CI uses the default Xcode on GitHub's `macos-26` image.
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.46 (`brew install xcodegen`, or
+- Xcode 27.2 with the iOS 27.2 simulator runtime (the app still deploys to iOS 26). CI runs Xcode 27.2 on
+  GitHub's `xcode-27` image.
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.48 (`brew install xcodegen`, or
   `scripts/install-xcodegen.sh` for the pinned, checksum-verified copy CI uses).
 
 ## Getting started
@@ -28,7 +29,7 @@ Don't build with `CODE_SIGNING_ALLOWED=NO`. Simulator builds are ad-hoc signed a
 the entitlements; without it, saving the session fails with Keychain error -34018.
 
 Debug builds only: launch with `CB_DEV_FAKE_SESSION=1` (and `CB_DEV_INITIAL_TAB=0…3`) to see the signed-in
-screens without logging in. None of the `CB_DEV_*` hooks exist in Staging or Release builds.
+screens without logging in. None of the `CB_DEV_*` hooks exist in Release builds.
 
 ## Tests
 
@@ -37,9 +38,10 @@ scripts/test.sh
 ```
 
 Builds the app for the simulator, then runs `xcodebuild test` for every package that has a
-`Packages/<Pkg>/Tests` directory (Swift Testing). It picks the newest iPhone simulator unless
-`DESTINATION` is set, and keeps going after a failure so one run reports every broken package. The
-GitHub workflow `.github/workflows/ios.yml` runs the same script on every pull request.
+`Packages/<Pkg>/Tests` directory (Swift Testing). Package tests resolve from `Config/Package.resolved` and
+reuse the app build's package checkouts, so they never re-resolve or fetch on their own. It picks the newest
+iPhone simulator unless `DESTINATION` is set, and keeps going after a failure so one run reports every broken
+package. The GitHub workflow `.github/workflows/ios.yml` runs the same script on every pull request.
 
 ## Repository layout
 
@@ -74,12 +76,12 @@ socket share one host.
 | Configuration | Backend | Used by |
 |---|---|---|
 | Debug | `http://localhost:8080` | `CollabuteMobile` scheme run/test |
-| Staging | `https://api-dev.collabute.ai` | `CollabuteMobile` scheme archive (internal TestFlight) |
-| Release | `https://api.collabute.ai` | `CollabuteMobile Production` scheme archive (App Store) |
+| Release | `https://api.collabute.ai` | `CollabuteMobile` and `CollabuteMobile Production` scheme archives (TestFlight, App Store) |
 
-A build phase fails Staging and Release builds whose URLs aren't https/wss, and Release builds that point
-at a dev, staging or localhost host. Debug-only behaviour stays behind `#if DEBUG`, which Staging and
-Release don't define.
+There is no DEV backend: builds talk to a local gateway (Debug) or production (Release).
+
+A build phase fails Release builds whose URLs aren't https/wss or that point at a dev, staging or localhost
+host. Debug-only behaviour stays behind `#if DEBUG`, which Release doesn't define.
 
 ## Dependencies
 

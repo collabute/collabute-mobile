@@ -154,7 +154,7 @@ struct FlowAnywhereCards: View {
                         .font(.cb(size: bodySize))
                         .foregroundStyle(CBColors.fg)
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel(Text("Step \(index + 1): ") + Text(.init(text)))
+                        .accessibilityLabel(Text("Step \(index + 1): \(Text(.init(text)))"))
                 }
             }
         }

@@ -19,14 +19,16 @@ let package = Package(
                 .product(name: "Networking", package: "Networking"),
                 .product(name: "DesignSystem", package: "DesignSystem"),
                 .product(name: "SocketIO", package: "socket.io-client-swift"),
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
         .testTarget(
             name: "AudioTests",
             dependencies: [
                 "Audio",
                 .product(name: "SocketIO", package: "socket.io-client-swift"),
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
     ]
 )
