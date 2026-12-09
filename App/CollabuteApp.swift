@@ -354,6 +354,7 @@ struct CollabuteApp: App {
         case .signedOut:
             realtime.disconnect()
             notificationCenter.clearAll()
+            notificationCenter.pendingTap = nil
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
             if activeAccount != nil { endAccount() }

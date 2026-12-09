@@ -66,7 +66,7 @@ public final class MeetingsStore {
         let generation = generation
         Task {
             guard let cached = await LocalSnapshotCache.load([MeetingListItem].self, key: Self.cacheKey, owner: owner),
-                  !cached.isEmpty, generation == self.generation, items.isEmpty else { return }
+                  !cached.isEmpty, generation == self.generation, loadedGeneration != generation, items.isEmpty else { return }
             apply(cached)
             if case .failed = state { state = .loaded }
         }

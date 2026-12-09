@@ -102,9 +102,14 @@ import Networking
         #expect(title == "Standup")
     }
 
-    @Test(arguments: [TapTarget.home, .inbox, .meeting(id: "m1"), .task(id: "t1"), .url(URL(string: "https://collabute.ai/x")!)])
+    @Test(arguments: [TapTarget.home, .none, .inbox, .meeting(id: "m1"), .task(id: "t1"), .url(URL(string: "https://collabute.ai/x")!)])
     func appGeneratedTargetsRoundTrip(_ target: TapTarget) {
         #expect(TapTarget.from(userInfo: target.notificationUserInfo) == target)
+    }
+
+    @Test func recordingAlertsDoNotNavigateAway() {
+        #expect(TapTarget.from(userInfo: ["target": "recording"]) == .none)
+        #expect(TapTarget.from(userInfo: ["target": "none"]) == .none)
     }
 
     @MainActor @Test func inboxSourceTypesFromTheGatewayRoute() {

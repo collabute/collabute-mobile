@@ -8,6 +8,9 @@ public enum TapTarget: Sendable, Equatable {
     case inbox
     /// Home, where Today lists the meeting with Join and Record.
     case home
+    /// Foreground only: don't switch tabs or open any sheet (e.g. background
+    /// recording alerts where the recorder is already on screen).
+    case none
     case url(URL)
     /// "Record" on a meeting-starting notification.
     case recordEvent(id: String, title: String, start: Date, end: Date, meetingUrl: String?)
@@ -18,6 +21,7 @@ public enum TapTarget: Sendable, Equatable {
         case .task(let id): return ["taskId": id]
         case .inbox: return ["target": "inbox"]
         case .home: return ["target": "home"]
+        case .none: return ["target": "none"]
         case .url(let url): return ["url": url.absoluteString]
         case .recordEvent(let id, _, _, _, _): return ["recordEventId": id]
         }
@@ -51,6 +55,7 @@ public enum TapTarget: Sendable, Equatable {
         if let taskId = validId(userInfo["taskId"]) { return .task(id: taskId) }
         if let url = safeURL(userInfo["url"]) { return .url(url) }
         if userInfo["target"] as? String == "home" { return .home }
+        if let target = userInfo["target"] as? String, target == "none" || target == "recording" { return .none }
         return .inbox
     }
 

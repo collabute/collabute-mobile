@@ -378,6 +378,7 @@ struct RecordingFeedbackTests {
     @Test func quietTransitions() {
         #expect(RecordingScreen.feedback(from: .idle, to: .preparing) == nil)
         #expect(RecordingScreen.feedback(from: .paused, to: .paused) == nil)
+        #expect(RecordingScreen.feedback(from: .failed(message: "x"), to: .stopping) == nil)
         #expect(RecordingScreen.feedback(from: .stopping, to: .finished(meetingId: "m")) == nil)
         #expect(RecordingScreen.feedback(from: .stopping, to: .idle) == nil)
     }

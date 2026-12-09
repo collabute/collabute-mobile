@@ -330,7 +330,7 @@ public struct RecordingScreen: View {
         switch new {
         case .recording: return .start
         case .paused: return old == .recording ? .impact(weight: .medium) : nil
-        case .stopping: return .stop
+        case .stopping: return (old == .recording || old == .paused) ? .stop : nil
         case .failed: return .error
         default: return nil
         }
@@ -443,7 +443,10 @@ private struct RecordingNotice: View {
                 ? "No connection. Holding \(held)s of audio to send when it's back."
                 : "No connection. Audio is held and sent when it's back."
         case .losingAudio(let lost):
-            return "No connection for too long. Only the last \(Int(session.heldSeconds))s of audio can be held, so \(Self.duration(lost)) has been lost so far."
+            let held = Int(session.heldSeconds)
+            return held >= 1
+                ? "No connection for too long. Only the last \(held)s of audio can be held, so \(Self.duration(lost)) has been lost so far."
+                : "No connection. About \(Self.duration(lost)) of audio has been lost so far."
         case .notSaving:
             return "Collabute can't reach the server, so this audio isn't being saved. Stop to keep what was saved."
         case .transcriptionOff:

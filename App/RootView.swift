@@ -42,6 +42,7 @@ struct RootView: View {
     @State private var recordingSession: RecordingSession?
     @State private var showInbox = false
     @State private var showObvee = false
+    @State private var pendingRecord: PendingRecord?
     /// "Not now" on the expired-session sheet: keep browsing, with a banner
     /// to sign back in.
     @State private var expiredSheetDismissed = false
@@ -138,7 +139,7 @@ struct RootView: View {
                     onInboxTap: { showInbox = true },
                     onObveeTap: { showObvee = true }
                 )
-                .sheet(isPresented: $showInbox) {
+                .sheet(isPresented: $showInbox, onDismiss: presentPendingRecordIfReady) {
                     ActivityScreen(inbox: inbox, routines: routines, jobs: jobs, onOpen: open, onOpenJob: openJob)
                         .presentationBackground(CBColors.bg)
                 }
@@ -197,7 +198,7 @@ struct RootView: View {
         .onChange(of: obvee.phase.isLive) { showLiveObvee() }
         .onChange(of: scenePhase) { showLiveObvee() }
         .onAppear { showLiveObvee() }
-        .fullScreenCover(isPresented: $showObvee) {
+        .fullScreenCover(isPresented: $showObvee, onDismiss: presentPendingRecordIfReady) {
             ObveeView(session: obvee)
         }
         // A meeting opened from a notification, the inbox or a link lands on
@@ -285,7 +286,6 @@ struct RootView: View {
         case .url(let url):
             openURL(url)
         case .recordEvent(let id, let title, let start, let end, let url):
-            showInbox = false
             record(upcoming.event(id: id) ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url))
         case .inbox, .task:
             // Tasks were removed from the app (as on desktop); the item is
@@ -295,15 +295,41 @@ struct RootView: View {
         case .home:
             showInbox = false
             selection = .chat
+        case .none:
+            break
         }
+    }
+
+    private struct PendingRecord {
+        let event: CalendarEvent?
     }
 
     /// Record a meeting; a calendar one is linked to its event, like desktop.
     /// One recording at a time: a reminder or the Record tab never replaces
     /// a recording that is starting, running or saving. Its full-screen
     /// recorder is already in front, so there's nothing else to show.
+    /// If another modal (Inbox or Obvee) is currently presented, dismiss it
+    /// first and present the recorder in its `onDismiss` so UIKit never
+    /// drops the presentation and wedges `recordingSession`.
     private func record(_ event: CalendarEvent?) {
         guard recordingSession == nil, !RecordingSession.isInProgress else { return }
+        if showInbox || showObvee {
+            pendingRecord = PendingRecord(event: event)
+            showInbox = false
+            showObvee = false
+            return
+        }
+        presentRecorder(event)
+    }
+
+    private func presentPendingRecordIfReady() {
+        guard !showInbox, !showObvee, let queued = pendingRecord else { return }
+        pendingRecord = nil
+        guard recordingSession == nil, !RecordingSession.isInProgress else { return }
+        presentRecorder(queued.event)
+    }
+
+    private func presentRecorder(_ event: CalendarEvent?) {
         let session = makeRecordingSession()
         session.calendarEvent = event
         recordingSession = session

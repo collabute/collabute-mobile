@@ -129,11 +129,14 @@ public final class MeetingDetailStore {
         pollTask = Task { [weak self] in
             var attempt = 0
             while true {
-                guard let self, !Task.isCancelled else { return }
-                guard self.needsBrief, !self.isGone,
-                      let delay = Self.briefPollDelay(attempt: attempt, isProcessing: self.isBeingWrittenUp) else { return }
-                try? await Task.sleep(for: delay)
                 guard !Task.isCancelled else { return }
+                let delay: Duration? = {
+                    guard let self, self.needsBrief, !self.isGone else { return nil }
+                    return Self.briefPollDelay(attempt: attempt, isProcessing: self.isBeingWrittenUp)
+                }()
+                guard let delay else { return }
+                try? await Task.sleep(for: delay)
+                guard let self, !Task.isCancelled, self.needsBrief, !self.isGone else { return }
                 await self.loadDetail()
                 if self.transcript == nil || self.transcript?.segments.isEmpty == true {
                     await self.loadTranscript()

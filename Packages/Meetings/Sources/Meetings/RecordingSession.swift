@@ -656,6 +656,7 @@ public final class RecordingSession: Identifiable {
             content.body = "The microphone stopped. The first \(upTo) of the meeting is saved; open Collabute to resume."
         }
         content.sound = .default
+        content.userInfo = ["target": "recording"]
         let request = UNNotificationRequest(identifier: "recording.\(id.uuidString)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
