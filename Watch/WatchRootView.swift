@@ -20,8 +20,14 @@ struct WatchRootView: View {
     @Bindable var recorder: WatchMeetingRecorder
     @Binding var selectedPage: Page
 
-    @State private var showFlowHistory = false
+    @State private var activeSheet: ActiveSheet?
     @State private var pendingConsentAction: ConsentAction?
+
+    private enum ActiveSheet: Identifiable {
+        case flowHistory
+        case voiceConsent
+        var id: Self { self }
+    }
 
     private enum ConsentAction {
         case startFlow
@@ -39,12 +45,14 @@ struct WatchRootView: View {
                     WatchFlowView(
                         flow: flow,
                         isPhoneReachable: session.isPhoneReachable,
-                        onOpenHistory: { showFlowHistory = true }
+                        isSelected: selectedPage == .flow,
+                        onOpenHistory: { activeSheet = .flowHistory }
                     )
                     .tag(Page.flow)
 
                     WatchMeetingsView(
                         session: session,
+                        isSelected: selectedPage == .meetings,
                         onRecordQuick: { startMeeting(nil) },
                         onRecordEvent: { startMeeting($0) }
                     )
@@ -56,38 +64,51 @@ struct WatchRootView: View {
                 .tabViewStyle(.page)
             }
         }
-        .sheet(isPresented: $showFlowHistory) {
-            WatchFlowHistorySheet(flow: flow)
-        }
-        .sheet(isPresented: consentSheetBinding) {
-            WatchVoiceConsentSheet(
-                onAllow: {
-                    VoiceConsent.shared.grant()
-                    flow.needsVoiceConsent = false
-                    recorder.needsVoiceConsent = false
-                    let next = pendingConsentAction
-                    pendingConsentAction = nil
-                    switch next {
-                    case .startFlow:
-                        Task { await flow.start(autoStop: true) }
-                    case .startMeeting(let event):
-                        Task { await recorder.start(event: event) }
-                    case .none:
-                        break
+        .sheet(item: $activeSheet, onDismiss: {
+            flow.needsVoiceConsent = false
+            recorder.needsVoiceConsent = false
+        }) { sheet in
+            switch sheet {
+            case .flowHistory:
+                WatchFlowHistorySheet(flow: flow)
+            case .voiceConsent:
+                WatchVoiceConsentSheet(
+                    onAllow: {
+                        VoiceConsent.shared.grant()
+                        flow.needsVoiceConsent = false
+                        recorder.needsVoiceConsent = false
+                        activeSheet = nil
+                        let next = pendingConsentAction
+                        pendingConsentAction = nil
+                        switch next {
+                        case .startFlow:
+                            Task { await flow.start(autoStop: true) }
+                        case .startMeeting(let event):
+                            Task { await recorder.start(event: event) }
+                        case .none:
+                            break
+                        }
+                    },
+                    onDecline: {
+                        flow.needsVoiceConsent = false
+                        recorder.needsVoiceConsent = false
+                        pendingConsentAction = nil
+                        activeSheet = nil
                     }
-                },
-                onDecline: {
-                    flow.needsVoiceConsent = false
-                    recorder.needsVoiceConsent = false
-                    pendingConsentAction = nil
-                }
-            )
+                )
+            }
         }
         .onChange(of: flow.needsVoiceConsent) { _, needed in
-            if needed { pendingConsentAction = .startFlow }
+            if needed {
+                pendingConsentAction = .startFlow
+                activeSheet = .voiceConsent
+            }
         }
         .onChange(of: recorder.needsVoiceConsent) { _, needed in
-            if needed, pendingConsentAction == nil { pendingConsentAction = .startMeeting(nil) }
+            if needed {
+                if pendingConsentAction == nil { pendingConsentAction = .startMeeting(nil) }
+                activeSheet = .voiceConsent
+            }
         }
     }
 
@@ -96,18 +117,6 @@ struct WatchRootView: View {
         case .finished, .failed: return true
         default: return false
         }
-    }
-
-    private var consentSheetBinding: Binding<Bool> {
-        Binding(
-            get: { flow.needsVoiceConsent || recorder.needsVoiceConsent },
-            set: { shown in
-                if !shown {
-                    flow.needsVoiceConsent = false
-                    recorder.needsVoiceConsent = false
-                }
-            }
-        )
     }
 
     private func startMeeting(_ event: WatchUpcomingEvent?) {
@@ -125,6 +134,7 @@ struct WatchRootView: View {
 private struct WatchFlowView: View {
     @Bindable var flow: WatchFlowController
     let isPhoneReachable: Bool
+    let isSelected: Bool
     let onOpenHistory: () -> Void
 
     var body: some View {
@@ -137,7 +147,7 @@ private struct WatchFlowView: View {
                         WatchAudioOrb(mode: orbMode, level: Double(flow.level))
                     }
                     .buttonStyle(.plain)
-                    .handGestureShortcut(.primaryAction)
+                    .modifier(ConditionalPrimaryHandGesture(enabled: isSelected))
                     .accessibilityLabel(orbAccessibilityLabel)
 
                     statusSection
@@ -289,6 +299,7 @@ private struct WatchFlowHistorySheet: View {
 
 private struct WatchMeetingsView: View {
     @Bindable var session: WatchSessionManager
+    let isSelected: Bool
     let onRecordQuick: () -> Void
     let onRecordEvent: (WatchUpcomingEvent) -> Void
 
@@ -328,7 +339,7 @@ private struct WatchMeetingsView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .handGestureShortcut(.primaryAction)
+                    .modifier(ConditionalPrimaryHandGesture(enabled: isSelected))
 
                     if !session.upcomingEvents.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -823,6 +834,21 @@ private struct WatchVoiceConsentSheet: View {
                     .buttonStyle(.bordered)
             }
             .padding(.horizontal, 6)
+        }
+    }
+}
+
+/// Attaches the Apple Watch Double-Tap primary action shortcut only to the
+/// currently visible page so sibling `TabView` pages never register conflicting
+/// primary hand-gesture targets.
+private struct ConditionalPrimaryHandGesture: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.handGestureShortcut(.primaryAction)
+        } else {
+            content
         }
     }
 }

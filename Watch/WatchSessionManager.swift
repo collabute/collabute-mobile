@@ -14,7 +14,7 @@ private let watchSessionLog = Logger(subsystem: "com.collabute.mobile.watchkitap
 /// recent meetings.
 @MainActor
 @Observable
-final class WatchSessionManager: NSObject {
+final class WatchSessionManager {
     private static let cachedContextKey = "collabute.watch.cachedContext.v1"
 
     private(set) var context: WatchAuthContext
@@ -27,7 +27,8 @@ final class WatchSessionManager: NSObject {
     let tokenStore = WatchKeychainTokenStore()
     private(set) var apiClient: APIClient!
     private(set) var meetingsAPI: MeetingsAPI!
-    private var refreshInFlight: Task<String?, Never>?
+    @ObservationIgnored private var refreshInFlight: Task<String?, Never>?
+    @ObservationIgnored private var wcDelegate: WatchSessionDelegateProxy?
 
     var isSignedIn: Bool { context.isSignedIn }
     var userName: String? { context.userName }
@@ -35,11 +36,10 @@ final class WatchSessionManager: NSObject {
     var recordingOptions: WatchRecordingOptions { context.recordingOptions }
     var activePhoneRecording: WatchActivePhoneRecording? { context.activePhoneRecording }
 
-    override init() {
+    init() {
         let initial = Self.loadCachedContext() ?? .signedOut()
         self.context = initial
         self.upcomingEvents = initial.upcomingEvents
-        super.init()
 
         if initial.isSignedIn, let userId = initial.userId {
             VoiceConsent.shared.signedIn(accountId: userId)
@@ -65,8 +65,10 @@ final class WatchSessionManager: NSObject {
 
     private func activateSession() {
         guard WCSession.isSupported() else { return }
+        let proxy = WatchSessionDelegateProxy(owner: self)
+        self.wcDelegate = proxy
         let session = WCSession.default
-        session.delegate = self
+        session.delegate = proxy
         session.activate()
     }
 
@@ -146,18 +148,9 @@ final class WatchSessionManager: NSObject {
     }
 
     func notifyMeetingEvent(_ event: WatchMeetingEvent) {
-        guard WCSession.isSupported() else { return }
-        let session = WCSession.default
-        guard session.activationState == .activated,
+        guard WCSession.isSupported(),
               let wire = try? WatchWire.encode(event, kind: .meetingEvent) else { return }
-        if session.isReachable {
-            session.sendMessage(wire, replyHandler: nil) { error in
-                watchSessionLog.debug("meeting event sendMessage failed, falling back: \(error.localizedDescription, privacy: .public)")
-                session.transferUserInfo(wire)
-            }
-        } else {
-            session.transferUserInfo(wire)
-        }
+        WatchSessionTransport.sendOrTransfer(SendableDict(wire))
     }
 
     func requestContextRefresh() async {
@@ -183,19 +176,8 @@ final class WatchSessionManager: NSObject {
     }
 
     private func sendMessageAsync(_ wire: [String: Any]) async -> [String: Any]? {
-        let box = SendableDict(wire)
-        return await withCheckedContinuation { continuation in
-            WCSession.default.sendMessage(
-                box.value,
-                replyHandler: { reply in
-                    continuation.resume(returning: SendableDict(reply).value)
-                },
-                errorHandler: { error in
-                    watchSessionLog.debug("sendMessage error: \(error.localizedDescription, privacy: .public)")
-                    continuation.resume(returning: nil)
-                }
-            )
-        }
+        let reply = await WatchSessionTransport.sendMessage(SendableDict(wire), timeout: .seconds(8))
+        return reply?.value
     }
 
     // MARK: - Meetings data
@@ -283,6 +265,31 @@ final class WatchSessionManager: NSObject {
             UserDefaults.standard.set(data, forKey: cachedContextKey)
         }
     }
+    fileprivate func handleActivation(reachable: Bool, existingContext: [String: Any]) async {
+        isPhoneReachable = reachable
+        if let incoming = WatchWire.decode(WatchAuthContext.self, from: existingContext, expectedKind: .authContext) {
+            applyContext(incoming)
+        }
+        if reachable {
+            await requestContextRefresh()
+        }
+        if isSignedIn {
+            await refreshMeetings()
+        }
+    }
+
+    fileprivate func handleReachabilityChange(_ reachable: Bool) async {
+        isPhoneReachable = reachable
+        if reachable {
+            await requestContextRefresh()
+        }
+    }
+
+    fileprivate func handleIncomingContextPayload(_ payload: [String: Any]) {
+        if let incoming = WatchWire.decode(WatchAuthContext.self, from: payload, expectedKind: .authContext) {
+            applyContext(incoming)
+        }
+    }
 }
 
 private final class SendableDict: @unchecked Sendable {
@@ -290,8 +297,67 @@ private final class SendableDict: @unchecked Sendable {
     init(_ value: [String: Any]) { self.value = value }
 }
 
-extension WatchSessionManager: WCSessionDelegate {
-    nonisolated func session(
+/// Non-actor-isolated WatchConnectivity transport so ObjC `replyHandler` and
+/// `errorHandler` closures invoked on WatchConnectivity's background queue
+/// never inherit `@MainActor` isolation checks under Swift 6.
+private enum WatchSessionTransport {
+    static func sendMessage(_ request: SendableDict, timeout: Duration) async -> SendableDict? {
+        await withCheckedContinuation { continuation in
+            let state = OSAllocatedUnfairLock<CheckedContinuation<SendableDict?, Never>?>(
+                initialState: continuation
+            )
+            let resumeOnce: @Sendable (SendableDict?) -> Void = { value in
+                let pending = state.withLock { current -> CheckedContinuation<SendableDict?, Never>? in
+                    let taken = current
+                    current = nil
+                    return taken
+                }
+                pending?.resume(returning: value)
+            }
+
+            Task.detached {
+                try? await Task.sleep(for: timeout)
+                resumeOnce(nil)
+            }
+
+            WCSession.default.sendMessage(
+                request.value,
+                replyHandler: { reply in
+                    resumeOnce(SendableDict(reply))
+                },
+                errorHandler: { error in
+                    watchSessionLog.debug("sendMessage error: \(error.localizedDescription, privacy: .public)")
+                    resumeOnce(nil)
+                }
+            )
+        }
+    }
+
+    static func sendOrTransfer(_ box: SendableDict) {
+        let session = WCSession.default
+        guard session.activationState == .activated else { return }
+        if session.isReachable {
+            session.sendMessage(box.value, replyHandler: nil) { error in
+                watchSessionLog.debug("meeting event sendMessage failed, falling back: \(error.localizedDescription, privacy: .public)")
+                WCSession.default.transferUserInfo(box.value)
+            }
+        } else {
+            session.transferUserInfo(box.value)
+        }
+    }
+}
+
+/// Keeps `NSObject` / `WCSessionDelegate` conformance separate from the
+/// `@MainActor @Observable` view model.
+private final class WatchSessionDelegateProxy: NSObject, WCSessionDelegate, @unchecked Sendable {
+    private weak var owner: WatchSessionManager?
+
+    init(owner: WatchSessionManager) {
+        self.owner = owner
+        super.init()
+    }
+
+    func session(
         _ session: WCSession,
         activationDidCompleteWith activationState: WCSessionActivationState,
         error: (any Error)?
@@ -303,46 +369,29 @@ extension WatchSessionManager: WCSessionDelegate {
         guard activationState == .activated else { return }
         let existing = SendableDict(session.receivedApplicationContext)
         let reachable = session.isReachable
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.isPhoneReachable = reachable
-            if let incoming = WatchWire.decode(WatchAuthContext.self, from: existing.value, expectedKind: .authContext) {
-                self.applyContext(incoming)
-            }
-            if reachable {
-                await self.requestContextRefresh()
-            }
-            if self.isSignedIn {
-                await self.refreshMeetings()
-            }
+        Task { @MainActor [weak owner] in
+            await owner?.handleActivation(reachable: reachable, existingContext: existing.value)
         }
     }
 
-    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
+    func sessionReachabilityDidChange(_ session: WCSession) {
         let reachable = session.isReachable
-        Task { @MainActor [weak self] in
-            self?.isPhoneReachable = reachable
-            if reachable {
-                await self?.requestContextRefresh()
-            }
+        Task { @MainActor [weak owner] in
+            await owner?.handleReachabilityChange(reachable)
         }
     }
 
-    nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         let box = SendableDict(applicationContext)
-        Task { @MainActor [weak self] in
-            if let incoming = WatchWire.decode(WatchAuthContext.self, from: box.value, expectedKind: .authContext) {
-                self?.applyContext(incoming)
-            }
+        Task { @MainActor [weak owner] in
+            owner?.handleIncomingContextPayload(box.value)
         }
     }
 
-    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
         let box = SendableDict(userInfo)
-        Task { @MainActor [weak self] in
-            if let incoming = WatchWire.decode(WatchAuthContext.self, from: box.value, expectedKind: .authContext) {
-                self?.applyContext(incoming)
-            }
+        Task { @MainActor [weak owner] in
+            owner?.handleIncomingContextPayload(box.value)
         }
     }
 }

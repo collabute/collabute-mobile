@@ -166,11 +166,15 @@ public actor AudioCaptureService {
         let session = AVAudioSession.sharedInstance()
         do {
             #if os(watchOS)
-            try session.setCategory(
-                .record,
-                mode: .default,
-                options: [.mixWithOthers]
-            )
+            do {
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: .default,
+                    options: [.allowBluetoothHFP, .mixWithOthers]
+                )
+            } catch {
+                try session.setCategory(.record, mode: .default, options: [])
+            }
             #else
             try session.setCategory(
                 .playAndRecord,

@@ -80,7 +80,7 @@ final class WatchMeetingRecorder {
     }
 
     private let sessionManager: WatchSessionManager
-    private var captureService = AudioCaptureService(sampleRate: 16_000)
+    private var captureService: AudioCaptureService?
     private var streamClient: AudioStreamClient?
     private var activeOptions = WatchRecordingOptions()
     private var calendarEvent: CalendarEvent?
@@ -186,9 +186,6 @@ final class WatchMeetingRecorder {
         activeOptions = options
         // Watch microphone captures cleanly at 16 kHz (or 48 kHz if hiFi is enabled).
         let targetRate: Double = options.hiFi ? 48_000 : 16_000
-        if captureService.sampleRate != targetRate {
-            captureService = AudioCaptureService(sampleRate: targetRate)
-        }
 
         guard await microphoneAccess() else {
             guard startAttempt == attempt else { return }
@@ -196,6 +193,9 @@ final class WatchMeetingRecorder {
             return
         }
         guard startAttempt == attempt else { return }
+
+        let capture = AudioCaptureService(sampleRate: targetRate)
+        captureService = capture
 
         do {
             lease = try MicrophoneArbiter.shared.acquire(.meeting) {}
@@ -250,7 +250,7 @@ final class WatchMeetingRecorder {
                 return
             }
 
-            let chunks = await captureService.chunks()
+            let chunks = await capture.chunks()
             chunkPumpTask = Task { [weak client] in
                 for await chunk in chunks {
                     client?.sendChunk(chunk)
@@ -258,13 +258,13 @@ final class WatchMeetingRecorder {
             }
         }
 
-        let levels = await captureService.levels()
+        let levels = await capture.levels()
         levelPumpTask = Task { [weak self] in
             for await level in levels {
                 self?.audioLevel = level
             }
         }
-        let events = await captureService.events()
+        let events = await capture.events()
         eventPumpTask = Task { [weak self] in
             for await event in events {
                 self?.handleCaptureEvent(event)
@@ -272,7 +272,7 @@ final class WatchMeetingRecorder {
         }
 
         do {
-            try await captureService.start(meetingId: meeting.id)
+            try await capture.start(meetingId: meeting.id)
         } catch {
             await abandonStart(meetingId: meeting.id)
             failStart("Couldn't start the Watch microphone.")
@@ -300,17 +300,17 @@ final class WatchMeetingRecorder {
             accumulated += Date.now.timeIntervalSince(since)
             activeSince = nil
         }
-        Task { await captureService.pause() }
+        Task { await captureService?.pause() }
         audioLevel = 0
         state = .paused
         WKInterfaceDevice.current().play(.click)
     }
 
     func resume() {
-        guard state == .paused else { return }
+        guard state == .paused, let capture = captureService else { return }
         Task {
             do {
-                try await captureService.resume()
+                try await capture.resume()
                 activeSince = Date.now
                 state = .recording
                 WKInterfaceDevice.current().play(.start)
@@ -374,7 +374,10 @@ final class WatchMeetingRecorder {
 
     private func finishStop(save: Bool, meetingId: String?, title: String) async {
         if let meetingId { Self.recordingIds.remove(meetingId) }
-        await captureService.stop()
+        if let capture = captureService {
+            await capture.stop()
+            captureService = nil
+        }
         await chunkPumpTask?.value
         cancelPumps()
 
@@ -426,7 +429,10 @@ final class WatchMeetingRecorder {
 
     private func abandonStart(meetingId: String) async {
         Self.recordingIds.remove(meetingId)
-        await captureService.stop()
+        if let capture = captureService {
+            await capture.stop()
+            captureService = nil
+        }
         cancelPumps()
         if let client = streamClient {
             _ = await client.finishAndDisconnect(handOver: false)
@@ -438,6 +444,10 @@ final class WatchMeetingRecorder {
 
     private func failStart(_ message: String) {
         startAttempt = nil
+        if let capture = captureService {
+            Task { await capture.stop() }
+            captureService = nil
+        }
         cancelPumps()
         if let client = streamClient {
             Task { _ = await client.finishAndDisconnect(handOver: false) }

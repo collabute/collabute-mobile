@@ -65,7 +65,11 @@ public final class FlowAudioCapture: @unchecked Sendable {
         #endif
         let session = AVAudioSession.sharedInstance()
         #if os(watchOS)
-        try session.setCategory(.record, mode: .default, options: [.mixWithOthers])
+        do {
+            try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .mixWithOthers])
+        } catch {
+            try session.setCategory(.record, mode: .default, options: [])
+        }
         try session.setActive(true)
         #else
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
