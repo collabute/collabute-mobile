@@ -1,13 +1,13 @@
 # App Store submission runbook
 
 How to take this repository to an App Store submission, what App Store Connect needs, and what is still
-open. Last updated 2026-11-14 against `develop` 9c6678a plus open PRs #19 (chat keyboard) and #20 (Flow
-"Start from anywhere" cards). Re-check the "Blockers" table before every submission.
+open. Last updated 2026-12-10 against `develop` (post hardening PRs #31–#33, Socket.IO system trust PR #36,
+and AuthKit callback hardening). Re-check the "Blockers" table before every submission.
 
 - App: **Collabute**, bundle ID `com.collabute.mobile`, widget extension `com.collabute.mobile.widgets`
 - Team: `T5BZXCGCW8`; App Group `group.com.collabute.mobile`
-- iPhone only (`TARGETED_DEVICE_FAMILY = 1`), portrait, iOS 26.0+
-- Version 1.0.0, build 19 (`project.yml`: `MARKETING_VERSION`, `CURRENT_PROJECT_VERSION`)
+- iPhone only (`TARGETED_DEVICE_FAMILY = 1`), portrait + landscape, iOS 26.0+
+- Version 1.0.0, build 26 (`project.yml`: `MARKETING_VERSION`, `CURRENT_PROJECT_VERSION`)
 - App Store builds use the **Release** configuration (`CollabuteMobile Production` scheme, `https://api.collabute.ai`).
   The `CollabuteMobile` scheme archives Release too (the Staging/DEV configuration is gone, since there is no DEV backend).
 
@@ -15,17 +15,19 @@ open. Last updated 2026-11-14 against `develop` 9c6678a plus open PRs #19 (chat 
 
 These will get the build rejected (or crash in review) until they are done.
 
-**Still open**
+**Still open (portal / owner actions only — all code blockers are resolved)**
 
 | # | Guideline | What | Owner |
 |---|---|---|---|
-| 1 | 5.1.1(v) | No in-app account deletion and no gateway endpoint for it. Build the endpoint, then a "Delete account" row in Profile with a destructive confirmation. | Gateway + Profile + Auth |
-| 2 | 4.8 | The AuthKit sign-in page the app opens offers Google sign-in, so the app must also offer Sign in with Apple (or another login that meets 4.8). Enable the Apple provider in WorkOS AuthKit (section 2, item 5). | Owner (WorkOS) |
-| 3 | 2.1 | A demo account that signs in with email and password, on a plan that includes Obvee, with sample meetings. | Owner |
-| 4 | Signing | Apple Distribution certificate and App Store provisioning profiles (section 2). | Owner |
-| 5 | Release | Merge PR #19 (chat keyboard dismiss) and PR #20 (Flow cards, Talk to Obvee shortcut) into `develop`, then `develop` into `main`, before archiving. | Owner |
+| 1 | 4.8 | The AuthKit sign-in page the app opens offers Google sign-in, so the app must also offer Sign in with Apple (or another login that meets 4.8). Enable the Apple provider in WorkOS AuthKit (section 2, item 5). | Owner (WorkOS) |
+| 2 | 2.1 | A demo account that signs in with email and password, on a plan that includes Obvee, with sample meetings. | Owner |
+| 3 | Signing | Apple Distribution certificate and App Store provisioning profiles (section 2). | Owner |
+| 4 | Release | Open and verify the `develop` → `main` release PR after QA/device smoke testing before archiving for App Store Connect. | Owner |
 
-**Done** (verified in code on `develop` 9c6678a unless noted)
+**Done** (verified in code on `develop`)
+
+- In-app account deletion (`Profile > Delete account`, PR #27, hardened in PR #33 to unregister push and end local session cleanly without flashing "Session expired").
+- Hardening suite merged: Xcode 27.2 + warnings-as-errors (PR #31), recording/notification/Meetings list hardening (PR #32), instant cold launch, resilient token refresh, lazy mic/push permissions, background chat streaming, Flow & Obvee hardening (PR #33), Socket.IO system TLS trust (PR #36), and AuthKit callback fragment/route handling.
 
 - Calendar and Contacts permission rows and the EventKit/Contacts code are gone, so nothing asks for that data.
 - The Plan screen is read-only: no upgrade button, no billing link (`TeamAPI.billingPortal` has no callers).

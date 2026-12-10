@@ -4,6 +4,7 @@ updates:
   # and, through it, Starscream). After merging an update, run
   # `scripts/bootstrap.sh --update-lock` so Config/Package.resolved follows.
   - package-ecosystem: swift
+    target-branch: develop
     directories:
       - /Packages/Audio
       - /Packages/Realtime
@@ -14,6 +15,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: github-actions
+    target-branch: develop
     directory: /
     schedule:
       interval: weekly

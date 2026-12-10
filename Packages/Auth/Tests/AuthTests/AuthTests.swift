@@ -29,6 +29,13 @@ import Networking
         "collabute-mobile://auth/callback?exchange_code=abc&state=xyz",
         "COLLABUTE-MOBILE://auth/callback?error=access_denied",
         "collabute-mobile://auth/callback",
+        "collabute-mobile://auth/callback?exchange_code=abc#",
+        "collabute-mobile://auth/callback?exchange_code=abc&state=xyz#",
+        "collabute-mobile:///auth/callback?exchange_code=abc&state=xyz",
+        "collabute-mobile:auth/callback?exchange_code=abc&state=xyz",
+        "collabute-mobile:/auth/callback?exchange_code=abc&state=xyz",
+        "collabute-mobile://auth/callback/?exchange_code=abc",
+        "collabute-mobile://auth/callback#exchange_code=abc&state=xyz",
     ])
     func accepts(_ raw: String) {
         #expect(AuthService.isAuthCallbackURL(URL(string: raw)!))
@@ -42,10 +49,32 @@ import Networking
         "collabute-mobile://auth/",
         "collabute-mobile://user:pw@auth/callback",
         "collabute-mobile://auth:8080/callback",
-        "collabute-mobile://auth/callback#state=x",
     ])
     func rejects(_ raw: String) {
         #expect(!AuthService.isAuthCallbackURL(URL(string: raw)!))
+    }
+
+    @Test func fragmentSuppliesParamsTheQueryOmitted() {
+        let url = URL(string: "collabute-mobile://auth/callback#exchange_code=abc&state=xyz")!
+        let params = AuthService.callbackParameters(url)
+        #expect(params["exchange_code"] == "abc")
+        #expect(params["state"] == "xyz")
+    }
+
+    @Test func queryWinsWhenTheFragmentRepeatsAKey() {
+        let url = URL(string: "collabute-mobile://auth/callback?state=real#state=other&exchange_code=abc")!
+        let params = AuthService.callbackParameters(url)
+        #expect(params["state"] == "real")
+        #expect(params["exchange_code"] == "abc")
+    }
+
+    @Test func rejectedShapeOmitsQueryValues() {
+        let url = URL(string: "collabute-mobile://evil/callback?exchange_code=secret&state=hidden")!
+        let shape = AuthService.callbackShape(url)
+        #expect(shape.contains("host=evil"))
+        #expect(shape.contains("path=/callback"))
+        #expect(!shape.contains("secret"))
+        #expect(!shape.contains("hidden"))
     }
 }
 
