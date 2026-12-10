@@ -1,4 +1,6 @@
 import Foundation
+import SocketIO
+import Starscream
 import Testing
 import Networking
 @testable import Realtime
@@ -158,6 +160,34 @@ import Networking
 
 @MainActor
 @Suite struct RealtimeClientTests {
+    @Test func configEvaluatesServerTrust() {
+        var headers: [String: String]?
+        var reconnects: Bool?
+        var websocketsOnly = false
+        var customEngine: Bool?
+        var callbackQueue: String?
+        var systemTrust = false
+        for option in RealtimeEventsClient.socketConfig(token: "abc") {
+            switch option {
+            case .extraHeaders(let value): headers = value
+            case .reconnects(let value): reconnects = value
+            case .forceWebsockets(let value): websocketsOnly = value
+            case .useCustomEngine(let enabled): customEngine = enabled
+            case .handleQueue(let queue): callbackQueue = queue.label
+            case .security(let pinner): systemTrust = pinner is FoundationSecurity
+            default: break
+            }
+        }
+        #expect(headers == ["Authorization": "Bearer abc"])
+        #expect(reconnects == false)
+        #expect(websocketsOnly)
+        #expect(callbackQueue == DispatchQueue.main.label)
+        // A nil pinner accepts any certificate. URLSession ignores this pinner
+        // and drops connection errors, so the custom engine has to stay on.
+        #expect(customEngine != false)
+        #expect(systemTrust)
+    }
+
     @Test func reconnectBackoffGrowsWithJitterAndIsCapped() {
         #expect(RealtimeEventsClient.reconnectDelay(attempt: 1, random: 0) == .milliseconds(500))
         #expect(RealtimeEventsClient.reconnectDelay(attempt: 1, random: 1) == .milliseconds(1000))

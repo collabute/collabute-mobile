@@ -1,5 +1,6 @@
 import Foundation
 import SocketIO
+import Starscream
 import Observation
 import OSLog
 import Networking
@@ -100,6 +101,24 @@ public final class RealtimeEventsClient {
 
     // MARK: - Connection
 
+    /// Bearer on the upgrade, and no built-in reconnects (this client
+    /// reconnects itself). `FoundationSecurity` runs the system trust
+    /// evaluation. Starscream's engine accepts any certificate when no
+    /// pinner is set. URLSession (`useCustomEngine(false)`) is not used:
+    /// socket.io 16.1.1 ignores that engine's connection errors, so a
+    /// failed socket never reconnects.
+    nonisolated static func socketConfig(token: String) -> SocketIOClientConfiguration {
+        [
+            .forceWebsockets(true),
+            .reconnects(false),
+            .extraHeaders(["Authorization": "Bearer \(token)"]),
+            .handleQueue(.main),
+            .compress,
+            .log(false),
+            .security(FoundationSecurity()),
+        ]
+    }
+
     private func openSocket() async {
         opening = true
         defer { opening = false }
@@ -114,17 +133,7 @@ public final class RealtimeEventsClient {
 
         connectionID &+= 1
         let id = connectionID
-        let manager = SocketManager(
-            socketURL: wsBaseURL,
-            config: [
-                .forceWebsockets(true),
-                .reconnects(false),
-                .extraHeaders(["Authorization": "Bearer \(token)"]),
-                .handleQueue(.main),
-                .compress,
-                .log(false),
-            ]
-        )
+        let manager = SocketManager(socketURL: wsBaseURL, config: Self.socketConfig(token: token))
         let socket = manager.socket(forNamespace: "/ws")
         self.manager = manager
         self.socket = socket

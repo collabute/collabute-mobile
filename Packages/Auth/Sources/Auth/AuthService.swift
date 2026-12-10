@@ -126,10 +126,77 @@ public final class AuthService: NSObject {
     }
 
     public nonisolated static func isAuthCallbackURL(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "collabute-mobile" &&
-        url.host?.lowercased() == "auth" &&
-        url.path == "/callback" &&
-        url.user == nil && url.password == nil && url.port == nil && url.fragment == nil
+        guard url.scheme?.lowercased() == "collabute-mobile",
+              url.user == nil, url.password == nil, url.port == nil else {
+            return false
+        }
+        // iOS hands this URL back in more than one shape: `://auth/callback`,
+        // a triple slash, a single slash, or no slash at all. A fragment does
+        // not make it a different route. The exchange code and state are read
+        // from the query, then the fragment.
+        return callbackRoute(url) == "auth/callback"
+    }
+
+    /// `auth/callback`, whether the host is `auth` and the path is `/callback`,
+    /// or the host was folded into the path.
+    nonisolated static func callbackRoute(_ url: URL) -> String {
+        let host = url.host?.lowercased() ?? ""
+        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        if host.isEmpty { return path }
+        if path.isEmpty { return host }
+        return "\(host)/\(path)"
+    }
+
+    /// Query parameters, with anything the redirect parked in the fragment
+    /// (`#exchange_code=…&state=…`) filled in only for keys the query omitted.
+    nonisolated static func callbackParameters(_ url: URL) -> [String: String] {
+        var params: [String: String] = [:]
+        func take(_ items: [URLQueryItem]?) {
+            for item in items ?? [] where params[item.name] == nil {
+                params[item.name] = item.value ?? ""
+            }
+        }
+        take(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        if let fragment = url.fragment, fragment.contains("=") {
+            var components = URLComponents()
+            components.query = fragment
+            take(components.queryItems)
+        }
+        return params
+    }
+
+    /// Safe to show. Host and path only — never the query or fragment values,
+    /// which carry the exchange code and state.
+    nonisolated static func callbackShape(_ url: URL) -> String {
+        func clip(_ value: String) -> String {
+            value.count <= 48 ? value : String(value.prefix(48))
+        }
+        let host = url.host.map(clip) ?? "-"
+        let path = url.path.isEmpty ? "-" : clip(url.path)
+        let query = url.query == nil ? "0" : "1"
+        let fragment: String
+        if let value = url.fragment {
+            fragment = value.isEmpty ? "empty" : "1"
+        } else {
+            fragment = "0"
+        }
+        var flags: [String] = []
+        if url.user != nil { flags.append("user") }
+        if url.password != nil { flags.append("password") }
+        if url.port != nil { flags.append("port") }
+        let extra = flags.isEmpty ? "" : " " + flags.joined(separator: ",")
+        return "\(url.scheme ?? "-") host=\(host) path=\(path) query=\(query) frag=\(fragment)\(extra)"
+    }
+
+    /// A callback that isn't for this login. The attempt stays open so the
+    /// real return link, which can arrive through the other delivery path,
+    /// is still accepted.
+    private nonisolated static func keepsLoginPending(_ error: Error) -> Bool {
+        guard let authError = error as? AuthError else { return false }
+        switch authError {
+        case .invalidCallback, .invalidState: return true
+        default: return false
+        }
     }
 
     // MARK: - Startup — rehydrate from Keychain
@@ -286,11 +353,19 @@ public final class AuthService: NSObject {
             let callbackURL = try await startWebAuth(url: loginURL, scheme: "collabute-mobile")
             try await handleCallback(url: callbackURL)
         } catch {
-            pendingPKCE = nil
             // The same callback can also arrive through onOpenURL and win;
-            // that path reports its own outcome.
+            // that path reports its own outcome. A link that isn't ours must
+            // not clear the in-flight login before that delivery lands.
             if exchanging { return }
             if case .signedIn = state { return }
+            if case .signedOut = state { return }
+            if Self.keepsLoginPending(error) {
+                try? await Task.sleep(for: .milliseconds(400))
+                if exchanging { return }
+                if case .signedIn = state { return }
+                if case .signedOut = state { return }
+            }
+            pendingPKCE = nil
             if let err = error as? AuthError {
                 fail(err)
             } else if let err = error as? ASWebAuthenticationSessionError, err.code == .canceledLogin {
@@ -332,17 +407,16 @@ public final class AuthService: NSObject {
     /// the login in progress changes nothing.
     public func handleCallback(url: URL) async throws {
         guard Self.isAuthCallbackURL(url) else {
-            throw AuthError.invalidCallback
+            let shape = Self.callbackShape(url)
+            authLog.error("callback rejected \(shape, privacy: .public)")
+            throw AuthError.invalidCallback(detail: shape)
         }
         guard let pkce = pendingPKCE else {
             // No login in progress: a stale or forged link. Leave the session alone.
             throw AuthError.invalidState
         }
 
-        var params: [String: String] = [:]
-        for item in URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [] {
-            params[item.name] = item.value ?? ""
-        }
+        let params = Self.callbackParameters(url)
         guard let callbackState = params["state"], callbackState == pkce.state else {
             // Not ours: keep waiting for the real callback.
             throw AuthError.invalidState
@@ -462,7 +536,7 @@ public final class AuthService: NSObject {
     public func markCallbackError(_ error: Error) {
         guard case .signingIn = state else { return }
         if let authError = error as? AuthError {
-            if authError == .invalidState || authError == .invalidCallback { return }
+            if Self.keepsLoginPending(authError) { return }
             fail(authError)
         } else {
             fail(.unknown("callback failed"))
@@ -756,7 +830,7 @@ public final class AuthService: NSObject {
             ) { callbackURL, error in
                 if let error { continuation.resume(throwing: error); return }
                 guard let callbackURL else {
-                    continuation.resume(throwing: AuthError.invalidCallback); return
+                    continuation.resume(throwing: AuthError.invalidCallback(detail: "no-url")); return
                 }
                 continuation.resume(returning: callbackURL)
             }
