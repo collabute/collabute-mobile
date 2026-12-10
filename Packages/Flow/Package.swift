@@ -3,8 +3,9 @@ import PackageDescription
 
 let package = Package(
     name: "Flow",
-    platforms: [.iOS(.v26)],
+    platforms: [.iOS(.v26), .watchOS(.v26)],
     products: [
+        .library(name: "FlowCore", targets: ["FlowCore"]),
         .library(name: "Flow", targets: ["Flow"]),
     ],
     dependencies: [
@@ -15,18 +16,27 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "FlowCore",
+            dependencies: [
+                .product(name: "Networking", package: "Networking"),
+                .product(name: "Audio", package: "Audio"),
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
+        ),
+        .target(
             name: "Flow",
             dependencies: [
-                .product(name: "DesignSystem", package: "DesignSystem"),
+                "FlowCore",
+                .product(name: "DesignSystem", package: "DesignSystem", condition: .when(platforms: [.iOS])),
                 .product(name: "Networking", package: "Networking"),
-                .product(name: "FlowShared", package: "FlowShared"),
+                .product(name: "FlowShared", package: "FlowShared", condition: .when(platforms: [.iOS])),
                 .product(name: "Audio", package: "Audio"),
             ],
             swiftSettings: [.treatAllWarnings(as: .error)]
         ),
         .testTarget(
             name: "FlowTests",
-            dependencies: ["Flow"],
+            dependencies: ["Flow", "FlowCore"],
             swiftSettings: [.treatAllWarnings(as: .error)]
         ),
     ]

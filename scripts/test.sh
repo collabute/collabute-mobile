@@ -67,6 +67,19 @@ if ! xcodebuild build \
   failures+=("CollabuteMobile build")
 fi
 
+echo "--- Building CollabuteWatch (Debug, watchOS simulator)"
+if ! xcodebuild build \
+    -project CollabuteMobile.xcodeproj \
+    -scheme CollabuteWatch \
+    -configuration Debug \
+    -destination "generic/platform=watchOS Simulator" \
+    -derivedDataPath "$derived_data" \
+    -disableAutomaticPackageResolution \
+    -jobs "$jobs" \
+    -quiet; then
+  failures+=("CollabuteWatch build")
+fi
+
 for tests_dir in Packages/*/Tests; do
   [ -d "$tests_dir" ] || continue
   package_dir=$(dirname "$tests_dir")
@@ -75,8 +88,13 @@ for tests_dir in Packages/*/Tests; do
   # Pin the package to the app's lockfile and reuse the app build's checkouts,
   # so package tests neither re-resolve versions nor fetch from GitHub.
   cp Config/Package.resolved "$package_dir/Package.resolved"
+  # Multi-product Swift packages expose their test targets on "<Pkg>-Package".
+  scheme="$package"
+  if [ "$(grep -c '\.library(' "$package_dir/Package.swift")" -gt 1 ]; then
+    scheme="${package}-Package"
+  fi
   if ! (cd "$package_dir" && xcodebuild test \
-      -scheme "$package" \
+      -scheme "$scheme" \
       -destination "$DESTINATION" \
       -derivedDataPath "$derived_data-tests" \
       -clonedSourcePackagesDirPath "$derived_data/SourcePackages" \

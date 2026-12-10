@@ -47,12 +47,22 @@ final class AccountStores {
     }
 }
 
+/// Reference holder so background WatchConnectivity callbacks created in
+/// `CollabuteApp.init()` always read the active account's stores even after
+/// sign-out replaces them.
+@MainActor
+final class StoresBox {
+    var current: AccountStores
+    init(_ current: AccountStores) { self.current = current }
+}
+
 @main
 struct CollabuteApp: App {
     @UIApplicationDelegateAdaptor(CollabuteAppDelegate.self) private var appDelegate
 
     @State private var auth: AuthService
     @State private var stores: AccountStores
+    private let storesBox: StoresBox
     @State private var notificationCenter: CBNotificationCenter
     @State private var realtime: RealtimeEventsClient
     @State private var pushService: PushService
@@ -64,6 +74,7 @@ struct CollabuteApp: App {
     @State private var isDeletingAccount = false
     @State private var flow: FlowController
     @State private var obvee: ObveeSession
+    private let watchBridge: WatchCompanionBridge
     private let apiClient: APIClient
     private let meetingsAPI: MeetingsAPI
     private let chatClient: ChatClient
@@ -223,6 +234,14 @@ struct CollabuteApp: App {
 
         _auth = State(initialValue: auth)
         _stores = State(initialValue: stores)
+        let storesBox = StoresBox(stores)
+        self.storesBox = storesBox
+        self.watchBridge = WatchCompanionBridge(
+            auth: auth,
+            flow: flow,
+            prefs: prefs,
+            storesProvider: { storesBox.current }
+        )
         _activeAccount = State(initialValue: initialAccount)
         _notificationCenter = State(initialValue: notificationCenter)
         _realtime = State(initialValue: realtime)
@@ -294,7 +313,10 @@ struct CollabuteApp: App {
                 obvee: obvee,
                 makeRecordingSession: makeRecordingSession,
                 onSignOut: performSignOut,
-                onDeleteAccount: deleteAccount
+                onDeleteAccount: deleteAccount,
+                onActiveRecordingChanged: { session in
+                    watchBridge.activeRecording = session
+                }
             )
                 .preferredColorScheme(prefs.preferredColorScheme)
                 .tint(prefs.accentColor)
@@ -328,7 +350,19 @@ struct CollabuteApp: App {
                         }
                     }
                 }
-                .onChange(of: auth.state) { _, newState in handleAuthChange(newState) }
+                .onChange(of: auth.state) { _, newState in
+                    handleAuthChange(newState)
+                    Task { await watchBridge.syncFreshContext() }
+                }
+                .onChange(of: stores.upcoming.events) { _, _ in
+                    watchBridge.syncContext()
+                }
+                .onChange(of: VoiceConsent.shared.isGranted) { _, _ in
+                    watchBridge.syncContext()
+                }
+                .onChange(of: watchPrefsDigest) { _, _ in
+                    watchBridge.syncContext()
+                }
                 .onChange(of: scenePhase) { _, newPhase in handleScenePhase(newPhase) }
                 .onChange(of: realtime.state) { old, new in
                     // Meeting events sent while the socket was down are lost.
@@ -343,6 +377,7 @@ struct CollabuteApp: App {
                 .task {
                     await auth.restore()
                     handleAuthChange(auth.state)
+                    await watchBridge.syncFreshContext()
                 }
                 .task {
                     // One subscription for the app's lifetime: the stream stays
@@ -355,6 +390,10 @@ struct CollabuteApp: App {
     }
 
     // MARK: - Lifecycle
+
+    private var watchPrefsDigest: [Bool] {
+        [prefs.autoTranscribe, prefs.diarize, prefs.hiFi, prefs.autoSummary, prefs.extractActions, prefs.pushTasks]
+    }
 
     private func handleAuthChange(_ newState: AuthState) {
         switch newState {
@@ -407,6 +446,7 @@ struct CollabuteApp: App {
             Task { await stores.meetings.refreshIfStale() }
             Task { await stores.upcoming.load() }
             Task { await stores.inbox.refreshCount() }
+            Task { await watchBridge.syncFreshContext() }
             flow.warmUp()
         case .background:
             // iOS suspends the app shortly; a socket left open would look
@@ -500,6 +540,7 @@ struct CollabuteApp: App {
         let fresh = AccountStores(apiClient: apiClient, meetingsAPI: meetingsAPI, chatClient: chatClient, chatAPI: chatAPI)
         fresh.wire(notificationCenter)
         stores = fresh
+        storesBox.current = fresh
         let center = UNUserNotificationCenter.current()
         center.removeAllDeliveredNotifications()
         center.removeAllPendingNotificationRequests()

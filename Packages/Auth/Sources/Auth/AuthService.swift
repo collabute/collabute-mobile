@@ -581,6 +581,12 @@ public final class AuthService: NSObject {
         return tokens?.accessToken
     }
 
+    /// Expiry of the current access token, if known (used to sync token lifetime to Apple Watch).
+    public func currentAccessTokenExpiry() -> Date? {
+        loadTokensIfNeeded()
+        return tokens?.expiresAt
+    }
+
     /// The access token, refreshed first when it has expired. Use this as the
     /// token provider for API clients: after a suspension the first request
     /// goes out with a live token instead of collecting a 401.

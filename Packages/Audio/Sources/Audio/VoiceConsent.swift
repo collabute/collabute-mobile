@@ -1,6 +1,10 @@
+import Foundation
+import Observation
+#if os(iOS)
 import SwiftUI
 import UIKit
 import DesignSystem
+#endif
 
 /// Whether an account agreed to the voice disclosure, kept in UserDefaults
 /// per account.
@@ -55,7 +59,9 @@ public final class VoiceConsent {
     @ObservationIgnored private let store: VoiceConsentStore
     @ObservationIgnored private var account = "default"
     @ObservationIgnored private var waiters: [CheckedContinuation<Answer, Never>] = []
+    #if os(iOS)
     @ObservationIgnored private weak var sheet: UIViewController?
+    #endif
 
     init(store: VoiceConsentStore = VoiceConsentStore()) {
         self.store = store
@@ -71,6 +77,14 @@ public final class VoiceConsent {
         isGranted = loadGranted()
     }
 
+    /// Records consent granted from a SwiftUI sheet (e.g. watchOS) or synced
+    /// from the paired iPhone companion.
+    public func grant() {
+        store.grant(account: account)
+        isGranted = true
+        finish(.granted)
+    }
+
     /// Call on sign-out: the answer is forgotten and the next sign-in is
     /// asked again.
     public func signedOut() {
@@ -78,8 +92,10 @@ public final class VoiceConsent {
         store.signedInAccount = nil
         account = "default"
         isGranted = loadGranted()
+        #if os(iOS)
         sheet?.dismiss(animated: false)
         sheet = nil
+        #endif
         finish(.declined)
     }
 
@@ -87,11 +103,15 @@ public final class VoiceConsent {
     /// and waits for the answer.
     public func request() async -> Answer {
         if isGranted { return .granted }
+        #if os(iOS)
         guard UIApplication.shared.applicationState != .background else { return .needsForeground }
         return await withCheckedContinuation { continuation in
             waiters.append(continuation)
             if sheet == nil { Task { await present() } }
         }
+        #else
+        return .needsForeground
+        #endif
     }
 
     private func loadGranted() -> Bool {
@@ -101,6 +121,7 @@ public final class VoiceConsent {
         return store.isGranted(account: account)
     }
 
+    #if os(iOS)
     private func present() async {
         let host = UIHostingController(rootView: VoiceConsentSheet { [weak self] allowed in
             self?.answer(allowed)
@@ -144,6 +165,7 @@ public final class VoiceConsent {
         sheet = nil
         finish(allowed ? .granted : .declined)
     }
+    #endif
 
     private func finish(_ answer: Answer) {
         let pending = waiters
@@ -152,6 +174,7 @@ public final class VoiceConsent {
     }
 }
 
+#if os(iOS)
 struct VoiceConsentSheet: View {
     let onAnswer: (Bool) -> Void
 
@@ -229,3 +252,4 @@ struct VoiceConsentSheet: View {
         .accessibilityElement(children: .combine)
     }
 }
+#endif

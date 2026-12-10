@@ -165,6 +165,13 @@ public actor AudioCaptureService {
     private func configureAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
         do {
+            #if os(watchOS)
+            try session.setCategory(
+                .record,
+                mode: .default,
+                options: [.mixWithOthers]
+            )
+            #else
             try session.setCategory(
                 .playAndRecord,
                 mode: .voiceChat,
@@ -172,6 +179,7 @@ public actor AudioCaptureService {
             )
             try? session.setPreferredSampleRate(sampleRate)
             try? session.setPreferredIOBufferDuration(0.02)
+            #endif
             try session.setActive(true)
         } catch {
             throw CaptureError.sessionActivationFailed(error.localizedDescription)
