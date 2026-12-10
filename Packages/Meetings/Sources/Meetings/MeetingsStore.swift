@@ -1,4 +1,5 @@
 import Foundation
+@_exported import MeetingsCore
 import SwiftUI
 import Observation
 import Networking

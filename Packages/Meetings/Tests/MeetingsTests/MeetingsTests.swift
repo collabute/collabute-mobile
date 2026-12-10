@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import Testing
 @testable import Meetings
+@testable import MeetingsCore
 
 private func decode<T: Decodable>(_ json: String, as type: T.Type = T.self) throws -> T {
     let decoder = JSONDecoder()

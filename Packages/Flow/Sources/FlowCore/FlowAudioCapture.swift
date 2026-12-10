@@ -5,8 +5,8 @@ import Foundation
 /// Microphone capture for Flow: 24 kHz mono 16-bit PCM, the format desktop
 /// Flow streams (`VOICE_TRANSCRIPTION_SAMPLE_RATE`). Chunks arrive on
 /// `chunks` in order; `level` is a rough 0…1 loudness for the UI.
-final class FlowAudioCapture: @unchecked Sendable {
-    let chunks: AsyncStream<Data>
+public final class FlowAudioCapture: @unchecked Sendable {
+    public let chunks: AsyncStream<Data>
     private let continuation: AsyncStream<Data>.Continuation
 
     private let engine = AVAudioEngine()
@@ -27,22 +27,22 @@ final class FlowAudioCapture: @unchecked Sendable {
     private let levelLock = NSLock()
     private var _level: Float = 0
 
-    var level: Float {
+    public var level: Float {
         levelLock.lock(); defer { levelLock.unlock() }
         return _level
     }
 
     /// Called (on any thread) when the microphone can't come back, so the
     /// dictation finishes with what it heard.
-    var onLost: (@Sendable () -> Void)?
+    public var onLost: (@Sendable () -> Void)?
 
-    init() {
+    public init() {
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .unbounded)
         chunks = stream
         self.continuation = continuation
     }
 
-    func start() throws {
+    public func start() throws {
         #if DEBUG
         // CB_DEV_FLOW_AUDIO_FILE=<path to 24 kHz 16-bit mono WAV> plays a file
         // in place of the microphone, in real time, for simulator tests.
@@ -64,6 +64,10 @@ final class FlowAudioCapture: @unchecked Sendable {
         }
         #endif
         let session = AVAudioSession.sharedInstance()
+        #if os(watchOS)
+        try session.setCategory(.record, mode: .default, options: [.mixWithOthers])
+        try session.setActive(true)
+        #else
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
         do {
             try session.setActive(true)
@@ -75,6 +79,7 @@ final class FlowAudioCapture: @unchecked Sendable {
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers, .duckOthers])
             try session.setActive(true)
         }
+        #endif
 
         observers = [
             NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] note in
@@ -133,7 +138,7 @@ final class FlowAudioCapture: @unchecked Sendable {
         }
     }
 
-    func stop() {
+    public func stop() {
         #if DEBUG
         if let fileFeeder {
             fileFeeder.cancel()
@@ -172,12 +177,12 @@ final class FlowAudioCapture: @unchecked Sendable {
     }
 }
 
-enum FlowError: LocalizedError {
+public enum FlowError: LocalizedError {
     case microphoneUnavailable
     case microphoneDenied
     case notSignedIn
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .microphoneUnavailable: return "The microphone isn't available right now."
         case .microphoneDenied: return "Collabute needs the microphone. Turn it on in Settings › Collabute."

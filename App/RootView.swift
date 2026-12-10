@@ -36,6 +36,7 @@ struct RootView: View {
     var makeRecordingSession: () -> RecordingSession
     var onSignOut: @MainActor () async -> Void
     var onDeleteAccount: @MainActor () async throws -> Void
+    var onActiveRecordingChanged: ((RecordingSession?) -> Void)? = nil
     @SceneStorage("rootTab") private var selection: AppTab = Self.initialSelection()
     #if DEBUG
     private static var devFlowRan = false
@@ -222,9 +223,14 @@ struct RootView: View {
         }
         .fullScreenCover(item: $recordingSession) { session in
             RecordingScreen(session: session)
+                .onAppear { onActiveRecordingChanged?(session) }
+                .onChange(of: session.state) { _, _ in onActiveRecordingChanged?(session) }
                 .onDisappear {
                     // A newer session may already be presented; only forget this one.
-                    if recordingSession?.id == session.id { recordingSession = nil }
+                    if recordingSession?.id == session.id {
+                        recordingSession = nil
+                        onActiveRecordingChanged?(nil)
+                    }
                     Task { await meetingsStore.refresh() }
                 }
         }

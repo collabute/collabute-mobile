@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Flow
+@testable import FlowCore
 
 struct FlowTranscriptAccumulatorTests {
     @Test func deltasCommitAndAPartialIsThePendingTail() {

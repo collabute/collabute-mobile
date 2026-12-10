@@ -82,7 +82,7 @@ extension MeetingsAPI {
     /// like desktop's ensureMeetingFromCalendarEvent) and then started. The
     /// link is kept per account; a link to a meeting that is gone is dropped
     /// and a new meeting is made.
-    func startMeeting(for event: CalendarEvent) async throws -> String {
+    public func startMeeting(for event: CalendarEvent) async throws -> String {
         let key = MeetingLocalData.currentOwner.map { MeetingLocalData.calendarMeetingKey(eventId: event.id, owner: $0) }
         if let key, let saved = UserDefaults.standard.string(forKey: key) {
             do {

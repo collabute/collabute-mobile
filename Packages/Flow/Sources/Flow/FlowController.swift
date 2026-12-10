@@ -1,12 +1,14 @@
 import ActivityKit
 import Audio
 import AVFoundation
+@_exported import FlowCore
 import FlowShared
 import Foundation
 import Networking
 import Observation
 import os
 import UIKit
+import UserNotifications
 
 private let flowLog = Logger(subsystem: "com.collabute.mobile", category: "flow")
 
@@ -368,6 +370,44 @@ public final class FlowController {
         FlowSounds.copied()
         endActivity(.copied, text: text, after: 2)
         return true
+    }
+
+    /// Receives a finished dictation from the paired Apple Watch, saves it to
+    /// Flow history, and copies it to the iPhone / Universal Clipboard. Returns
+    /// `true` if iOS accepted the clipboard write immediately, or `false` if it
+    /// was queued for foreground copy (with a local notification).
+    @discardableResult
+    public func receiveFromWatch(text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        remember(trimmed)
+        if !phase.isActive {
+            liveText = trimmed
+            phase = .copied(trimmed)
+        }
+        if copyNow(trimmed) {
+            pendingCopy = nil
+            FlowSounds.copied()
+            return true
+        }
+        pendingCopy = trimmed
+        postWatchCopyNotification(trimmed)
+        return false
+    }
+
+    private func postWatchCopyNotification(_ text: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "Dictation from Apple Watch"
+        let preview = text.count <= 120 ? text : String(text.prefix(117)) + "…"
+        content.body = "Tap to copy: \(preview)"
+        content.sound = .default
+        content.userInfo = ["target": "none"]
+        let request = UNNotificationRequest(
+            identifier: "flow.watch.copy",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
     }
 
     private func holdActivityForCopy(_ text: String) {

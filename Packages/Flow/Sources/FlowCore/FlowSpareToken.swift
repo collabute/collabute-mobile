@@ -4,18 +4,18 @@ import Foundation
 /// `spare-token.ts`: tokens are single-use and expire after five minutes, so a
 /// spare is minted right after each use and the next dictation starts without
 /// a round trip to the gateway.
-actor FlowSpareToken {
+public actor FlowSpareToken {
     private let mint: @Sendable () async throws -> FlowAPI.VoiceToken
     private let maxAge: TimeInterval
     private var spare: (mintedAt: Date, task: Task<FlowAPI.VoiceToken, Error>)?
 
-    init(maxAge: TimeInterval = 4 * 60, mint: @escaping @Sendable () async throws -> FlowAPI.VoiceToken) {
+    public init(maxAge: TimeInterval = 4 * 60, mint: @escaping @Sendable () async throws -> FlowAPI.VoiceToken) {
         self.maxAge = maxAge
         self.mint = mint
     }
 
     /// A fresh spare if one is ready, otherwise a new mint. Refills after.
-    func take() async throws -> FlowAPI.VoiceToken {
+    public func take() async throws -> FlowAPI.VoiceToken {
         let current = spare
         spare = nil
         defer { refill() }
@@ -27,12 +27,12 @@ actor FlowSpareToken {
     }
 
     /// Mints a spare if none is ready (the app came to the foreground).
-    func warm() {
+    public func warm() {
         if let spare, Date.now.timeIntervalSince(spare.mintedAt) < maxAge { return }
         refill()
     }
 
-    func clear() {
+    public func clear() {
         spare?.task.cancel()
         spare = nil
     }

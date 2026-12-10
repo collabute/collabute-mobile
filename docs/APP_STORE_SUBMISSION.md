@@ -4,9 +4,10 @@ How to take this repository to an App Store submission, what App Store Connect n
 open. Last updated 2026-12-10 against `develop` (post hardening PRs #31–#33, Socket.IO system trust PR #36,
 and AuthKit callback hardening). Re-check the "Blockers" table before every submission.
 
-- App: **Collabute**, bundle ID `com.collabute.mobile`, widget extension `com.collabute.mobile.widgets`
+- App: **Collabute**, bundle ID `com.collabute.mobile`, widget extension `com.collabute.mobile.widgets`,
+  watchOS companion app `com.collabute.mobile.watchkitapp`, watchOS widgets `com.collabute.mobile.watchkitapp.widgets`
 - Team: `T5BZXCGCW8`; App Group `group.com.collabute.mobile`
-- iPhone only (`TARGETED_DEVICE_FAMILY = 1`), portrait + landscape, iOS 26.0+
+- iPhone (`TARGETED_DEVICE_FAMILY = 1`, portrait + landscape, iOS 26.0+) + Apple Watch (`TARGETED_DEVICE_FAMILY = 4`, watchOS 26.0+)
 - Version 1.0.0, build 26 (`project.yml`: `MARKETING_VERSION`, `CURRENT_PROJECT_VERSION`)
 - App Store builds use the **Release** configuration (`CollabuteMobile Production` scheme, `https://api.collabute.ai`).
   The `CollabuteMobile` scheme archives Release too (the Staging/DEV configuration is gone, since there is no DEV backend).
@@ -43,9 +44,11 @@ These will get the build rejected (or crash in review) until they are done.
 
 Only someone with the Account Holder or Admin role can do these.
 
-1. **Identifiers** (Certificates, Identifiers & Profiles > Identifiers). Confirm both exist; create them if not:
+1. **Identifiers** (Certificates, Identifiers & Profiles > Identifiers). Confirm all four exist; create them if not:
    - `com.collabute.mobile` with **Push Notifications** and **App Groups** (`group.com.collabute.mobile`).
    - `com.collabute.mobile.widgets` with **App Groups** (`group.com.collabute.mobile`).
+   - `com.collabute.mobile.watchkitapp` (watchOS companion app).
+   - `com.collabute.mobile.watchkitapp.widgets` (watchOS complications / Smart Stack widgets).
    - App Group `group.com.collabute.mobile`.
 2. **Apple Distribution certificate.** This Mac has only Apple Development and Developer ID Application identities,
    so an App Store export fails today with "No profiles for 'com.collabute.mobile' were found". Either let Xcode create

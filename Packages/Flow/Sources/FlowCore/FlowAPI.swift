@@ -13,14 +13,20 @@ public struct FlowAPI: Sendable {
         self.client = client
     }
 
-    struct VoiceToken: Decodable, Sendable {
-        let token: String
-        let url: String?
-        let model: String
+    public struct VoiceToken: Decodable, Sendable {
+        public let token: String
+        public let url: String?
+        public let model: String
+
+        public init(token: String, url: String?, model: String) {
+            self.token = token
+            self.url = url
+            self.model = model
+        }
 
         /// The transcription WebSocket. The gateway sends it; otherwise build it
         /// the way the AI SDK does.
-        var webSocketURL: URL? {
+        public var webSocketURL: URL? {
             if let url, let parsed = URL(string: url) { return parsed }
             var components = URLComponents(string: "wss://ai-gateway.vercel.sh/v4/ai/transcription-model")
             components?.queryItems = [URLQueryItem(name: "ai-model-id", value: model)]
@@ -30,16 +36,16 @@ public struct FlowAPI: Sendable {
 
     private struct EmptyBody: Encodable, Sendable {}
 
-    func voiceToken() async throws -> VoiceToken {
+    public func voiceToken() async throws -> VoiceToken {
         try await client.post("/api/ai/voice-token", body: EmptyBody())
     }
 
     // MARK: - Clean-up
 
-    static let maxSegmentChars = 600
-    static let maxSegmentsPerRequest = 8
+    public static let maxSegmentChars = 600
+    public static let maxSegmentsPerRequest = 8
     /// Desktop skips the clean-up for very short dictations.
-    static let minWordsToClean = 6
+    public static let minWordsToClean = 6
 
     private struct CleanBody: Encodable, Sendable {
         struct Segment: Encodable, Sendable {
@@ -63,7 +69,7 @@ public struct FlowAPI: Sendable {
     }
 
     /// Returns the cleaned text. Short dictations come back unchanged.
-    func clean(_ text: String) async throws -> String {
+    public func clean(_ text: String, app: String = "iOS") async throws -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let words = trimmed.split(whereSeparator: \.isWhitespace).count
         guard words >= Self.minWordsToClean else { return trimmed }
@@ -75,7 +81,7 @@ public struct FlowAPI: Sendable {
             let batch = Array(pieces[start..<min(start + Self.maxSegmentsPerRequest, pieces.count)])
             let body = CleanBody(
                 segments: batch.enumerated().map { CleanBody.Segment(id: "s\(start + $0.offset)", text: $0.element) },
-                context: .init(app: "iOS", style: "default")
+                context: .init(app: app, style: "default")
             )
             let result: CleanResult = try await client.post("/api/ai/dictation-clean", body: body)
             let byId = Dictionary(result.segments.map { ($0.id, $0.text) }, uniquingKeysWith: { a, _ in a })
@@ -89,7 +95,7 @@ public struct FlowAPI: Sendable {
 
     /// Splits text into pieces of at most `maxSegmentChars`, at sentence ends
     /// where possible, then at spaces.
-    static func segments(_ text: String) -> [String] {
+    public static func segments(_ text: String) -> [String] {
         var sentences: [String] = []
         text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { sentence, _, _, _ in
             if let s = sentence?.trimmingCharacters(in: .whitespaces), !s.isEmpty { sentences.append(s) }

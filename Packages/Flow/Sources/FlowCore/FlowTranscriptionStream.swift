@@ -11,8 +11,8 @@ private let streamLog = Logger(subsystem: "com.collabute.mobile", category: "flo
 /// - `{type: "transcription-stream.audio-done"}` when the audio ends;
 /// - server JSON parts: `transcript-delta`, `transcript-partial`,
 ///   `transcript-final`, `finish`, `error`.
-actor FlowTranscriptionStream {
-    enum Event: Sendable {
+public actor FlowTranscriptionStream {
+    public enum Event: Sendable {
         /// Everything heard so far in this stream.
         case heard(String)
         /// The stream finished, with its full text.
@@ -20,10 +20,10 @@ actor FlowTranscriptionStream {
         case failed(String)
     }
 
-    static let sampleRate = 24_000
+    public static let sampleRate = 24_000
     private static let maxFrameBytes = 64 * 1024
 
-    nonisolated let events: AsyncStream<Event>
+    public nonisolated let events: AsyncStream<Event>
     private let continuation: AsyncStream<Event>.Continuation
     private let task: URLSessionWebSocketTask
     private let language: String?
@@ -35,13 +35,13 @@ actor FlowTranscriptionStream {
     private var partTypes: [String: Int] = [:]
     private var peak: Int16 = 0
 
-    var stats: (bytes: Int, parts: Int) { (bytesSent, partsReceived) }
+    public var stats: (bytes: Int, parts: Int) { (bytesSent, partsReceived) }
     /// Debug summary: part types seen and the loudest sample sent.
-    var summary: String {
+    public var summary: String {
         partTypes.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ") + " peak=\(peak)"
     }
 
-    init(url: URL, token: String, language: String? = nil) {
+    public init(url: URL, token: String, language: String? = nil) {
         let (stream, continuation) = AsyncStream.makeStream(of: Event.self, bufferingPolicy: .unbounded)
         self.events = stream
         self.continuation = continuation
@@ -52,7 +52,7 @@ actor FlowTranscriptionStream {
         )
     }
 
-    func open() async throws {
+    public func open() async throws {
         task.resume()
         var start: [String: Any] = [
             "type": "transcription-stream.start",
@@ -67,7 +67,7 @@ actor FlowTranscriptionStream {
         Task { await self.receiveLoop() }
     }
 
-    func send(_ pcm: Data) async {
+    public func send(_ pcm: Data) async {
         guard !done else { return }
         pcm.withUnsafeBytes { raw in
             for sample in raw.bindMemory(to: Int16.self) { peak = max(peak, sample == .min ? .max : abs(sample)) }
@@ -88,19 +88,19 @@ actor FlowTranscriptionStream {
         }
     }
 
-    func finishAudio() async {
+    public func finishAudio() async {
         guard !done else { return }
         try? await task.send(.string(#"{"type":"transcription-stream.audio-done"}"#))
     }
 
-    func close() {
+    public func close() {
         done = true
         task.cancel(with: .normalClosure, reason: nil)
         continuation.finish()
     }
 
     /// What has been heard so far, in order.
-    var text: String { transcript.text }
+    public var text: String { transcript.text }
 
     // MARK: - Receiving
 
