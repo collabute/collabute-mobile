@@ -57,7 +57,9 @@ public final class PermissionsService {
             let granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
             await refreshNotifications()
             // The token reaches the gateway through the app delegate.
+            #if !targetEnvironment(simulator)
             if granted { UIApplication.shared.registerForRemoteNotifications() }
+            #endif
             return granted
         } catch {
             notifications = .denied

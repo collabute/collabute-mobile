@@ -2,6 +2,7 @@ import Foundation
 import Networking
 import Observation
 import os
+import Realtime
 import UserNotifications
 
 private let upcomingLog = Logger(subsystem: "com.collabute.mobile", category: "calendar")
@@ -13,7 +14,7 @@ private let upcomingLog = Logger(subsystem: "com.collabute.mobile", category: "c
 @Observable
 public final class UpcomingStore {
     public nonisolated static let notificationCategory = "COLLABUTE_MEETING_START"
-    public nonisolated static let recordAction = "RECORD"
+    public nonisolated static let recordAction = TapTarget.recordAction
     nonisolated static let reminderPrefix = "meeting-start-"
     /// Minutes before the start that the reminder shows.
     nonisolated static let leadMinutes = 2
@@ -22,8 +23,6 @@ public final class UpcomingStore {
 
     public private(set) var events: [CalendarEvent] = []
     public private(set) var isLoaded = false
-    /// Set by the notification's Record action; the app shell opens the recorder.
-    public var pendingRecordEvent: CalendarEvent?
     let api: MeetingsAPI
 
     public init(api: MeetingsAPI) {
@@ -31,8 +30,10 @@ public final class UpcomingStore {
     }
 
     /// Events still to come or happening now, soonest first.
-    public var upcoming: [CalendarEvent] {
-        events.filter { $0.endTime > .now }.sorted { $0.startTime < $1.startTime }
+    public var upcoming: [CalendarEvent] { upcoming(at: .now) }
+
+    public func upcoming(at now: Date) -> [CalendarEvent] {
+        events.filter { $0.endTime > now }.sorted { $0.startTime < $1.startTime }
     }
 
     private var lastLoad = Date.distantPast
@@ -75,7 +76,6 @@ public final class UpcomingStore {
         generation += 1
         events = []
         isLoaded = false
-        pendingRecordEvent = nil
         lastLoad = .distantPast
         Task { await Self.cancelReminders() }
     }

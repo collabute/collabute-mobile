@@ -86,8 +86,8 @@ public enum CBLandscapeImages {
             loading = (phase, task)
         }
         let image = await task.value
-        if let image, loading?.phase == phase {
-            cached = (phase, image)
+        if loading?.phase == phase {
+            if let image { cached = (phase, image) }
             loading = nil
         }
         return image

@@ -10,6 +10,9 @@ let package = Package(
         .library(name: "FlowShared", targets: ["FlowShared"]),
     ],
     targets: [
-        .target(name: "FlowShared"),
+        .target(
+            name: "FlowShared",
+            swiftSettings: [.treatAllWarnings(as: .error)]
+        ),
     ]
 )

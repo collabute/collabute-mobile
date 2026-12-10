@@ -72,6 +72,9 @@ public final class RecordingSession: Identifiable {
         case live
         /// The link is down; audio is held and sent when it's back.
         case reconnecting
+        /// The link has been down longer than the phone can hold audio: the
+        /// oldest held audio is being dropped, `lostSeconds` so far.
+        case losingAudio(lostSeconds: Double)
         /// The client gave up: audio isn't being saved.
         case notSaving
         /// Live transcription is off in Settings: nothing is sent.
@@ -105,14 +108,21 @@ public final class RecordingSession: Identifiable {
     public var delivery: Delivery {
         guard activeOptions.autoTranscribe else { return .transcriptionOff }
         guard let client = streamClient else { return state == .preparing ? .connecting : .notSaving }
-        if client.isGivenUp { return .notSaving }
-        switch client.connectionState {
+        return Self.delivery(connection: client.connectionState, isGivenUp: client.isGivenUp, lostSeconds: client.lostSeconds)
+    }
+
+    nonisolated static func delivery(connection: AudioStreamClient.ConnectionState, isGivenUp: Bool, lostSeconds: Double) -> Delivery {
+        if isGivenUp { return .notSaving }
+        switch connection {
         case .connected: return .live
         case .connecting: return .connecting
-        case .reconnecting, .disconnected: return .reconnecting
+        case .reconnecting, .disconnected: return lostSeconds > 0 ? .losingAudio(lostSeconds: lostSeconds) : .reconnecting
         case .failed: return .notSaving
         }
     }
+
+    /// Seconds of audio that will never reach the server.
+    public var lostSeconds: Double { streamClient?.lostSeconds ?? 0 }
 
     /// Seconds of audio held on the phone waiting for the server.
     public var heldSeconds: Double { streamClient?.heldSeconds ?? 0 }
@@ -457,8 +467,10 @@ public final class RecordingSession: Identifiable {
         state = .stopping
 
         let background = UIApplication.shared.beginBackgroundTask(withName: "recording.finish")
-        Task { [weak self] in
-            await self?.finishStop(save: save, meetingId: id)
+        // Strong: the finish must run even when nothing holds the session
+        // any more (its screen went away mid-recording).
+        Task {
+            await finishStop(save: save, meetingId: id)
             if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
         }
     }
@@ -466,6 +478,21 @@ public final class RecordingSession: Identifiable {
     public func cancelAndDiscard() {
         stop(save: false)
     }
+
+    /// The recorder's screen went away while a recording was starting or
+    /// running. A safety net: keep what was captured, and give the microphone
+    /// and the recording slot back so Flow, Obvee and the next recording work.
+    public func screenDismissed() {
+        switch state {
+        case .preparing: stop(save: false)
+        case .recording, .paused: stop(save: true)
+        default: break
+        }
+    }
+
+    /// A recording is starting, running or stopping somewhere in the app;
+    /// another one can't start until it's done.
+    public static var isInProgress: Bool { RecordingSlot.shared.isOccupied }
 
     /// Tries the end call again now (the failure view's Try Again).
     public func retryFinalize() async {
@@ -629,6 +656,7 @@ public final class RecordingSession: Identifiable {
             content.body = "The microphone stopped. The first \(upTo) of the meeting is saved; open Collabute to resume."
         }
         content.sound = .default
+        content.userInfo = ["target": "recording"]
         let request = UNNotificationRequest(identifier: "recording.\(id.uuidString)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }

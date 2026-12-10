@@ -9,7 +9,9 @@ Currently configured project: `collabute-mobile` (target: `..`).
 
 ## Setup
 
-1. `pnpm install` — installs deepsec.
+1. `bun install --frozen-lockfile` — installs deepsec from `bun.lock`. Use bun: the
+   `overrides` in `package.json` (minimatch and zod, pinned when the lockfile was
+   last cleared of OSV findings) use npm/bun syntax that pnpm ignores.
 2. Add an AI Gateway / Anthropic / OpenAI token to `.env.local`. If
    you already have `claude` or `codex` CLI logged in on this
    machine, you can skip the token for non-sandbox runs (`process` /
@@ -23,10 +25,10 @@ Currently configured project: `collabute-mobile` (target: `..`).
 ## Daily commands
 
 ```bash
-pnpm deepsec scan
-pnpm deepsec process     --concurrency 5
-pnpm deepsec revalidate  --concurrency 5                  # cuts FP rate
-pnpm deepsec export      --format md-dir --out ./findings
+bun deepsec scan
+bun deepsec process     --concurrency 5
+bun deepsec revalidate  --concurrency 5                  # cuts FP rate
+bun deepsec export      --format md-dir --out ./findings
 ```
 
 `--project-id` is auto-resolved while there's only one project in
@@ -41,7 +43,7 @@ on Opus by default). Run state goes to `data/collabute-mobile/`.
 To scan another codebase from this same `.deepsec/`:
 
 ```bash
-pnpm deepsec init-project ../some-other-package   # path relative to .deepsec/
+bun deepsec init-project ../some-other-package   # path relative to .deepsec/
 ```
 
 Appends an entry to `deepsec.config.ts` and writes
@@ -65,7 +67,7 @@ AGENTS.md                Pointer for coding agents
 
 ## Docs
 
-After `pnpm install`:
+After `bun install`:
 
 - Skill: `node_modules/deepsec/SKILL.md`
 - Full docs: `node_modules/deepsec/dist/docs/{getting-started,configuration,models,writing-matchers,plugins,architecture,data-layout,vercel-setup,faq}.md`

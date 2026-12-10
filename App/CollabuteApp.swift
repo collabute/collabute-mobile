@@ -33,7 +33,7 @@ final class AccountStores {
         jobs = JobsStore(client: apiClient)
     }
 
-    /// Realtime events and notification taps reach the current stores only.
+    /// Realtime events reach the current stores only.
     func wire(_ center: CBNotificationCenter) {
         center.onInboxNotification = { [weak inbox] item in inbox?.insert(item) }
         center.onMeetingStatusChange = { [weak meetings] change in
@@ -43,18 +43,6 @@ final class AccountStores {
         center.onMeetingOverviewCompleted = { [weak meetings] overview in
             meetings?.applyOverviewCompleted(overview)
             Task { await meetings?.refresh() }
-        }
-        center.onNavigate = { [weak meetings, weak upcoming] target in
-            switch target {
-            case .meeting(let id):
-                meetings?.openMeetingFromDeepLink(id: id)
-            case .recordEvent(let id, let title, let start, let end, let url):
-                upcoming?.pendingRecordEvent = upcoming?.event(id: id)
-                    ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url)
-            case .task, .inbox, .url:
-                // Tasks were removed from the app (as on desktop).
-                break
-            }
         }
     }
 }
@@ -73,6 +61,7 @@ struct CollabuteApp: App {
     /// The signed-in account (`user|cache owner`) the in-memory stores belong to.
     @State private var activeAccount: String?
     @State private var signOutTask: Task<Void, Never>?
+    @State private var isDeletingAccount = false
     @State private var flow: FlowController
     @State private var obvee: ObveeSession
     private let apiClient: APIClient
@@ -220,8 +209,21 @@ struct CollabuteApp: App {
         let stores = AccountStores(apiClient: apiClient, meetingsAPI: meetingsAPI, chatClient: chatClient, chatAPI: chatAPI)
         stores.wire(notificationCenter)
 
+        // AuthService restores cached sign-in synchronously so mainTabs mounts
+        // on frame 1. Scope the stores to that account synchronously too, so
+        // MeetingsScreen's first load uses the right cacheOwner and generation
+        // instead of getting cancelled when `.task` runs `beginAccount`.
+        var initialAccount: String?
+        if case .signedIn(let user) = auth.state {
+            let owner = user.organizationId ?? user.id
+            initialAccount = "\(user.id)|\(owner)"
+            VoiceConsent.shared.signedIn(accountId: user.id)
+            stores.meetings.setAccount(userId: user.id, organizationId: user.organizationId)
+        }
+
         _auth = State(initialValue: auth)
         _stores = State(initialValue: stores)
+        _activeAccount = State(initialValue: initialAccount)
         _notificationCenter = State(initialValue: notificationCenter)
         _realtime = State(initialValue: realtime)
         _pushService = State(initialValue: pushService)
@@ -328,6 +330,12 @@ struct CollabuteApp: App {
                 }
                 .onChange(of: auth.state) { _, newState in handleAuthChange(newState) }
                 .onChange(of: scenePhase) { _, newPhase in handleScenePhase(newPhase) }
+                .onChange(of: realtime.state) { old, new in
+                    // Meeting events sent while the socket was down are lost.
+                    guard new == .connected, old != .connected, case .signedIn = auth.state else { return }
+                    let stores = stores
+                    Task { await stores.meetings.refreshIfStale() }
+                }
                 .onChange(of: stores.inbox.unreadCount) { _, count in
                     guard case .signedIn = auth.state else { return }
                     Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) }
@@ -370,6 +378,7 @@ struct CollabuteApp: App {
         case .signedOut:
             realtime.disconnect()
             notificationCenter.clearAll()
+            notificationCenter.pendingTap = nil
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
             if activeAccount != nil { endAccount() }
@@ -395,6 +404,7 @@ struct CollabuteApp: App {
         case .active:
             let stores = stores
             Task { await realtime.connect() }
+            Task { await stores.meetings.refreshIfStale() }
             Task { await stores.upcoming.load() }
             Task { await stores.inbox.refreshCount() }
             flow.warmUp()
@@ -408,7 +418,7 @@ struct CollabuteApp: App {
     }
 
     private func performSignOut() async {
-        guard signOutTask == nil else { return }
+        guard signOutTask == nil, !isDeletingAccount else { return }
         let task = Task { @MainActor in
             await unregisterPush()
             endSession()
@@ -423,7 +433,9 @@ struct CollabuteApp: App {
     /// nothing else calls the gateway with the dead account's token (a 401
     /// there would refresh, fail, and flash "Session expired").
     private func deleteAccount() async throws {
-        guard signOutTask == nil else { return }
+        guard signOutTask == nil, !isDeletingAccount else { return }
+        isDeletingAccount = true
+        defer { isDeletingAccount = false }
         await unregisterPush()
         do {
             try await teamAPI.deleteAccount()
@@ -476,11 +488,13 @@ struct CollabuteApp: App {
     /// delivered and scheduled notifications, and the badge.
     private func endAccount() {
         activeAccount = nil
+        stores.chatHome.stop()
         flow.reset()
         flow.clearHistory()
         obvee.reset()
         VoiceConsent.shared.signedOut()
         notificationCenter.clearAll()
+        notificationCenter.pendingTap = nil
         stores.meetings.reset()
         stores.upcoming.reset()
         let fresh = AccountStores(apiClient: apiClient, meetingsAPI: meetingsAPI, chatClient: chatClient, chatAPI: chatAPI)

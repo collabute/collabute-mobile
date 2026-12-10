@@ -104,7 +104,9 @@ struct ActivityScreen: View {
                     let center = UNUserNotificationCenter.current()
                     let granted = (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) ?? false
                     // The token reaches the gateway through the app delegate.
+                    #if !targetEnvironment(simulator)
                     if granted { UIApplication.shared.registerForRemoteNotifications() }
+                    #endif
                     offerNotifications = false
                 }
             }

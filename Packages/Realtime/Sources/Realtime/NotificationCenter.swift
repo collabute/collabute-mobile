@@ -55,29 +55,20 @@ public final class CBNotificationCenter {
     /// fresh task list fetch.
     public var onTaskExtracted: (@MainActor (String) -> Void)?
 
-    /// Deep-link handler: app navigates to the right detail surface. A tap
-    /// that arrived before this was set (a cold launch from a notification)
-    /// is delivered as soon as it is.
-    @ObservationIgnored public var onNavigate: (@MainActor (TapTarget) -> Void)? {
-        didSet {
-            guard let onNavigate, let pending = pendingNavigation else { return }
-            pendingNavigation = nil
-            onNavigate(pending)
-        }
-    }
-    @ObservationIgnored private var pendingNavigation: TapTarget?
+    /// The latest notification tap, until the app shell opens it (and sets
+    /// this back to nil). It waits while the tabs aren't on screen, as on a
+    /// cold launch from a notification before the session is restored.
+    public var pendingTap: TapTarget?
+
     /// A live inbox item, for the Inbox screen's store.
     public var onInboxNotification: (@MainActor (InboxNotification) -> Void)?
 
     public init() {}
 
-    /// Routes a notification tap, holding it until the app has wired `onNavigate`.
+    /// Routes a notification tap to the app shell; a newer tap replaces one
+    /// not yet opened.
     public func navigate(to target: TapTarget) {
-        if let onNavigate {
-            onNavigate(target)
-        } else {
-            pendingNavigation = target
-        }
+        pendingTap = target
     }
 
     // MARK: - Event intake
@@ -125,6 +116,7 @@ public final class CBNotificationCenter {
                 try? await Task.sleep(for: Self.overviewFlushInterval)
                 guard let self, !Task.isCancelled else { return }
                 self.overviewFlush = nil
+                guard !self.pendingOverviews.isEmpty else { return }
                 self.overviewStreams.merge(self.pendingOverviews) { $1 }
                 self.pendingOverviews = [:]
             }
@@ -210,7 +202,7 @@ public final class CBNotificationCenter {
                 type: "calendar_reminder",
                 title: "\(title) in \(minutes)m",
                 subtitle: nil,
-                tapTarget: .inbox
+                tapTarget: .home
             )
         }
     }

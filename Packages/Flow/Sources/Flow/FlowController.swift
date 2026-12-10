@@ -475,7 +475,11 @@ public final class FlowController {
             } else if phase == .listening {
                 // A provider hiccup shouldn't end the dictation: keep what was
                 // heard and carry on in a new stream with a fresh token.
-                FlowDiagnostics.note("stream failed (\(message.prefix(80))), reconnecting \(reopenCount + 1)")
+                if reopenCount < Self.maxReopens {
+                    FlowDiagnostics.note("stream failed (\(message.prefix(80))), reconnecting \(reopenCount + 1)")
+                } else {
+                    FlowDiagnostics.note("stream failed (\(message.prefix(80))), reconnect limit reached")
+                }
                 guard await !reopenStream(keepingTextOfOld: true), phase == .listening else { return }
                 if heardBefore.isEmpty {
                     stopCapture()
@@ -505,6 +509,9 @@ public final class FlowController {
             }
             await old?.close()
             guard self.reopenCount < Self.maxReopens else { return false }
+            // If stop() already started and there is no buffered audio left to
+            // replay, don't open an unused WebSocket just to close it.
+            if self.phase != .listening && self.streamAudio.isEmpty { return false }
             self.reopenCount += 1
             do {
                 try await self.openStream()

@@ -13,8 +13,19 @@ public struct TodayMeetingsView: View {
         self.onRecord = onRecord
     }
 
+    /// Redrawn every minute: a meeting that ended leaves, "in 5m" counts down
+    /// and "Now" shows when it starts.
     public var body: some View {
-        let events = Array(store.upcoming.prefix(3))
+        if !store.upcoming.isEmpty {
+            TimelineView(.everyMinute) { context in
+                card(now: context.date)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func card(now: Date) -> some View {
+        let events = Array(store.upcoming(at: now).prefix(3))
         if !events.isEmpty {
             VStack(alignment: .leading, spacing: CBSpacing.s) {
                 Text("TODAY")
@@ -25,7 +36,7 @@ public struct TodayMeetingsView: View {
                     .accessibilityAddTraits(.isHeader)
                 VStack(spacing: 0) {
                     ForEach(events) { event in
-                        row(event)
+                        row(event, now: now)
                         if event.id != events.last?.id {
                             Rectangle().fill(CBColors.hair).frame(height: 0.5).padding(.leading, CBSpacing.l)
                         }
@@ -36,7 +47,7 @@ public struct TodayMeetingsView: View {
         }
     }
 
-    private func row(_ event: CalendarEvent) -> some View {
+    private func row(_ event: CalendarEvent, now: Date) -> some View {
         HStack(spacing: CBSpacing.m) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title(event))
@@ -44,12 +55,12 @@ public struct TodayMeetingsView: View {
                     .foregroundStyle(CBColors.fg)
                     .lineLimit(1)
                 HStack(spacing: 6) {
-                    if event.isHappeningNow {
+                    if event.isHappening(at: now) {
                         Circle().fill(CBColors.record).frame(width: 6, height: 6)
                         Text("Now").foregroundStyle(CBColors.record)
                     } else {
                         Text(event.startTime.formatted(date: .omitted, time: .shortened)).foregroundStyle(CBColors.mutedStrong)
-                        if let until = Self.until(event.startTime) {
+                        if let until = Self.until(event.startTime, now: now) {
                             Text("· \(until)").foregroundStyle(CBColors.accent)
                         }
                     }
@@ -63,7 +74,7 @@ public struct TodayMeetingsView: View {
                 .font(.cbMono(size: 11))
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(summary(event))
+            .accessibilityLabel(summary(event, now: now))
             Spacer(minLength: CBSpacing.s)
             if let url = event.joinURL {
                 Button { openURL(url) } label: {
@@ -105,21 +116,21 @@ public struct TodayMeetingsView: View {
         event.title.isEmpty ? "Untitled meeting" : event.title
     }
 
-    private func summary(_ event: CalendarEvent) -> String {
+    private func summary(_ event: CalendarEvent, now: Date) -> String {
         var parts = [title(event)]
-        if event.isHappeningNow {
+        if event.isHappening(at: now) {
             parts.append("happening now")
         } else {
             parts.append("at \(event.startTime.formatted(date: .omitted, time: .shortened))")
-            if let until = Self.until(event.startTime) { parts.append(until) }
+            if let until = Self.until(event.startTime, now: now) { parts.append(until) }
         }
         if !event.attendees.isEmpty { parts.append("\(event.attendees.count) people") }
         if event.prep != nil { parts.append("prep ready") }
         return parts.joined(separator: ", ")
     }
 
-    static func until(_ date: Date) -> String? {
-        let minutes = Int(date.timeIntervalSinceNow / 60)
+    static func until(_ date: Date, now: Date) -> String? {
+        let minutes = Int(date.timeIntervalSince(now) / 60)
         guard minutes > 0 else { return nil }
         if minutes < 60 { return "in \(minutes)m" }
         if minutes < 24 * 60 { return "in \(minutes / 60)h" }

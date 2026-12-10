@@ -43,6 +43,7 @@ struct RootView: View {
     @State private var recordingSession: RecordingSession?
     @State private var showInbox = false
     @State private var showObvee = false
+    @State private var pendingRecord: PendingRecord?
     /// "Not now" on the expired-session sheet: keep browsing, with a banner
     /// to sign back in.
     @State private var expiredSheetDismissed = false
@@ -139,13 +140,13 @@ struct RootView: View {
                 ChatHomeScreen(
                     conversation: chatHome,
                     onConnect: { _ in selection = .profile },
-                    today: AnyView(TodayMeetingsView(store: upcoming, onRecord: record)),
+                    today: AnyView(TodayMeetingsView(store: upcoming, onRecord: { record($0) })),
                     inboxBadge: inbox.unreadCount,
                     onInboxTap: { showInbox = true },
                     onObveeTap: { showObvee = true }
                 )
-                .sheet(isPresented: $showInbox) {
-                    ActivityScreen(inbox: inbox, routines: routines, jobs: jobs, onOpen: openFromInbox, onOpenJob: openJob)
+                .sheet(isPresented: $showInbox, onDismiss: presentPendingRecordIfReady) {
+                    ActivityScreen(inbox: inbox, routines: routines, jobs: jobs, onOpen: open, onOpenJob: openJob)
                         .presentationBackground(CBColors.bg)
                 }
             }
@@ -188,7 +189,7 @@ struct RootView: View {
         .tint(prefs.accentHex.uppercased() == "B4A5F5" ? CBColors.accent : prefs.accentColor)
         .onChange(of: selection) { old, newTab in
             if newTab == .record {
-                recordingSession = makeRecordingSession()
+                record(nil)
                 withAnimation(reduceMotion ? nil : CBMotion.fast) { selection = old == .record ? .chat : old }
                 return
             }
@@ -203,25 +204,27 @@ struct RootView: View {
         .onChange(of: obvee.phase.isLive) { showLiveObvee() }
         .onChange(of: scenePhase) { showLiveObvee() }
         .onAppear { showLiveObvee() }
-        .fullScreenCover(isPresented: $showObvee) {
+        .fullScreenCover(isPresented: $showObvee, onDismiss: presentPendingRecordIfReady) {
             ObveeView(session: obvee)
         }
         // A meeting opened from a notification, the inbox or a link lands on
-        // the Meetings tab from wherever the user is.
-        .onChange(of: meetingsStore.pendingDeepLinkMeetingId) { _, id in
+        // the Meetings tab from wherever the user is. `initial`: a tap that
+        // cold-launched the app was set before the tabs appeared.
+        .onChange(of: meetingsStore.pendingDeepLinkMeetingId, initial: true) { _, id in
             guard id != nil else { return }
             showInbox = false
             selection = .meetings
         }
-        .onChange(of: upcoming.pendingRecordEvent) { _, event in
-            guard let event else { return }
-            upcoming.pendingRecordEvent = nil
-            record(event)
+        .onChange(of: notificationCenter.pendingTap, initial: true) { _, target in
+            guard let target else { return }
+            notificationCenter.pendingTap = nil
+            open(target)
         }
         .fullScreenCover(item: $recordingSession) { session in
             RecordingScreen(session: session)
                 .onDisappear {
-                    recordingSession = nil
+                    // A newer session may already be presented; only forget this one.
+                    if recordingSession?.id == session.id { recordingSession = nil }
                     Task { await meetingsStore.refresh() }
                 }
         }
@@ -280,7 +283,8 @@ struct RootView: View {
         Task { await chatHome.openSession(id: job.conversationId, title: job.title) }
     }
 
-    private func openFromInbox(_ target: TapTarget) {
+    /// Where a notification tap or an inbox item leads.
+    private func open(_ target: TapTarget) {
         switch target {
         case .meeting(let id):
             selection = .meetings
@@ -289,13 +293,49 @@ struct RootView: View {
             openURL(url)
         case .recordEvent(let id, let title, let start, let end, let url):
             record(upcoming.event(id: id) ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url))
-        case .task, .inbox:
+        case .inbox, .task:
+            // Tasks were removed from the app (as on desktop); the item is
+            // still in the inbox.
+            selection = .chat
+            showInbox = true
+        case .home:
+            showInbox = false
+            selection = .chat
+        case .none:
             break
         }
     }
 
-    /// Record a calendar meeting: linked to its event, like desktop.
-    private func record(_ event: CalendarEvent) {
+    private struct PendingRecord {
+        let event: CalendarEvent?
+    }
+
+    /// Record a meeting; a calendar one is linked to its event, like desktop.
+    /// One recording at a time: a reminder or the Record tab never replaces
+    /// a recording that is starting, running or saving. Its full-screen
+    /// recorder is already in front, so there's nothing else to show.
+    /// If another modal (Inbox or Obvee) is currently presented, dismiss it
+    /// first and present the recorder in its `onDismiss` so UIKit never
+    /// drops the presentation and wedges `recordingSession`.
+    private func record(_ event: CalendarEvent?) {
+        guard recordingSession == nil, !RecordingSession.isInProgress else { return }
+        if showInbox || showObvee {
+            pendingRecord = PendingRecord(event: event)
+            showInbox = false
+            showObvee = false
+            return
+        }
+        presentRecorder(event)
+    }
+
+    private func presentPendingRecordIfReady() {
+        guard !showInbox, !showObvee, let queued = pendingRecord else { return }
+        pendingRecord = nil
+        guard recordingSession == nil, !RecordingSession.isInProgress else { return }
+        presentRecorder(queued.event)
+    }
+
+    private func presentRecorder(_ event: CalendarEvent?) {
         let session = makeRecordingSession()
         session.calendarEvent = event
         recordingSession = session

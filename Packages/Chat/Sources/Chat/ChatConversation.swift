@@ -37,7 +37,7 @@ public final class ChatConversation {
     /// The last turn was cut off mid-answer; the server may still have
     /// finished it.
     private var turnWasCutOff = false
-    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    private var backgroundTask: BackgroundTaskLease?
     /// Recently opened conversations, shown at once while they revalidate.
     private var sessionCache: [String: [ChatMessage]] = [:]
     private var sessionCacheOrder: [String] = []
@@ -113,6 +113,10 @@ public final class ChatConversation {
     }
 
     private func startTurn(body: TurnBody) {
+        // Cancel any in-flight history revalidation so it can't overwrite the
+        // prompt and active assistant turn we're about to append.
+        historyLoad = UUID()
+        isLoadingHistory = false
         followUps = []
         lastTurnBody = body
         turnWasCutOff = false
@@ -272,19 +276,60 @@ public final class ChatConversation {
 
     // MARK: - Background
 
-    /// About 30 s of background time, so switching apps mid-answer doesn't
-    /// suspend the process and drop the stream.
-    private func beginBackgroundTime() {
-        guard backgroundTask == .invalid else { return }
-        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "chat.turn") { [weak self] in
-            self?.endBackgroundTime()
+    /// Ends the iOS background task on explicit release, expiration, or dealloc
+    /// so a deallocated conversation never triggers the background watchdog.
+    private final class BackgroundTaskLease {
+        private final class State: @unchecked Sendable {
+            private let lock = NSLock()
+            private var identifier: UIBackgroundTaskIdentifier = .invalid
+
+            func set(_ id: UIBackgroundTaskIdentifier) {
+                lock.withLock { identifier = id }
+            }
+
+            func end() {
+                let id: UIBackgroundTaskIdentifier = lock.withLock {
+                    let current = identifier
+                    identifier = .invalid
+                    return current
+                }
+                guard id != .invalid else { return }
+                Task { @MainActor in
+                    UIApplication.shared.endBackgroundTask(id)
+                }
+            }
+        }
+
+        private let state = State()
+
+        @MainActor
+        init(name: String) {
+            let state = self.state
+            let id = UIApplication.shared.beginBackgroundTask(withName: name) {
+                state.end()
+            }
+            state.set(id)
+        }
+
+        func end() {
+            state.end()
+        }
+
+        deinit {
+            state.end()
         }
     }
 
+    /// About 30 s of background time, so switching apps mid-answer doesn't
+    /// suspend the process and drop the stream.
+    private func beginBackgroundTime() {
+        guard backgroundTask == nil else { return }
+        backgroundTask = BackgroundTaskLease(name: "chat.turn")
+    }
+
     private func endBackgroundTime() {
-        guard backgroundTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(backgroundTask)
-        backgroundTask = .invalid
+        backgroundTask?.end()
+        backgroundTask = nil
     }
 
     /// Back in front after a turn was cut off: the server may have finished
@@ -422,12 +467,12 @@ public final class ChatConversation {
         isLoadingHistory = cached == nil
         do {
             let stored = try await api.messages(sessionId: session.id)
-            guard historyLoad == load else { return }
+            guard historyLoad == load, !isStreaming else { return }
             let fresh = stored.map { ChatMessage(id: $0.id ?? UUID().uuidString, role: $0.role == "user" ? .user : .assistant, text: $0.content) }
             if !Self.sameTranscript(messages, fresh) { messages = fresh }
             cacheCurrentSession()
         } catch {
-            guard historyLoad == load else { return }
+            guard historyLoad == load, !isStreaming else { return }
             if cached == nil {
                 notice = "Couldn't open that conversation. \(UserFacingError.message(for: error))"
             }
@@ -436,7 +481,7 @@ public final class ChatConversation {
     }
 
     nonisolated static func sameTranscript(_ a: [ChatMessage], _ b: [ChatMessage]) -> Bool {
-        a.count == b.count && zip(a, b).allSatisfy { $0.role == $1.role && $0.text == $1.text }
+        a.count == b.count && zip(a, b).allSatisfy { $0.role == $1.role && $0.text == $1.text && $0.error == $1.error }
     }
 
     private func cacheCurrentSession() {

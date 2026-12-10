@@ -52,7 +52,7 @@ struct MeetingOverviewView: View {
                 }
             }
             if let brief, !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                CBMarkdown(brief)
+                CBMarkdown(brief, isStreaming: isStreaming)
                 if isStreaming {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini).tint(CBColors.accent)

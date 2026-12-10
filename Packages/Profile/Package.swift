@@ -19,14 +19,16 @@ let package = Package(
                 .product(name: "DesignSystem", package: "DesignSystem"),
                 .product(name: "Auth", package: "Auth"),
                 .product(name: "Networking", package: "Networking"),
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
         .testTarget(
             name: "ProfileTests",
             dependencies: [
                 "Profile",
                 .product(name: "Auth", package: "Auth"),
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
     ]
 )

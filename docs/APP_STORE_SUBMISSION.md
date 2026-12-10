@@ -9,7 +9,7 @@ open. Last updated 2026-11-14 against `develop` 9c6678a plus open PRs #19 (chat 
 - iPhone only (`TARGETED_DEVICE_FAMILY = 1`), portrait, iOS 26.0+
 - Version 1.0.0, build 19 (`project.yml`: `MARKETING_VERSION`, `CURRENT_PROJECT_VERSION`)
 - App Store builds use the **Release** configuration (`CollabuteMobile Production` scheme, `https://api.collabute.ai`).
-  The **Staging** configuration (`CollabuteMobile` scheme) talks to the DEV backend and is for internal TestFlight only.
+  The `CollabuteMobile` scheme archives Release too (the Staging/DEV configuration is gone, since there is no DEV backend).
 
 ## 1. Blockers before the first submission
 
@@ -55,8 +55,7 @@ Only someone with the Account Holder or Admin role can do these.
 4. **APNs key.** Create an APNs auth key (.p8) if the gateway doesn't have one, and set on the **production**
    gateway: `APNS_TEAM_ID=T5BZXCGCW8`, `APNS_KEY_ID`, `APNS_KEY_PEM`, `APNS_BUNDLE_ID=com.collabute.mobile`, and
    `APNS_HOST=api.push.apple.com`. The gateway defaults to the sandbox host, which never delivers to TestFlight
-   or App Store builds. The DEV gateway needs `APNS_HOST=api.push.apple.com` too if Staging TestFlight builds
-   should receive pushes.
+   or App Store builds.
 5. **Sign in with Apple** (for blocker 2): in WorkOS, enable the Apple provider for AuthKit and follow its setup
    (Services ID, Sign in with Apple key, domain verification). No app entitlement is needed while sign-in stays in
    the web session.
@@ -73,7 +72,7 @@ Only someone with the Account Holder or Admin role can do these.
 
 ## 3. Build, archive and upload
 
-Prerequisites: Xcode 26 or later, XcodeGen 2.46, signed in to the team in Xcode.
+Prerequisites: Xcode 27.2, XcodeGen 2.48, signed in to the team in Xcode.
 
 1. Raise the build number in `project.yml` (`CURRENT_PROJECT_VERSION`) for every upload; raise
    `MARKETING_VERSION` for every new App Store version. Commit.
@@ -110,7 +109,8 @@ Prerequisites: Xcode 26 or later, XcodeGen 2.46, signed in to the team in Xcode.
 
 **Xcode Cloud** works the same way: `ci_scripts/ci_post_clone.sh` installs the pinned XcodeGen and generates the
 project with the committed `Config/Package.resolved`. Create an archive workflow on the
-`CollabuteMobile Production` scheme with "TestFlight and App Store" distribution.
+`CollabuteMobile Production` scheme with "TestFlight and App Store" distribution, and set its environment to
+Xcode 27.2 so it matches CI (Xcode Cloud's Xcode version lives in App Store Connect, not in the repo).
 
 ## 4. App Store Connect fields
 

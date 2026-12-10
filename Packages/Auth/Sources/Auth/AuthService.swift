@@ -213,7 +213,7 @@ public final class AuthService: NSObject {
     }
 
     /// Tokens but no user, and the network couldn't supply one: offer
-    /// sign-in rather than a blank screen. A later refresh still signs in.
+    /// sign-in rather than a blank screen.
     private func settleRestoring() {
         if case .restoring = state { state = .signedOut }
     }
@@ -481,6 +481,7 @@ public final class AuthService: NSObject {
         lastRefreshAt = nil
         transientRefreshFailures = 0
         freshTokenRejections = 0
+        stateBeforeLogin = .signedOut
         webAuthSession?.cancel()
         webAuthSession = nil
         anchorProvider = nil

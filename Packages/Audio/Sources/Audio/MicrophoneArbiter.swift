@@ -100,4 +100,7 @@ public final class RecordingSlot {
     }
 
     public func isHeld(by candidate: AnyObject) -> Bool { owner === candidate }
+
+    /// A recording is starting, running or stopping somewhere in the app.
+    public var isOccupied: Bool { owner != nil }
 }

@@ -69,10 +69,13 @@ import Testing
         #expect(ChatConversation.recovered(local: [], stored: [answer("x")]) == nil)
     }
 
-    @Test func transcriptsCompareByRoleAndTextNotIds() {
+    @Test func transcriptsCompareByRoleTextAndErrorNotIds() {
         let a = [user("Q"), answer("A")]
         let b = [ChatMessage(id: "x", role: .user, text: "Q"), ChatMessage(id: "y", role: .assistant, text: "A")]
+        var errored = answer("A")
+        errored.error = "Connection lost"
         #expect(ChatConversation.sameTranscript(a, b))
+        #expect(!ChatConversation.sameTranscript(a, [user("Q"), errored]))
         #expect(!ChatConversation.sameTranscript(a, [user("Q"), answer("B")]))
         #expect(!ChatConversation.sameTranscript(a, [user("Q")]))
     }

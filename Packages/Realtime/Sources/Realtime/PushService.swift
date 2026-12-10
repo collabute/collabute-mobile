@@ -192,7 +192,7 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse
     ) async {
         guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
-        let target = TapTarget.from(userInfo: response.notification.request.content.userInfo)
+        let target = TapTarget.from(userInfo: response.notification.request.content.userInfo, action: response.actionIdentifier)
         await MainActor.run { [weak self] in
             self?.center?.navigate(to: target)
         }
