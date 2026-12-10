@@ -68,7 +68,7 @@ public struct MeetingsScreen: View {
                     // screen rendered with skeleton placeholders.
                     let finishedId = session.meetingId
                     let startedAt = session.startedAt ?? Date()
-                    recordingSession = nil
+                    if recordingSession?.id == session.id { recordingSession = nil }
                     if let id = finishedId {
                         path.append(MeetingListItem.processingPlaceholder(id: id, startedAt: startedAt))
                     }
@@ -105,6 +105,15 @@ public struct MeetingsScreen: View {
         }
         .task(id: store.hasLiveMeeting) {
             await refreshWhileLive()
+        }
+        .task {
+            // "Up next" and the week and today counts move as time passes.
+            while !Task.isCancelled {
+                let second = Calendar.current.component(.second, from: .now)
+                try? await Task.sleep(for: .seconds(60 - second))
+                guard !Task.isCancelled else { return }
+                store.regroupForCurrentTime()
+            }
         }
     }
 
@@ -194,25 +203,10 @@ public struct MeetingsScreen: View {
         .background(CBColors.bg.ignoresSafeArea())
     }
 
-    @ViewBuilder
+    /// The list shell (header, search, settings, Capture, pull to refresh)
+    /// shows in every state, so loading, a failed first load and no meetings
+    /// yet all keep Record and refresh reachable.
     private var content: some View {
-        if store.groups.isEmpty {
-            switch store.state {
-            case .idle, .loading:
-                loadingPlaceholder
-            case .failed(let msg):
-                errorState(msg)
-            case .loaded:
-                // No meetings yet: the list shell keeps Record, search and
-                // settings reachable.
-                list
-            }
-        } else {
-            list
-        }
-    }
-
-    private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 BigHeader("Meetings", subtitle: subtitle) {
@@ -223,15 +217,17 @@ public struct MeetingsScreen: View {
                 }
                 recordCTA
                     .padding(.bottom, 16)
-                if case .loaded(isRefreshing: true) = store.state {
-                    refreshStatusLine
-                        .padding(.bottom, 16)
+                // A refresh shows no row of its own (pull to refresh has its
+                // spinner): inserting one moved every row under the finger.
+                if store.groups.isEmpty {
+                    switch store.state {
+                    case .idle, .loading: loadingRow
+                    case .failed(let message): loadFailed(message)
+                    case .loaded: emptyState
+                    }
                 } else if let message = store.lastRefreshError {
                     refreshErrorLine(message)
                         .padding(.bottom, 16)
-                }
-                if store.groups.isEmpty, case .loaded = store.state {
-                    emptyState
                 }
                 ForEach(store.groups) { g in
                     groupSection(g)
@@ -286,17 +282,33 @@ public struct MeetingsScreen: View {
         .padding(.top, 40)
     }
 
-    private var refreshStatusLine: some View {
-        HStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.small)
-                .tint(CBColors.muted)
-            Text("Refreshing meetings")
-                .font(.cb(size: 12))
+    private var loadingRow: some View {
+        VStack(spacing: 16) {
+            ProgressView().controlSize(.regular).tint(CBColors.accent)
+            Text("Loading meetings…")
+                .font(.cb(size: 13))
                 .foregroundStyle(CBColors.muted)
         }
-        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 40)
         .accessibilityElement(children: .combine)
+    }
+
+    private func loadFailed(_ message: String) -> some View {
+        ContentUnavailableView {
+            Label("Can't Load Meetings", systemImage: "wifi.exclamationmark")
+        } description: {
+            Text(message)
+            #if DEBUG
+            Text("API: \(CBEnvironment.apiURL.absoluteString)")
+                .font(.cbMono(size: 11))
+            #endif
+        } actions: {
+            Button("Try again") { Task { await store.refresh() } }
+                .buttonStyle(.borderedProminent)
+                .foregroundStyle(CBColors.onAccent)
+        }
+        .padding(.top, 8)
     }
 
     private func refreshErrorLine(_ message: String) -> some View {
@@ -436,13 +448,17 @@ public struct MeetingsScreen: View {
         }
     }
 
-    private var subtitle: String {
+    private var subtitle: String? {
+        guard !store.groups.isEmpty || store.state == .loaded else { return nil }
         let total = store.totalMeetings
         return "\(total) meeting\(total == 1 ? "" : "s") · \(store.totalThisWeek) this week · \(store.totalToday) today"
     }
 
     private var recordCTA: some View {
-        Button(action: { recordingSession = makeRecordingSession() }) {
+        Button(action: {
+            guard recordingSession == nil, !RecordingSession.isInProgress else { return }
+            recordingSession = makeRecordingSession()
+        }) {
             HStack(spacing: 16) {
                 ZStack {
                     Circle().fill(CBColors.fg.opacity(0.04))
@@ -598,44 +614,6 @@ public struct MeetingsScreen: View {
                 }
         }
     }
-
-    private var loadingPlaceholder: some View {
-        VStack(spacing: 16) {
-            ProgressView().controlSize(.regular).tint(CBColors.accent)
-            Text("Loading meetings…")
-                .font(.cb(size: 13))
-                .foregroundStyle(CBColors.muted)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func errorState(_ message: String) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.cb(size: 32))
-                .foregroundStyle(CBColors.warning)
-                .accessibilityHidden(true)
-            Text(message)
-                .font(.cb(size: 14))
-                .foregroundStyle(CBColors.fgSoft)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            #if DEBUG
-            Text("API: \(CBEnvironment.apiURL.absoluteString)")
-                .font(.cbMono(size: 11))
-                .foregroundStyle(CBColors.mutedStrong)
-                .padding(.horizontal, 20)
-            #endif
-            Button("Try again") { Task { await store.refresh() } }
-                .font(.cb(size: 14, weight: .semibold))
-                .foregroundStyle(CBColors.onAccent)
-                .padding(.horizontal, 20).padding(.vertical, 12)
-                .frame(minHeight: 44)
-                .background(CBColors.accent, in: RoundedRectangle(cornerRadius: CBRadius.s))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
 }
 
 // MARK: - Row
@@ -706,8 +684,10 @@ struct MeetingRowView: View {
                 Text("Couldn't process").foregroundStyle(CBColors.destructive)
             case .scheduled:
                 Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)).foregroundStyle(CBColors.muted)
-                if let until = Self.relative(to: meeting.scheduledStart ?? meeting.startDateForGrouping) {
-                    Text("· \(until)").foregroundStyle(CBColors.accent)
+                TimelineView(.everyMinute) { context in
+                    if let until = Self.relative(to: meeting.scheduledStart ?? meeting.startDateForGrouping, now: context.date) {
+                        Text("· \(until)").foregroundStyle(CBColors.accent)
+                    }
                 }
             default:
                 Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)).foregroundStyle(CBColors.muted)
@@ -734,8 +714,8 @@ struct MeetingRowView: View {
         .font(.cb(size: 12))
     }
 
-    static func relative(to date: Date) -> String? {
-        let seconds = date.timeIntervalSinceNow
+    static func relative(to date: Date, now: Date) -> String? {
+        let seconds = date.timeIntervalSince(now)
         guard seconds > 0, seconds < 24 * 3600 else { return nil }
         let minutes = Int(seconds / 60)
         return minutes < 60 ? "in \(max(minutes, 1))m" : "in \(minutes / 60)h"

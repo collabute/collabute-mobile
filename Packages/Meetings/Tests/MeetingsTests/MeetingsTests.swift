@@ -1,4 +1,6 @@
+import Audio
 import Foundation
+import SwiftUI
 import Testing
 @testable import Meetings
 
@@ -273,5 +275,111 @@ struct MeetingListMergeTests {
         let existing = [item("a", minutesAgo: 1), item("b", minutesAgo: 2)]
         let next = [item("b", minutesAgo: 2), item("c", minutesAgo: 3)]
         #expect(MeetingsStore.appending(next, to: existing).map(\.id) == ["a", "b", "c"])
+    }
+}
+
+@Suite("Recording delivery")
+struct RecordingDeliveryTests {
+    @Test func aDropHoldsAudioUntilTheBufferOverflows() {
+        #expect(RecordingSession.delivery(connection: .reconnecting(attempt: 2), isGivenUp: false, lostSeconds: 0) == .reconnecting)
+        #expect(RecordingSession.delivery(connection: .disconnected, isGivenUp: false, lostSeconds: 0) == .reconnecting)
+        #expect(RecordingSession.delivery(connection: .reconnecting(attempt: 9), isGivenUp: false, lostSeconds: 12.5) == .losingAudio(lostSeconds: 12.5))
+        #expect(RecordingSession.delivery(connection: .disconnected, isGivenUp: false, lostSeconds: 0.5) == .losingAudio(lostSeconds: 0.5))
+    }
+
+    @Test func otherStates() {
+        #expect(RecordingSession.delivery(connection: .connected, isGivenUp: false, lostSeconds: 30) == .live)
+        #expect(RecordingSession.delivery(connection: .connecting, isGivenUp: false, lostSeconds: 0) == .connecting)
+        #expect(RecordingSession.delivery(connection: .failed("x"), isGivenUp: false, lostSeconds: 0) == .notSaving)
+        #expect(RecordingSession.delivery(connection: .reconnecting(attempt: 1), isGivenUp: true, lostSeconds: 40) == .notSaving)
+    }
+}
+
+@Suite("Refresh timing")
+struct RefreshTimingTests {
+    @Test func listIsStaleAfterThirtySecondsOrWhenNeverLoaded() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(MeetingsStore.isStale(lastLoadedAt: nil, now: now))
+        #expect(!MeetingsStore.isStale(lastLoadedAt: now.addingTimeInterval(-10), now: now))
+        #expect(!MeetingsStore.isStale(lastLoadedAt: now.addingTimeInterval(-30), now: now))
+        #expect(MeetingsStore.isStale(lastLoadedAt: now.addingTimeInterval(-31), now: now))
+    }
+
+    @Test func briefPollBacksOffAndKeepsGoingWhileProcessing() {
+        let delays = (0..<60).map { MeetingDetailStore.briefPollDelay(attempt: $0, isProcessing: true) }
+        #expect(delays[0] == .seconds(1))
+        #expect(delays[19] == .seconds(1))
+        #expect(delays[20] == .seconds(5))
+        #expect(delays[43] == .seconds(5))
+        #expect(delays[44] == .seconds(15))
+        #expect(MeetingDetailStore.briefPollDelay(attempt: 5_000, isProcessing: true) == .seconds(15))
+        let firstThreeMinutes = delays.prefix(44).compactMap { $0 }.reduce(Duration.zero, +)
+        #expect(firstThreeMinutes == .seconds(140))
+    }
+
+    @Test func briefPollStopsForAFinishedMeetingWithoutABrief() {
+        #expect(MeetingDetailStore.briefPollDelay(attempt: 43, isProcessing: false) == .seconds(5))
+        #expect(MeetingDetailStore.briefPollDelay(attempt: 44, isProcessing: false) == nil)
+    }
+}
+
+@Suite("Time passing")
+@MainActor
+struct TimePassingTests {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func scheduled(_ id: String, startsIn minutes: Double) -> MeetingListItem {
+        let start = now.addingTimeInterval(minutes * 60)
+        return MeetingListItem(
+            id: id, title: id, source: .manual, status: .scheduled,
+            scheduledStart: start, actualStart: nil, actualEnd: nil, createdAt: start,
+            participantCount: 0, taskCount: 0, hasTranscription: false,
+            mode: .standard, participantsPreview: nil, viewerAccess: nil
+        )
+    }
+
+    @Test func aMeetingLeavesUpNextOnceItIsPast() {
+        let items = [scheduled("soon", startsIn: 5), scheduled("later", startsIn: 60)]
+        let before = MeetingsStore.summarize(items, now: now, calendar: .current)
+        #expect(before.groups.map(\.label) == ["Up next"])
+        let after = MeetingsStore.summarize(items, now: now.addingTimeInterval(10 * 60), calendar: .current)
+        #expect(after.groups.map(\.label) == ["Up next", "Recent"])
+        #expect(after.groups[0].items.map(\.id) == ["later"])
+        #expect(after.groups[1].items.map(\.id) == ["soon"])
+    }
+
+    @Test func relativeLabelsCountDown() {
+        let start = now.addingTimeInterval(5 * 60)
+        #expect(MeetingRowView.relative(to: start, now: now) == "in 5m")
+        #expect(MeetingRowView.relative(to: start, now: now.addingTimeInterval(4 * 60)) == "in 1m")
+        #expect(MeetingRowView.relative(to: start, now: now.addingTimeInterval(6 * 60)) == nil)
+        #expect(TodayMeetingsView.until(start, now: now) == "in 5m")
+        #expect(TodayMeetingsView.until(start, now: now.addingTimeInterval(5 * 60)) == nil)
+    }
+
+    @Test func happeningNowFollowsTheClock() {
+        let event = CalendarEvent(id: "e", title: "Sync", startTime: now, endTime: now.addingTimeInterval(1800), meetingUrl: nil)
+        #expect(!event.isHappening(at: now.addingTimeInterval(-60)))
+        #expect(event.isHappening(at: now.addingTimeInterval(60)))
+        #expect(!event.isHappening(at: now.addingTimeInterval(1800)))
+    }
+}
+
+@Suite("Recording haptics")
+struct RecordingFeedbackTests {
+    @Test func startPauseStopAndFailureAreFelt() {
+        #expect(RecordingScreen.feedback(from: .preparing, to: .recording) == .start)
+        #expect(RecordingScreen.feedback(from: .paused, to: .recording) == .start)
+        #expect(RecordingScreen.feedback(from: .recording, to: .paused) == .impact(weight: .medium))
+        #expect(RecordingScreen.feedback(from: .recording, to: .stopping) == .stop)
+        #expect(RecordingScreen.feedback(from: .preparing, to: .failed(message: "x")) == .error)
+    }
+
+    @Test func quietTransitions() {
+        #expect(RecordingScreen.feedback(from: .idle, to: .preparing) == nil)
+        #expect(RecordingScreen.feedback(from: .paused, to: .paused) == nil)
+        #expect(RecordingScreen.feedback(from: .failed(message: "x"), to: .stopping) == nil)
+        #expect(RecordingScreen.feedback(from: .stopping, to: .finished(meetingId: "m")) == nil)
+        #expect(RecordingScreen.feedback(from: .stopping, to: .idle) == nil)
     }
 }

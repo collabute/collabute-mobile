@@ -47,6 +47,19 @@ struct MicrophoneArbiterTests {
         #expect(slot.claim(second))
     }
 
+    /// A reminder's Record tap checks this before opening a second recorder.
+    @Test func occupiedWhileAnyRecordingHoldsTheSlot() {
+        let slot = RecordingSlot()
+        let recording = NSObject()
+        #expect(!slot.isOccupied)
+        #expect(slot.claim(recording))
+        #expect(slot.isOccupied)
+        slot.release(NSObject())
+        #expect(slot.isOccupied)
+        slot.release(recording)
+        #expect(!slot.isOccupied)
+    }
+
     @Test func aReleasedOwnerFreesTheSlotEvenIfNeverReleased() {
         let slot = RecordingSlot()
         do {

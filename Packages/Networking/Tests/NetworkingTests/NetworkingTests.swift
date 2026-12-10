@@ -226,3 +226,38 @@ import Testing
         }
     }
 }
+
+@Suite struct LocalSnapshotCacheTests {
+    @Test func savesAndLoadsForTheSameOwnerOnly() async {
+        let key = "test.\(UUID().uuidString)"
+        LocalSnapshotCache.save(["a", "b"], key: key, owner: "u1")
+        #expect(await LocalSnapshotCache.load([String].self, key: key, owner: "u1") == ["a", "b"])
+        #expect(await LocalSnapshotCache.load([String].self, key: key, owner: "u2") == nil)
+        #expect(await LocalSnapshotCache.load([String].self, key: key, owner: nil) == nil)
+        LocalSnapshotCache.clear(keys: [key])
+    }
+
+    @Test func theLatestSaveWins() async {
+        let key = "test.\(UUID().uuidString)"
+        for n in 0..<20 { LocalSnapshotCache.save([n], key: key, owner: "u1") }
+        #expect(await LocalSnapshotCache.load([Int].self, key: key, owner: "u1") == [19])
+        LocalSnapshotCache.clear(keys: [key])
+    }
+
+    @Test func clearDeletesAndIsCounted() async {
+        let key = "test.\(UUID().uuidString)"
+        LocalSnapshotCache.save(["a"], key: key, owner: "u1")
+        #expect(LocalSnapshotCache.clearCount(key: key) == 0)
+        LocalSnapshotCache.clear(keys: [key])
+        #expect(LocalSnapshotCache.clearCount(key: key) == 1)
+        #expect(await LocalSnapshotCache.load([String].self, key: key, owner: "u1") == nil)
+    }
+
+    @Test func theOldUserDefaultsCopyIsDropped() async {
+        let key = "test.\(UUID().uuidString)"
+        let legacy = "com.collabute.mobile.snapshot-cache." + key
+        UserDefaults.standard.set(Data("{}".utf8), forKey: legacy)
+        #expect(await LocalSnapshotCache.load([String].self, key: key, owner: "u1") == nil)
+        #expect(UserDefaults.standard.data(forKey: legacy) == nil)
+    }
+}

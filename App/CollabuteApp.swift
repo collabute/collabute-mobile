@@ -33,7 +33,7 @@ final class AccountStores {
         jobs = JobsStore(client: apiClient)
     }
 
-    /// Realtime events and notification taps reach the current stores only.
+    /// Realtime events reach the current stores only.
     func wire(_ center: CBNotificationCenter) {
         center.onInboxNotification = { [weak inbox] item in inbox?.insert(item) }
         center.onMeetingStatusChange = { [weak meetings] change in
@@ -43,18 +43,6 @@ final class AccountStores {
         center.onMeetingOverviewCompleted = { [weak meetings] overview in
             meetings?.applyOverviewCompleted(overview)
             Task { await meetings?.refresh() }
-        }
-        center.onNavigate = { [weak meetings, weak upcoming] target in
-            switch target {
-            case .meeting(let id):
-                meetings?.openMeetingFromDeepLink(id: id)
-            case .recordEvent(let id, let title, let start, let end, let url):
-                upcoming?.pendingRecordEvent = upcoming?.event(id: id)
-                    ?? CalendarEvent(id: id, title: title, startTime: start, endTime: end, meetingUrl: url)
-            case .task, .inbox, .url:
-                // Tasks were removed from the app (as on desktop).
-                break
-            }
         }
     }
 }
@@ -320,6 +308,12 @@ struct CollabuteApp: App {
                 }
                 .onChange(of: auth.state) { _, newState in handleAuthChange(newState) }
                 .onChange(of: scenePhase) { _, newPhase in handleScenePhase(newPhase) }
+                .onChange(of: realtime.state) { old, new in
+                    // Meeting events sent while the socket was down are lost.
+                    guard new == .connected, old != .connected, case .signedIn = auth.state else { return }
+                    let stores = stores
+                    Task { await stores.meetings.refreshIfStale() }
+                }
                 .onChange(of: stores.inbox.unreadCount) { _, count in
                     guard case .signedIn = auth.state else { return }
                     Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) }
@@ -360,6 +354,7 @@ struct CollabuteApp: App {
         case .signedOut:
             realtime.disconnect()
             notificationCenter.clearAll()
+            notificationCenter.pendingTap = nil
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
             if activeAccount != nil { endAccount() }
@@ -385,6 +380,7 @@ struct CollabuteApp: App {
         case .active:
             let stores = stores
             Task { await realtime.connect() }
+            Task { await stores.meetings.refreshIfStale() }
             Task { await stores.upcoming.load() }
             Task { await stores.inbox.refreshCount() }
             flow.warmUp()
@@ -446,6 +442,7 @@ struct CollabuteApp: App {
         obvee.reset()
         VoiceConsent.shared.signedOut()
         notificationCenter.clearAll()
+        notificationCenter.pendingTap = nil
         stores.meetings.reset()
         stores.upcoming.reset()
         let fresh = AccountStores(apiClient: apiClient, meetingsAPI: meetingsAPI, chatClient: chatClient, chatAPI: chatAPI)
