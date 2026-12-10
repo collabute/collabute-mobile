@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -41,20 +42,74 @@ public enum CBDayPhase: String, CaseIterable, Sendable {
     }
 }
 
-/// Each photo is a 2560 px HEIC (about 14 MB once decoded). Decode it once,
-/// up front, and keep only the phase on screen, instead of decoding the file
-/// on every body evaluation.
+/// Each photo is a 2560 × 1428 HEIC. It is decoded off the main thread with
+/// ImageIO, no larger than the screen's long side in pixels, and only the
+/// part of the day on screen is kept.
 @MainActor
-enum CBLandscapeImages {
+public enum CBLandscapeImages {
     private static var cached: (phase: CBDayPhase, image: UIImage)?
+    private static var loading: (phase: CBDayPhase, task: Task<UIImage?, Never>)?
+    private static var maxPixelSize: Int?
+    private static var sceneObserver: (any NSObjectProtocol)?
 
-    static func image(for phase: CBDayPhase) -> UIImage? {
-        if let cached, cached.phase == phase { return cached.image }
-        guard let url = Bundle.module.url(forResource: "landscape-\(phase.rawValue)", withExtension: "heic"),
-              let file = UIImage(contentsOfFile: url.path) else { return nil }
-        let image = file.preparingForDisplay() ?? file
-        cached = (phase, image)
+    /// Starts decoding the current part of the day as the window connects,
+    /// so the first frame usually finds it ready. Call at launch.
+    public static func prewarm() {
+        guard sceneObserver == nil, maxPixelSize == nil else { return }
+        sceneObserver = NotificationCenter.default.addObserver(
+            forName: UIScene.willConnectNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                if let observer = sceneObserver {
+                    NotificationCenter.default.removeObserver(observer)
+                    sceneObserver = nil
+                }
+                maxPixelSize = currentScreenPixels()
+                Task { _ = await image(for: .current()) }
+            }
+        }
+    }
+
+    static func cachedImage(for phase: CBDayPhase) -> UIImage? {
+        guard let cached, cached.phase == phase else { return nil }
+        return cached.image
+    }
+
+    static func image(for phase: CBDayPhase) async -> UIImage? {
+        if let image = cachedImage(for: phase) { return image }
+        let task: Task<UIImage?, Never>
+        if let loading, loading.phase == phase {
+            task = loading.task
+        } else {
+            let maxPixelSize = maxPixelSize ?? currentScreenPixels()
+            task = Task.detached(priority: .userInitiated) { decode(phase, maxPixelSize: maxPixelSize) }
+            loading = (phase, task)
+        }
+        let image = await task.value
+        if loading?.phase == phase {
+            if let image { cached = (phase, image) }
+            loading = nil
+        }
         return image
+    }
+
+    private static func currentScreenPixels() -> Int? {
+        let screen = UIApplication.shared.connectedScenes.lazy.compactMap { ($0 as? UIWindowScene)?.screen }.first
+        return screen.map { Int(max($0.nativeBounds.width, $0.nativeBounds.height)) }
+    }
+
+    nonisolated static func decode(_ phase: CBDayPhase, maxPixelSize: Int?) -> UIImage? {
+        guard let url = Bundle.module.url(forResource: "landscape-\(phase.rawValue)", withExtension: "heic"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { return nil }
+        var options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        if let maxPixelSize { options[kCGImageSourceThumbnailMaxPixelSize] = maxPixelSize }
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 }
 
@@ -63,15 +118,18 @@ enum CBLandscapeImages {
 public struct CBLandscape: View {
     let phase: CBDayPhase
     let fade: Bool
+    @State private var image: UIImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(phase: CBDayPhase = .current(), fade: Bool = true) {
         self.phase = phase
         self.fade = fade
+        _image = State(initialValue: CBLandscapeImages.cachedImage(for: phase))
     }
 
     public var body: some View {
         GeometryReader { geo in
-            if let image = CBLandscapeImages.image(for: phase) {
+            if let image {
                 let scale = max(geo.size.width / image.size.width, geo.size.height / image.size.height)
                 let w = image.size.width * scale
                 let h = image.size.height * scale
@@ -84,9 +142,14 @@ public struct CBLandscape: View {
                     )
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                     .clipped()
+                    .transition(.opacity)
             } else {
-                CBColors.cardElev
+                CBColors.bg
             }
+        }
+        .task(id: phase) {
+            guard let loaded = await CBLandscapeImages.image(for: phase), loaded !== image else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3)) { image = loaded }
         }
         .overlay(alignment: .bottom) {
             if fade {

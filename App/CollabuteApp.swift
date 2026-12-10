@@ -61,6 +61,7 @@ struct CollabuteApp: App {
     /// The signed-in account (`user|cache owner`) the in-memory stores belong to.
     @State private var activeAccount: String?
     @State private var signOutTask: Task<Void, Never>?
+    @State private var isDeletingAccount = false
     @State private var flow: FlowController
     @State private var obvee: ObveeSession
     private let apiClient: APIClient
@@ -85,6 +86,7 @@ struct CollabuteApp: App {
             }
         }()
 
+        CBLandscapeImages.prewarm()
         let auth = AuthService()
         // One token source for every client: refreshed first when it has
         // expired, so a request after a suspension doesn't start with a 401.
@@ -92,14 +94,14 @@ struct CollabuteApp: App {
         let tokenProvider: TokenProvider = { [weak auth] in
             await auth?.validAccessToken()
         }
-        let apiClient = APIClient(
-            tokenProvider: tokenProvider,
-            unauthorizedHandler: { [weak auth] rejected in
-                await auth?.handleUnauthorized(rejectedToken: rejected) ?? .rejected
-            }
-        )
+        // Every client that sends the token asks the session about a 401, so a
+        // revoked session refreshes or prompts sign-in the same way everywhere.
+        let unauthorizedHandler: UnauthorizedHandler = { [weak auth] rejected in
+            await auth?.handleUnauthorized(rejectedToken: rejected) ?? .rejected
+        }
+        let apiClient = APIClient(tokenProvider: tokenProvider, unauthorizedHandler: unauthorizedHandler)
         let meetingsAPI = MeetingsAPI(client: apiClient)
-        let chatClient = ChatClient(tokenProvider: tokenProvider)
+        let chatClient = ChatClient(tokenProvider: tokenProvider, unauthorizedHandler: unauthorizedHandler)
         let chatAPI = ChatAPI(client: apiClient)
         UpcomingStore.registerNotificationCategory()
         let notificationCenter = CBNotificationCenter()
@@ -139,7 +141,10 @@ struct CollabuteApp: App {
         // iOS only lets a background app start recording right away.
         flow.beforeConnect = { [weak auth] in
             guard let auth else { return }
-            if case .signedOut = auth.state { await auth.restore() }
+            switch auth.state {
+            case .signedOut, .restoring: await auth.restore()
+            case .signingIn, .signedIn, .sessionExpired: break
+            }
             await auth.ensureFreshToken()
         }
         FlowIntentBridge.toggle = { [flow] in
@@ -204,8 +209,21 @@ struct CollabuteApp: App {
         let stores = AccountStores(apiClient: apiClient, meetingsAPI: meetingsAPI, chatClient: chatClient, chatAPI: chatAPI)
         stores.wire(notificationCenter)
 
+        // AuthService restores cached sign-in synchronously so mainTabs mounts
+        // on frame 1. Scope the stores to that account synchronously too, so
+        // MeetingsScreen's first load uses the right cacheOwner and generation
+        // instead of getting cancelled when `.task` runs `beginAccount`.
+        var initialAccount: String?
+        if case .signedIn(let user) = auth.state {
+            let owner = user.organizationId ?? user.id
+            initialAccount = "\(user.id)|\(owner)"
+            VoiceConsent.shared.signedIn(accountId: user.id)
+            stores.meetings.setAccount(userId: user.id, organizationId: user.organizationId)
+        }
+
         _auth = State(initialValue: auth)
         _stores = State(initialValue: stores)
+        _activeAccount = State(initialValue: initialAccount)
         _notificationCenter = State(initialValue: notificationCenter)
         _realtime = State(initialValue: realtime)
         _pushService = State(initialValue: pushService)
@@ -216,12 +234,15 @@ struct CollabuteApp: App {
         self.meetingsAPI = meetingsAPI
         self.chatClient = chatClient
         self.chatAPI = chatAPI
-        let obvee = ObveeSession(api: ObveeAPI(client: apiClient, tokenProvider: tokenProvider))
+        let obvee = ObveeSession(api: ObveeAPI(client: apiClient, tokenProvider: tokenProvider, unauthorizedHandler: unauthorizedHandler))
         _obvee = State(initialValue: obvee)
         // The Action Button, Control Center and Siri reach Obvee through these.
         obvee.beforeConnect = { [weak auth] in
             guard let auth else { return }
-            if case .signedOut = auth.state { await auth.restore() }
+            switch auth.state {
+            case .signedOut, .restoring: await auth.restore()
+            case .signingIn, .signedIn, .sessionExpired: break
+            }
             await auth.ensureFreshToken()
         }
         obvee.diagnostics = { FlowDiagnostics.note($0) }
@@ -272,7 +293,8 @@ struct CollabuteApp: App {
                 jobs: stores.jobs,
                 obvee: obvee,
                 makeRecordingSession: makeRecordingSession,
-                onSignOut: performSignOut
+                onSignOut: performSignOut,
+                onDeleteAccount: deleteAccount
             )
                 .preferredColorScheme(prefs.preferredColorScheme)
                 .tint(prefs.accentColor)
@@ -349,7 +371,9 @@ struct CollabuteApp: App {
             Task { await stores.inbox.refreshCount() }
             Task {
                 if scenePhase != .background { await realtime.connect() }
-                await pushService.requestAndRegister()
+                // No prompt here: Activity and Settings › Notifications ask in
+                // context. This only re-registers a device that already allowed it.
+                await pushService.registerIfAuthorized()
             }
         case .signedOut:
             realtime.disconnect()
@@ -364,7 +388,7 @@ struct CollabuteApp: App {
             notificationCenter.clearAll()
             SettingsDataCache.clearAll()
             clearFeatureSnapshots()
-        case .signingIn:
+        case .signingIn, .restoring:
             break
         }
     }
@@ -394,29 +418,56 @@ struct CollabuteApp: App {
     }
 
     private func performSignOut() async {
-        guard signOutTask == nil else { return }
-        let pushService = pushService
+        guard signOutTask == nil, !isDeletingAccount else { return }
         let task = Task { @MainActor in
-            // Tell the gateway to stop pushing to this device while the
-            // session can still authenticate. Bounded, so a dead network
-            // never holds sign-out hostage; on failure the token stays
-            // persisted and the next account's registration rebinds it.
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { try? await pushService.unregister() }
-                group.addTask { try? await Task.sleep(for: .seconds(5)) }
-                await group.next()
-                group.cancelAll()
-            }
-            realtime.disconnect()
-            obvee.stop(reason: nil)
-            SettingsDataCache.clearAll()
-            clearFeatureSnapshots()
-            endAccount()
-            auth.signOut()
+            await unregisterPush()
+            endSession()
         }
         signOutTask = task
         await task.value
         signOutTask = nil
+    }
+
+    /// Push is unregistered first, while the account can still authenticate.
+    /// Once the DELETE succeeds the session ends locally in the same step, so
+    /// nothing else calls the gateway with the dead account's token (a 401
+    /// there would refresh, fail, and flash "Session expired").
+    private func deleteAccount() async throws {
+        guard signOutTask == nil, !isDeletingAccount else { return }
+        isDeletingAccount = true
+        defer { isDeletingAccount = false }
+        await unregisterPush()
+        do {
+            try await teamAPI.deleteAccount()
+        } catch {
+            let pushService = pushService
+            Task { await pushService.registerIfAuthorized() }
+            throw error
+        }
+        endSession()
+    }
+
+    /// Tells the gateway to stop pushing to this device. Bounded, so a dead
+    /// network never holds sign-out hostage; on failure the token stays
+    /// persisted and the next account's registration rebinds it.
+    private func unregisterPush() async {
+        let pushService = pushService
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { try? await pushService.unregister() }
+            group.addTask { try? await Task.sleep(for: .seconds(5)) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    /// Ends the session on this device only, with no network calls.
+    private func endSession() {
+        realtime.disconnect()
+        obvee.stop(reason: nil)
+        SettingsDataCache.clearAll()
+        clearFeatureSnapshots()
+        endAccount()
+        auth.signOut()
     }
 
     private func beginAccount(_ user: AuthUser) {
@@ -437,6 +488,7 @@ struct CollabuteApp: App {
     /// delivered and scheduled notifications, and the badge.
     private func endAccount() {
         activeAccount = nil
+        stores.chatHome.stop()
         flow.reset()
         flow.clearHistory()
         obvee.reset()

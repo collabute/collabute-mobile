@@ -5,8 +5,15 @@ import Networking
 /// dropped mid-answer.
 public enum ChatStreamError: Error, Sendable, Equatable {
     case interrupted
+    /// The socket went away mid-answer (often the app being suspended).
+    case connectionLost
 
-    public var userMessage: String { "The answer was cut off. Try again." }
+    public var userMessage: String {
+        switch self {
+        case .interrupted: return "The answer was cut off. Try again."
+        case .connectionLost: return "Connection lost. Try again."
+        }
+    }
 }
 
 /// Server-sent events from the chat endpoints: one `data: {json}` event per
@@ -18,32 +25,46 @@ public struct ChatClient: Sendable {
 
     private let baseURL: URL
     private let tokenProvider: TokenProvider
+    private let unauthorizedHandler: UnauthorizedHandler?
     private let session: URLSession
 
-    public init(baseURL: URL = CBEnvironment.apiURL, tokenProvider: @escaping TokenProvider) {
+    public init(
+        baseURL: URL = CBEnvironment.apiURL,
+        session: URLSession? = nil,
+        tokenProvider: @escaping TokenProvider,
+        unauthorizedHandler: UnauthorizedHandler? = nil
+    ) {
         self.baseURL = baseURL
         self.tokenProvider = tokenProvider
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 120
-        config.timeoutIntervalForResource = 600
-        self.session = URLSession(configuration: config)
+        self.unauthorizedHandler = unauthorizedHandler
+        self.session = session ?? {
+            let config = URLSessionConfiguration.default
+            config.timeoutIntervalForRequest = 120
+            config.timeoutIntervalForResource = 600
+            return URLSession(configuration: config)
+        }()
     }
 
     func stream<Body: Encodable & Sendable>(path: String, body: Body) -> AsyncThrowingStream<ChatStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    guard let token = await tokenProvider() else { throw APIError.unauthorized }
-                    var request = URLRequest(url: baseURL.appending(path: path))
-                    request.httpMethod = "POST"
-                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                    request.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Collabute-Timezone")
-                    request.httpBody = try JSONEncoder().encode(body)
-
-                    let (bytes, response) = try await session.bytes(for: request)
-                    if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    let httpBody = try JSONEncoder().encode(body)
+                    let (bytes, http) = try await openAuthorizedStream(
+                        session: session,
+                        tokenProvider: tokenProvider,
+                        unauthorizedHandler: unauthorizedHandler
+                    ) { token in
+                        var request = URLRequest(url: baseURL.appending(path: path))
+                        request.httpMethod = "POST"
+                        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                        request.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Collabute-Timezone")
+                        request.httpBody = httpBody
+                        return request
+                    }
+                    if !(200..<300).contains(http.statusCode) {
                         throw Self.error(forStatus: http.statusCode)
                     }
 
@@ -84,11 +105,11 @@ public struct ChatClient: Sendable {
         }
     }
 
-    static func error(for error: URLError) -> APIError {
-        switch error.code {
-        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed: return .offline
-        default: return .transport(error.localizedDescription)
-        }
+    /// A dropped socket isn't being offline: it is what a suspended app sees
+    /// on return, with the network fine.
+    static func error(for error: URLError) -> Error {
+        if error.code == .networkConnectionLost { return ChatStreamError.connectionLost }
+        return APIError.from(transportError: error)
     }
 }
 

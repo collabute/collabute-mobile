@@ -243,8 +243,9 @@ import Networking
         StubURLProtocol.register(host: host) { _ in (200, Data(#"{"user":\#(userJSON(alice))}"#.utf8)) }
         let store = MemoryTokenStore(tokens: .issued(accessToken: freshToken("a"), refreshToken: "r"), user: alice, locked: true)
         let auth = AuthService(tokenStore: store, apiURL: URL(string: "https://\(host)")!, session: StubURLProtocol.session())
+        #expect(auth.state == .restoring)
         await auth.restore()
-        #expect(auth.state == .signedOut)
+        #expect(auth.state == .restoring)
         store.unlock()
         NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
         #expect(await eventually { auth.state == .signedIn(alice) })
@@ -266,5 +267,107 @@ import Networking
         await auth.restore()
         #expect(auth.state == .signedIn(alice))
         #expect(await auth.validAccessToken() == newToken)
+    }
+
+    @Test func storedSessionIsSignedInBeforeRestoreRuns() {
+        let store = MemoryTokenStore(tokens: .issued(accessToken: freshToken("a"), refreshToken: "r"), user: alice)
+        let auth = AuthService(tokenStore: store, apiURL: URL(string: "https://\(uniqueHost())")!, session: StubURLProtocol.session())
+        #expect(auth.state == .signedIn(alice))
+        #expect(auth.currentAccessToken() == store.storedTokens?.accessToken)
+    }
+
+    @Test func noStoredSessionStartsSignedOut() {
+        let auth = AuthService(tokenStore: MemoryTokenStore(), apiURL: URL(string: "https://\(uniqueHost())")!, session: StubURLProtocol.session())
+        #expect(auth.state == .signedOut)
+    }
+
+    @Test func tokensWithoutACachedUserRestoreThroughTheNetwork() async {
+        let host = uniqueHost()
+        StubURLProtocol.register(host: host) { _ in (200, Data(#"{"user":\#(userJSON(alice))}"#.utf8)) }
+        let store = MemoryTokenStore(tokens: .issued(accessToken: freshToken("a"), refreshToken: "r"))
+        let auth = AuthService(tokenStore: store, apiURL: URL(string: "https://\(host)")!, session: StubURLProtocol.session())
+        #expect(auth.state == .restoring)
+        await auth.restore()
+        #expect(auth.state == .signedIn(alice))
+    }
+
+    @Test func restoringFallsBackToSignInWhenNoUserCanBeLoaded() async {
+        let host = uniqueHost()
+        StubURLProtocol.register(host: host) { _ in (503, Data()) }
+        let store = MemoryTokenStore(tokens: .issued(accessToken: freshToken("a"), refreshToken: "r"))
+        let auth = AuthService(tokenStore: store, apiURL: URL(string: "https://\(host)")!, session: StubURLProtocol.session())
+        await auth.restore()
+        #expect(auth.state == .signedOut)
+    }
+
+    @Test(arguments: [
+        (400, #"{"message":"invalid_grant"}"#),
+        (403, #"{"message":"revoked"}"#),
+        (200, #"{"unexpected":true}"#),
+        (200, "<html></html>"),
+    ])
+    func refreshVerdictsOtherThan401AlsoExpireTheSession(status: Int, body: String) async {
+        let refreshes = Recorder()
+        let (auth, store, old) = await signedIn(host: uniqueHost()) { req in
+            if req.url!.path.hasSuffix("/token/refresh") {
+                refreshes.record("refresh")
+                return (status, Data(body.utf8))
+            }
+            return (200, Data(#"{"user":\#(userJSON(alice))}"#.utf8))
+        }
+        #expect(await auth.handleUnauthorized(rejectedToken: old) == .rejected)
+        #expect(auth.state == .sessionExpired(alice))
+        #expect(store.storedTokens == nil)
+        #expect(refreshes.count("refresh") == 1)
+    }
+
+    @Test func transientRefreshStatuses() {
+        for status in [408, 429, 500, 502, 503, 504] {
+            #expect(AuthService.isTransientRefreshFailure(status: status))
+        }
+        for status in [200, 400, 401, 403, 404] {
+            #expect(!AuthService.isTransientRefreshFailure(status: status))
+        }
+    }
+
+    @Test func aFreshTokenRejectedTwiceExpiresTheSession() async {
+        let newToken = freshToken("new")
+        let (auth, _, old) = await signedIn(host: uniqueHost()) { req in
+            if req.url!.path.hasSuffix("/token/refresh") {
+                return (200, Data(#"{"token":"\#(newToken)","refreshToken":"refresh-2"}"#.utf8))
+            }
+            return (200, Data(#"{"user":\#(userJSON(alice))}"#.utf8))
+        }
+        #expect(await auth.handleUnauthorized(rejectedToken: old) == .refreshed(newToken))
+        #expect(await auth.handleUnauthorized(rejectedToken: newToken) == .rejected)
+        #expect(auth.state == .signedIn(alice))
+        #expect(await auth.handleUnauthorized(rejectedToken: newToken) == .rejected)
+        #expect(auth.state == .sessionExpired(alice))
+        #expect(auth.currentAccessToken() == nil)
+    }
+
+    @Test func cancellingReauthenticationKeepsTheExpiredSession() async throws {
+        let (auth, _, old) = await signedIn(host: uniqueHost()) { req in
+            if req.url!.path.hasSuffix("/token/refresh") { return (401, Data()) }
+            return (200, Data(#"{"user":\#(userJSON(alice))}"#.utf8))
+        }
+        _ = await auth.handleUnauthorized(rejectedToken: old)
+        #expect(auth.state == .sessionExpired(alice))
+        #expect(!auth.isReauthenticating)
+
+        _ = try #require(auth.prepareLogin(provider: nil))
+        #expect(auth.state == .signingIn)
+        #expect(auth.isReauthenticating)
+
+        auth.markCallbackError(AuthError.cancelled)
+        #expect(auth.state == .sessionExpired(alice))
+        #expect(auth.lastError == .cancelled)
+    }
+
+    @Test func aFirstSignInIsNotAReauthentication() throws {
+        let auth = AuthService(tokenStore: MemoryTokenStore(), apiURL: URL(string: "https://\(uniqueHost())")!, session: StubURLProtocol.session())
+        _ = try #require(auth.prepareLogin(provider: nil))
+        #expect(auth.state == .signingIn)
+        #expect(!auth.isReauthenticating)
     }
 }

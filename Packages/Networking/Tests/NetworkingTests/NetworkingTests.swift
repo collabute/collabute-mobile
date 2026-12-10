@@ -227,6 +227,64 @@ import Testing
     }
 }
 
+@Suite struct AuthorizedStreamTests {
+    func open(host: String, handler: UnauthorizedHandler?) async throws -> HTTPURLResponse {
+        let (_, http) = try await openAuthorizedStream(
+            session: StubURLProtocol.session(),
+            tokenProvider: { "stale" },
+            unauthorizedHandler: handler
+        ) { token in
+            var request = URLRequest(url: URL(string: "https://\(host)/api/chat/stream")!)
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            return request
+        }
+        return http
+    }
+
+    @Test func a401RefreshesOnceAndReopensWithTheNewToken() async throws {
+        let host = uniqueHost()
+        let seen = Counter()
+        StubURLProtocol.register(host: host) { req in
+            let auth = req.value(forHTTPHeaderField: "Authorization") ?? "none"
+            seen.record(auth)
+            return auth == "Bearer fresh" ? (200, [:], Data("data: {}\n\n".utf8)) : (401, [:], Data())
+        }
+        let refreshes = Counter()
+        let http = try await open(host: host) { rejected in
+            refreshes.record(rejected ?? "nil")
+            return .refreshed("fresh")
+        }
+        #expect(http.statusCode == 200)
+        #expect(seen.all == ["Bearer stale", "Bearer fresh"])
+        #expect(refreshes.all == ["stale"])
+    }
+
+    @Test func aSecond401IsReturnedInsteadOfLooping() async throws {
+        let host = uniqueHost()
+        let calls = Counter()
+        StubURLProtocol.register(host: host) { _ in calls.record("x"); return (401, [:], Data()) }
+        let http = try await open(host: host) { _ in .refreshed("b") }
+        #expect(http.statusCode == 401)
+        #expect(calls.count == 2)
+    }
+
+    @Test func refreshOutcomesMapLikeAPIClient() async {
+        for (outcome, expected) in [(TokenRefreshOutcome.rejected, APIError.unauthorized),
+                                    (.unavailable, .transport("session refresh unavailable"))] {
+            let host = uniqueHost()
+            StubURLProtocol.register(host: host) { _ in (401, [:], Data()) }
+            await #expect(throws: expected) { _ = try await open(host: host) { _ in outcome } }
+        }
+    }
+
+    @Test func withoutAHandlerThe401IsReturned() async throws {
+        let host = uniqueHost()
+        StubURLProtocol.register(host: host) { _ in (401, [:], Data()) }
+        #expect(try await open(host: host, handler: nil).statusCode == 401)
+    }
+}
+
 @Suite struct LocalSnapshotCacheTests {
     @Test func savesAndLoadsForTheSameOwnerOnly() async {
         let key = "test.\(UUID().uuidString)"

@@ -26,6 +26,11 @@ public final class CBNotificationCenter {
     public private(set) var unseenMeetingEvents: Int = 0
 
     public private(set) var overviewStreams: [String: MeetingOverviewStreamState] = [:]
+    /// Brief deltas not yet published. A fast stream then redraws the meeting
+    /// screen (and re-parses its Markdown) a dozen times a second, not per token.
+    @ObservationIgnored private var pendingOverviews: [String: MeetingOverviewStreamState] = [:]
+    @ObservationIgnored private var overviewFlush: Task<Void, Never>?
+    static let overviewFlushInterval = Duration.milliseconds(80)
 
     /// The meeting the user is currently viewing (MeetingDetailScreen sets
     /// this on appear and clears on disappear). Used to suppress in-app
@@ -89,13 +94,14 @@ public final class CBNotificationCenter {
             onMeetingStatusChange?(change)
 
         case .meetingOverviewStarted(let started):
+            pendingOverviews[started.meetingId] = nil
             overviewStreams[started.meetingId] = MeetingOverviewStreamState(
                 meetingId: started.meetingId,
                 isStreaming: true
             )
 
         case .meetingOverviewDelta(let delta):
-            var state = overviewStreams[delta.meetingId] ?? MeetingOverviewStreamState(
+            var state = pendingOverviews[delta.meetingId] ?? overviewStreams[delta.meetingId] ?? MeetingOverviewStreamState(
                 meetingId: delta.meetingId,
                 isStreaming: true
             )
@@ -104,9 +110,19 @@ public final class CBNotificationCenter {
             state.text += delta.text
             state.isStreaming = true
             state.errorMessage = nil
-            overviewStreams[delta.meetingId] = state
+            pendingOverviews[delta.meetingId] = state
+            guard overviewFlush == nil else { return }
+            overviewFlush = Task { [weak self] in
+                try? await Task.sleep(for: Self.overviewFlushInterval)
+                guard let self, !Task.isCancelled else { return }
+                self.overviewFlush = nil
+                guard !self.pendingOverviews.isEmpty else { return }
+                self.overviewStreams.merge(self.pendingOverviews) { $1 }
+                self.pendingOverviews = [:]
+            }
 
         case .meetingOverviewCompleted(let overview):
+            pendingOverviews[overview.meetingId] = nil
             var state = overviewStreams[overview.meetingId] ?? MeetingOverviewStreamState(
                 meetingId: overview.meetingId
             )
@@ -129,7 +145,7 @@ public final class CBNotificationCenter {
             onMeetingOverviewCompleted?(overview)
 
         case .meetingOverviewFailed(let failed):
-            var state = overviewStreams[failed.meetingId] ?? MeetingOverviewStreamState(
+            var state = pendingOverviews.removeValue(forKey: failed.meetingId) ?? overviewStreams[failed.meetingId] ?? MeetingOverviewStreamState(
                 meetingId: failed.meetingId
             )
             state.isStreaming = false
@@ -209,6 +225,9 @@ public final class CBNotificationCenter {
     public func clearAll() {
         inbox.removeAll()
         overviewStreams.removeAll()
+        pendingOverviews.removeAll()
+        overviewFlush?.cancel()
+        overviewFlush = nil
         unseenTaskEvents = 0
         unseenMeetingEvents = 0
     }

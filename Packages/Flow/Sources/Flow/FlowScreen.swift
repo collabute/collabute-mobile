@@ -68,17 +68,17 @@ public struct FlowScreen: View {
             .ignoresSafeArea()
         }
         .task {
-            // Ask here, in front: the Action Button starts Flow in the
-            // background, where iOS can't ask.
-            if AVAudioApplication.shared.recordPermission == .undetermined {
-                _ = await AVAudioApplication.requestRecordPermission()
-            }
+            // No prompt here: every tab is built at launch, so this runs even
+            // when Flow isn't showing. The setup row's Allow and the first
+            // press of the orb ask in context.
             refreshSetup()
         }
         .onChange(of: scenePhase) { _, now in
             if now == .active { refreshSetup() }
         }
         .onChange(of: flow.phase) { _, now in
+            // The orb may just have asked for the microphone.
+            if micStatus == .undetermined { refreshSetup() }
             if !now.isActive {
                 locked = false
                 pressStartedFlow = false
