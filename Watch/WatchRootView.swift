@@ -12,6 +12,7 @@ struct WatchRootView: View {
     @Bindable var session: WatchSessionManager
     @Bindable var flow: WatchFlowController
     @Bindable var recorder: WatchMeetingRecorder
+    @Bindable var obvee: WatchObveeController
 
     @State private var showVoiceConsent = false
     @State private var pendingConsentAction: ConsentAction?
@@ -19,6 +20,7 @@ struct WatchRootView: View {
 
     private enum ConsentAction {
         case startFlow
+        case startObvee
         case startMeeting(WatchUpcomingEvent?)
     }
 
@@ -38,6 +40,8 @@ struct WatchRootView: View {
                         navigationPath.append(Destination.meetingById(id: id, title: title))
                     }
                 )
+            } else if obvee.phase.isPresented {
+                WatchObveeView(obvee: obvee)
             } else if flow.phase.isPresented {
                 WatchFlowView(flow: flow)
             } else if !session.isSignedIn {
@@ -48,6 +52,7 @@ struct WatchRootView: View {
                         session: session,
                         flow: flow,
                         onStartFlow: { startFlow() },
+                        onStartObvee: { startObvee() },
                         onRecordQuick: { startMeeting(nil) },
                         onRecordEvent: { startMeeting($0) }
                     )
@@ -67,18 +72,22 @@ struct WatchRootView: View {
         .sheet(isPresented: $showVoiceConsent, onDismiss: {
             flow.needsVoiceConsent = false
             recorder.needsVoiceConsent = false
+            obvee.needsVoiceConsent = false
         }) {
             WatchVoiceConsentSheet(
                 onAllow: {
                     VoiceConsent.shared.grant()
                     flow.needsVoiceConsent = false
                     recorder.needsVoiceConsent = false
+                    obvee.needsVoiceConsent = false
                     showVoiceConsent = false
                     let next = pendingConsentAction
                     pendingConsentAction = nil
                     switch next {
                     case .startFlow:
                         Task { await flow.start(autoStop: true) }
+                    case .startObvee:
+                        Task { await obvee.startCall() }
                     case .startMeeting(let event):
                         Task { await recorder.start(event: event) }
                     case .none:
@@ -88,6 +97,7 @@ struct WatchRootView: View {
                 onDecline: {
                     flow.needsVoiceConsent = false
                     recorder.needsVoiceConsent = false
+                    obvee.needsVoiceConsent = false
                     pendingConsentAction = nil
                     showVoiceConsent = false
                 }
@@ -96,6 +106,12 @@ struct WatchRootView: View {
         .onChange(of: flow.needsVoiceConsent) { _, needed in
             if needed {
                 pendingConsentAction = .startFlow
+                showVoiceConsent = true
+            }
+        }
+        .onChange(of: obvee.needsVoiceConsent) { _, needed in
+            if needed {
+                pendingConsentAction = .startObvee
                 showVoiceConsent = true
             }
         }
@@ -123,6 +139,15 @@ struct WatchRootView: View {
         Task { await flow.start(autoStop: true) }
     }
 
+    private func startObvee() {
+        if !VoiceConsent.shared.isGranted {
+            pendingConsentAction = .startObvee
+            showVoiceConsent = true
+            return
+        }
+        Task { await obvee.startCall() }
+    }
+
     private func startMeeting(_ event: WatchUpcomingEvent?) {
         if !VoiceConsent.shared.isGranted {
             pendingConsentAction = .startMeeting(event)
@@ -139,6 +164,7 @@ private struct WatchHomeView: View {
     @Bindable var session: WatchSessionManager
     @Bindable var flow: WatchFlowController
     let onStartFlow: () -> Void
+    let onStartObvee: () -> Void
     let onRecordQuick: () -> Void
     let onRecordEvent: (WatchUpcomingEvent) -> Void
 
@@ -146,6 +172,30 @@ private struct WatchHomeView: View {
         List {
             // Primary actions — immediately visible on launch with zero clipping.
             Section {
+                Button(action: onStartObvee) {
+                    HStack(spacing: 10) {
+                        WatchObveeOrb(mode: .listening, level: 0)
+                            .frame(width: 34, height: 34)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Obvee")
+                                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                .foregroundStyle(WatchColors.fg)
+                            Text("Talk to your assistant")
+                                .font(.system(size: 11, design: .rounded))
+                                .foregroundStyle(WatchColors.muted)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "phone.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(WatchColors.success)
+                    }
+                    .padding(.vertical, 3)
+                }
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(WatchColors.surfaceElevated)
+                )
+
                 Button(action: onStartFlow) {
                     HStack(spacing: 10) {
                         ZStack {
@@ -458,7 +508,7 @@ private struct WatchVoiceConsentSheet: View {
                 Text("Voice Audio")
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
                     .foregroundStyle(WatchColors.fg)
-                Text("Flow and meeting recording send your audio to Collabute and its AI transcription providers to create clean text and meeting notes.")
+                Text("Flow, Obvee and meeting recording send your audio to Collabute and its AI transcription providers to create clean text and meeting notes.")
                     .font(.system(size: 12, design: .rounded))
                     .foregroundStyle(WatchColors.muted)
                 Button("Allow", action: onAllow)
