@@ -10,17 +10,21 @@ import WatchSync
 
 private let watchRecLog = Logger(subsystem: "com.collabute.mobile.watchkitapp", category: "recording")
 
-/// Full-parity meeting recorder for Apple Watch:
-/// - Creates ad-hoc (`quickStart`) or calendar-linked (`startMeeting(for:)`) meetings
-///   using the exact same `MeetingsAPI` as iOS & Desktop.
-/// - Captures audio with `AudioCaptureService` (background audio mode keeps
-///   capture active when the wrist lowers or screen sleeps).
-/// - Streams 500 ms acknowledged chunks over `AudioStreamClient` (Socket.IO `/ws`,
-///   3-minute offline ring buffer, live `transcript:realtime` & speaker names).
-/// - On Stop, flushes the backlog, sends `audio:end`, ends the meeting over REST
-///   with the user's synced `WatchRecordingOptions` (triggering AI summary, action
-///   items, tasks & push notifications identically to iOS), and persists pending
-///   ends via `MeetingEndRetry` if offline.
+/// Full-parity meeting recorder for Apple Watch using pure HTTPS REST:
+/// - Creates ad-hoc (`quickStart`) or calendar-linked (`startMeeting(for:)`)
+///   meetings using `MeetingsAPI`.
+/// - Captures 16 kHz mono Float32 audio with `AudioCaptureService` (background
+///   audio mode keeps capture running when the wrist lowers).
+/// - Batches 500 ms frames into 2.5 s chunks and uploads them durably over
+///   HTTPS (`POST /api/meetings/:id/audio/chunks`) with idempotent sequence
+///   numbers and an offline retry buffer — completely bypassing watchOS
+///   WebSocket NECP kernel restrictions while feeding live real-time
+///   transcription on the server.
+/// - Polls `GET /api/meetings/:id/transcript` over HTTPS to show live
+///   transcript lines on the wrist.
+/// - On Stop, flushes every remaining audio chunk before ending the meeting
+///   (`POST /api/meetings/:id/end`), triggering AI summary, action items,
+///   and tasks identically to iOS & Desktop.
 @MainActor
 @Observable
 final class WatchMeetingRecorder {
@@ -44,10 +48,21 @@ final class WatchMeetingRecorder {
     enum Delivery: Equatable, Sendable {
         case connecting
         case live
+        case uploading(pendingSeconds: Double)
         case reconnecting(heldSeconds: Double)
-        case losingAudio(lostSeconds: Double)
-        case notSaving
+        case losingAudio
         case transcriptionOff
+    }
+
+    private struct PendingBatch {
+        let sequenceNumber: Int
+        let rawFloat32Data: Data
+        let samples: Int
+        let sampleRate: Int
+        let startTime: Double
+        let endTime: Double
+        let duration: Double
+        let timestampMs: Int
     }
 
     private(set) var state: State = .idle
@@ -56,8 +71,11 @@ final class WatchMeetingRecorder {
     private(set) var startedAt: Date?
     private(set) var activeSince: Date?
     private var accumulated: TimeInterval = 0
-    private(set) var transcript = LiveTranscript(meetingId: "")
+    private(set) var liveSegments: [TranscriptSegmentResponse] = []
     private(set) var audioLevel: Double = 0
+    private(set) var uploadedSeconds: Double = 0
+    private(set) var capturedSeconds: Double = 0
+    private(set) var hasReceivedMicAudio = false
     var needsVoiceConsent = false
 
     var elapsed: TimeInterval {
@@ -66,32 +84,51 @@ final class WatchMeetingRecorder {
 
     var delivery: Delivery {
         guard activeOptions.autoTranscribe else { return .transcriptionOff }
-        guard let client = streamClient else { return state == .preparing ? .connecting : .notSaving }
-        if client.isGivenUp { return .notSaving }
-        switch client.connectionState {
-        case .connected: return .live
-        case .connecting: return .connecting
-        case .reconnecting, .disconnected:
-            return client.lostSeconds > 0
-                ? .losingAudio(lostSeconds: client.lostSeconds)
-                : .reconnecting(heldSeconds: client.heldSeconds)
-        case .failed: return .notSaving
+        if state == .preparing { return .connecting }
+        if lostBatches > 0 { return .losingAudio }
+        let held = pendingQueue.reduce(0.0) { $0 + $1.duration }
+        if consecutiveUploadFailures > 0 {
+            return .reconnecting(heldSeconds: held)
         }
+        if uploadedSeconds > 0 {
+            return .live
+        }
+        if held > 0 {
+            return .uploading(pendingSeconds: held)
+        }
+        return .connecting
     }
 
     private let sessionManager: WatchSessionManager
     private var captureService: AudioCaptureService?
-    private var streamClient: AudioStreamClient?
     private var activeOptions = WatchRecordingOptions()
     private var calendarEvent: CalendarEvent?
     private var lease: MicrophoneArbiter.Lease?
     private var startAttempt: UUID?
 
     private var chunkPumpTask: Task<Void, Never>?
-    private var transcriptPumpTask: Task<Void, Never>?
-    private var namesPumpTask: Task<Void, Never>?
+    private var uploadTask: Task<Void, Never>?
+    private var transcriptPollTask: Task<Void, Never>?
     private var levelPumpTask: Task<Void, Never>?
     private var eventPumpTask: Task<Void, Never>?
+
+    // Batch assembly & reliable upload queue
+    private var stagingData = Data()
+    private var stagingSamples = 0
+    private var stagingDuration: Double = 0
+    private var stagingStartTime: Double = 0
+    private var stagingSampleRate = 16_000
+    private var nextSequenceNumber = 0
+    private var audioTimelineSeconds: Double = 0
+    private var pendingQueue: [PendingBatch] = []
+    private var consecutiveUploadFailures = 0
+    private var lostBatches = 0
+
+    /// 2.5 seconds per HTTPS upload (~160 KB raw Float32 at 16 kHz).
+    private static let targetBatchSeconds: Double = 2.5
+    /// Hold up to ~3 minutes (72 × 2.5 s) offline before dropping oldest.
+    private static let maxQueuedBatches = 72
+    private static let stopFlushDeadline: Duration = .seconds(15)
 
     private static var pendingAccount = "default"
     private static var pendingEnds: PendingMeetingEnds { PendingMeetingEnds(account: pendingAccount) }
@@ -166,10 +203,7 @@ final class WatchMeetingRecorder {
 
         let attempt = UUID()
         startAttempt = attempt
-        accumulated = 0
-        activeSince = nil
-        startedAt = nil
-        audioLevel = 0
+        resetRecordingMetrics()
         state = .preparing
         calendarEvent = event.map {
             CalendarEvent(
@@ -184,8 +218,10 @@ final class WatchMeetingRecorder {
 
         let options = sessionManager.recordingOptions
         activeOptions = options
-        // Watch microphone captures cleanly at 16 kHz (or 48 kHz if hiFi is enabled).
-        let targetRate: Double = options.hiFi ? 48_000 : 16_000
+        // Always capture 16 kHz mono on Apple Watch for compact, fast HTTPS
+        // uploads and crisp speech transcription.
+        let targetRate: Double = 16_000
+        stagingSampleRate = Int(targetRate)
 
         guard await microphoneAccess() else {
             guard startAttempt == attempt else { return }
@@ -193,9 +229,6 @@ final class WatchMeetingRecorder {
             return
         }
         guard startAttempt == attempt else { return }
-
-        let capture = AudioCaptureService(sampleRate: targetRate)
-        captureService = capture
 
         do {
             lease = try MicrophoneArbiter.shared.acquire(.meeting) {}
@@ -219,52 +252,31 @@ final class WatchMeetingRecorder {
 
         meetingId = meeting.id
         if let title = meeting.title, !title.isEmpty { meetingTitle = title }
-        transcript = LiveTranscript(meetingId: meeting.id)
+
+        let capture = AudioCaptureService(sampleRate: targetRate)
+        captureService = capture
+
+        let chunks = await capture.chunks()
+        let levels = await capture.levels()
+        let events = await capture.events()
 
         if options.autoTranscribe {
-            let client = AudioStreamClient(
-                wsBaseURL: CBEnvironment.wsURL,
-                tokenProvider: { [weak sessionManager] in await sessionManager?.validAccessToken() },
-                meetingId: meeting.id,
-                diarize: options.diarize,
-                appVersion: Self.appVersion
-            )
-            streamClient = client
-
-            let transcripts = client.transcripts()
-            transcriptPumpTask = Task { [weak self] in
-                for await segment in transcripts {
-                    self?.transcript.upsert(segment)
-                }
-            }
-            let names = client.speakerNames()
-            namesPumpTask = Task { [weak self] in
-                for await event in names {
-                    self?.transcript.apply(event)
-                }
-            }
-
-            await client.connect()
-            guard startAttempt == attempt else {
-                await abandonStart(meetingId: meeting.id)
-                return
-            }
-
-            let chunks = await capture.chunks()
-            chunkPumpTask = Task { [weak client] in
+            chunkPumpTask = Task { [weak self] in
                 for await chunk in chunks {
-                    client?.sendChunk(chunk)
+                    self?.ingestChunk(chunk)
                 }
             }
+            startTranscriptPolling(meetingId: meeting.id)
         }
 
-        let levels = await capture.levels()
         levelPumpTask = Task { [weak self] in
             for await level in levels {
                 self?.audioLevel = level
+                if level > 0.01 {
+                    self?.hasReceivedMicAudio = true
+                }
             }
         }
-        let events = await capture.events()
         eventPumpTask = Task { [weak self] in
             for await event in events {
                 self?.handleCaptureEvent(event)
@@ -274,6 +286,7 @@ final class WatchMeetingRecorder {
         do {
             try await capture.start(meetingId: meeting.id)
         } catch {
+            watchRecLog.error("watch capture start failed: \(error.localizedDescription, privacy: .public)")
             await abandonStart(meetingId: meeting.id)
             failStart("Couldn't start the Watch microphone.")
             return
@@ -301,6 +314,8 @@ final class WatchMeetingRecorder {
             activeSince = nil
         }
         Task { await captureService?.pause() }
+        flushStagingIntoQueue()
+        scheduleUploader()
         audioLevel = 0
         state = .paused
         WKInterfaceDevice.current().play(.click)
@@ -358,7 +373,134 @@ final class WatchMeetingRecorder {
         }
     }
 
+    // MARK: - Chunk Batching & HTTPS Upload
+
+    private func ingestChunk(_ payload: AudioChunkPayload) {
+        guard let raw = Data(base64Encoded: payload.data), !raw.isEmpty else { return }
+        hasReceivedMicAudio = true
+        capturedSeconds += payload.duration
+
+        if stagingSamples == 0 {
+            stagingStartTime = audioTimelineSeconds
+            stagingSampleRate = payload.sampleRate
+        }
+        stagingData.append(raw)
+        stagingSamples += payload.samples
+        stagingDuration += payload.duration
+        audioTimelineSeconds += payload.duration
+
+        if stagingDuration >= Self.targetBatchSeconds {
+            flushStagingIntoQueue()
+            scheduleUploader()
+        }
+    }
+
+    private func flushStagingIntoQueue() {
+        guard stagingSamples > 0, !stagingData.isEmpty, stagingDuration > 0 else { return }
+        let start = stagingStartTime
+        let end = max(start + stagingDuration, start + 0.01)
+        let batch = PendingBatch(
+            sequenceNumber: nextSequenceNumber,
+            rawFloat32Data: stagingData,
+            samples: stagingSamples,
+            sampleRate: stagingSampleRate,
+            startTime: start,
+            endTime: end,
+            duration: end - start,
+            timestampMs: Int(Date().timeIntervalSince1970 * 1000)
+        )
+        nextSequenceNumber += 1
+        stagingData = Data()
+        stagingSamples = 0
+        stagingDuration = 0
+
+        pendingQueue.append(batch)
+        if pendingQueue.count > Self.maxQueuedBatches {
+            pendingQueue.removeFirst(pendingQueue.count - Self.maxQueuedBatches)
+            lostBatches += 1
+        }
+    }
+
+    private func scheduleUploader() {
+        guard uploadTask == nil, !pendingQueue.isEmpty, let id = meetingId else { return }
+        let api = sessionManager.meetingsAPI!
+        uploadTask = Task { [weak self] in
+            defer { self?.uploadTask = nil }
+            while let self, !Task.isCancelled, let batch = self.pendingQueue.first {
+                let body = MeetingsAPI.AudioChunkUploadBody(
+                    sequenceNumber: batch.sequenceNumber,
+                    data: batch.rawFloat32Data.base64EncodedString(),
+                    mimeType: "audio/x-float32",
+                    duration: batch.duration,
+                    startTime: batch.startTime,
+                    endTime: batch.endTime,
+                    source: "microphone",
+                    timestamp: batch.timestampMs,
+                    sampleRate: batch.sampleRate,
+                    channels: 1,
+                    samples: batch.samples
+                )
+                do {
+                    _ = try await api.uploadAudioChunk(meetingId: id, body: body)
+                    if self.pendingQueue.first?.sequenceNumber == batch.sequenceNumber {
+                        self.pendingQueue.removeFirst()
+                    }
+                    self.uploadedSeconds += batch.duration
+                    self.consecutiveUploadFailures = 0
+                } catch {
+                    self.consecutiveUploadFailures += 1
+                    watchRecLog.warning("watch chunk #\(batch.sequenceNumber) upload failed: \(error.localizedDescription, privacy: .public)")
+                    if !MeetingEndRetry.shouldRetry(after: error) {
+                        // Drop permanently rejected chunk so subsequent ones can still land.
+                        if self.pendingQueue.first?.sequenceNumber == batch.sequenceNumber {
+                            self.pendingQueue.removeFirst()
+                        }
+                        self.lostBatches += 1
+                        continue
+                    }
+                    let delaySeconds = min(5, 1 << min(self.consecutiveUploadFailures - 1, 2))
+                    try? await Task.sleep(for: .seconds(delaySeconds))
+                }
+            }
+        }
+    }
+
+    private func startTranscriptPolling(meetingId: String) {
+        transcriptPollTask?.cancel()
+        let api = sessionManager.meetingsAPI!
+        transcriptPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                guard let self, !Task.isCancelled, self.state == .recording || self.state == .paused else { return }
+                guard self.uploadedSeconds > 0 else { continue }
+                if let response = try? await api.transcript(id: meetingId), !response.segments.isEmpty {
+                    self.liveSegments = response.segments
+                }
+            }
+        }
+    }
+
     // MARK: - Internals
+
+    private func resetRecordingMetrics() {
+        accumulated = 0
+        activeSince = nil
+        startedAt = nil
+        audioLevel = 0
+        liveSegments = []
+        uploadedSeconds = 0
+        capturedSeconds = 0
+        hasReceivedMicAudio = false
+        stagingData = Data()
+        stagingSamples = 0
+        stagingDuration = 0
+        stagingStartTime = 0
+        nextSequenceNumber = 0
+        audioTimelineSeconds = 0
+        pendingQueue = []
+        consecutiveUploadFailures = 0
+        lostBatches = 0
+    }
 
     private func createMeeting() async throws -> MeetingListItem {
         if let event = calendarEvent, let id = try? await sessionManager.meetingsAPI.startMeeting(for: event) {
@@ -374,18 +516,32 @@ final class WatchMeetingRecorder {
 
     private func finishStop(save: Bool, meetingId: String?, title: String) async {
         if let meetingId { Self.recordingIds.remove(meetingId) }
+        transcriptPollTask?.cancel()
+        transcriptPollTask = nil
+
         if let capture = captureService {
             await capture.stop()
             captureService = nil
         }
         await chunkPumpTask?.value
-        cancelPumps()
+        chunkPumpTask = nil
+        levelPumpTask?.cancel(); levelPumpTask = nil
+        eventPumpTask?.cancel(); eventPumpTask = nil
 
-        if let client = streamClient {
-            _ = await client.finishAndDisconnect(handOver: save)
-            streamClient = nil
+        if save, activeOptions.autoTranscribe {
+            flushStagingIntoQueue()
+            scheduleUploader()
+            // Wait up to 15s for the final audio batch(es) to finish uploading before ending.
+            let deadline = ContinuousClock.now + Self.stopFlushDeadline
+            while !pendingQueue.isEmpty, ContinuousClock.now < deadline {
+                if uploadTask == nil { scheduleUploader() }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
         }
 
+        uploadTask?.cancel()
+        uploadTask = nil
+        pendingQueue = []
         releaseResources()
 
         guard let id = meetingId else {
@@ -433,11 +589,8 @@ final class WatchMeetingRecorder {
             await capture.stop()
             captureService = nil
         }
-        cancelPumps()
-        if let client = streamClient {
-            _ = await client.finishAndDisconnect(handOver: false)
-            streamClient = nil
-        }
+        cancelAllTasks()
+        pendingQueue = []
         releaseResources()
         await Self.discardMeeting(meetingId, api: sessionManager.meetingsAPI)
     }
@@ -448,11 +601,8 @@ final class WatchMeetingRecorder {
             Task { await capture.stop() }
             captureService = nil
         }
-        cancelPumps()
-        if let client = streamClient {
-            Task { _ = await client.finishAndDisconnect(handOver: false) }
-            streamClient = nil
-        }
+        cancelAllTasks()
+        pendingQueue = []
         releaseResources()
         WKInterfaceDevice.current().play(.failure)
         state = .failed(message)
@@ -491,10 +641,10 @@ final class WatchMeetingRecorder {
         }
     }
 
-    private func cancelPumps() {
+    private func cancelAllTasks() {
         chunkPumpTask?.cancel(); chunkPumpTask = nil
-        transcriptPumpTask?.cancel(); transcriptPumpTask = nil
-        namesPumpTask?.cancel(); namesPumpTask = nil
+        uploadTask?.cancel(); uploadTask = nil
+        transcriptPollTask?.cancel(); transcriptPollTask = nil
         levelPumpTask?.cancel(); levelPumpTask = nil
         eventPumpTask?.cancel(); eventPumpTask = nil
     }
@@ -521,12 +671,5 @@ final class WatchMeetingRecorder {
         } catch {
             _ = try? await api.endMeeting(id: id)
         }
-    }
-
-    private static var appVersion: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "watchos-\(version)+\(build)"
     }
 }

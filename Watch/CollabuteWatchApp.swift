@@ -6,7 +6,6 @@ struct CollabuteWatchApp: App {
     @State private var session: WatchSessionManager
     @State private var flow: WatchFlowController
     @State private var recorder: WatchMeetingRecorder
-    @State private var selectedPage: WatchRootView.Page = .flow
 
     @Environment(\.scenePhase) private var scenePhase
 
@@ -33,23 +32,21 @@ struct CollabuteWatchApp: App {
             WatchRootView(
                 session: session,
                 flow: flow,
-                recorder: recorder,
-                selectedPage: $selectedPage
+                recorder: recorder
             )
             .onOpenURL { url in
                 handleDeepLink(url)
             }
             .onChange(of: session.isSignedIn) { _, signedIn in
                 if signedIn {
-                    flow.warmUp()
                     recorder.resumePendingEnds()
+                    Task { await session.refreshMeetings() }
                 } else {
                     flow.resetForSignOut()
                 }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
-                    flow.warmUp()
                     if session.isSignedIn {
                         recorder.resumePendingEnds()
                         Task { await session.refreshMeetings() }
@@ -60,7 +57,6 @@ struct CollabuteWatchApp: App {
             }
             .task {
                 if session.isSignedIn {
-                    flow.warmUp()
                     recorder.resumePendingEnds()
                     await session.refreshMeetings()
                 }
@@ -75,12 +71,10 @@ struct CollabuteWatchApp: App {
         guard url.scheme?.lowercased() == "collabute-watch" else { return }
         switch url.host?.lowercased() {
         case "flow":
-            selectedPage = .flow
             if !flow.phase.isActive {
                 Task { await flow.start(autoStop: true) }
             }
         case "meeting":
-            selectedPage = .meetings
             if !recorder.state.isActive {
                 Task { await recorder.start(event: nil) }
             }
