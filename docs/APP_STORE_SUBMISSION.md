@@ -8,7 +8,7 @@ and AuthKit callback hardening). Re-check the "Blockers" table before every subm
   watchOS companion app `com.collabute.mobile.watchkitapp`, watchOS widgets `com.collabute.mobile.watchkitapp.widgets`
 - Team: `T5BZXCGCW8`; App Group `group.com.collabute.mobile`
 - iPhone (`TARGETED_DEVICE_FAMILY = 1`, portrait + landscape, iOS 26.0+) + Apple Watch (`TARGETED_DEVICE_FAMILY = 4`, watchOS 26.0+)
-- Version 1.0.0, build 26 (`project.yml`: `MARKETING_VERSION`, `CURRENT_PROJECT_VERSION`)
+- Version 1.0.0, build 28 (`project.yml`: `MARKETING_VERSION`, `CURRENT_PROJECT_VERSION`)
 - App Store builds use the **Release** configuration (`CollabuteMobile Production` scheme, `https://api.collabute.ai`).
   The `CollabuteMobile` scheme archives Release too (the Staging/DEV configuration is gone, since there is no DEV backend).
 

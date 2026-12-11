@@ -9,13 +9,9 @@ public final class FlowAudioCapture: @unchecked Sendable {
     public let chunks: AsyncStream<Data>
     private let continuation: AsyncStream<Data>.Continuation
 
-    private let engine = AVAudioEngine()
-    private let outFormat = AVAudioFormat(
-        commonFormat: .pcmFormatInt16,
-        sampleRate: Double(FlowTranscriptionStream.sampleRate),
-        channels: 1,
-        interleaved: true
-    )!
+    private var engine: AVAudioEngine?
+    public let sampleRate: Int
+    private let outFormat: AVAudioFormat
     // Only touched on the audio thread after `start()`.
     private var converter: AVAudioConverter?
     #if DEBUG
@@ -36,7 +32,14 @@ public final class FlowAudioCapture: @unchecked Sendable {
     /// dictation finishes with what it heard.
     public var onLost: (@Sendable () -> Void)?
 
-    public init() {
+    public init(sampleRate: Int = FlowTranscriptionStream.sampleRate) {
+        self.sampleRate = sampleRate
+        self.outFormat = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: Double(sampleRate),
+            channels: 1,
+            interleaved: true
+        )!
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .unbounded)
         chunks = stream
         self.continuation = continuation
@@ -65,7 +68,7 @@ public final class FlowAudioCapture: @unchecked Sendable {
         #endif
         let session = AVAudioSession.sharedInstance()
         #if os(watchOS)
-        try session.setCategory(.record, mode: .default, options: [.mixWithOthers])
+        try session.setCategory(.record, mode: .default, options: [])
         try session.setActive(true)
         #else
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
@@ -81,6 +84,11 @@ public final class FlowAudioCapture: @unchecked Sendable {
         }
         #endif
 
+        // Create AVAudioEngine AFTER AVAudioSession is active so `inputNode`
+        // binds to the real hardware microphone format (critical on watchOS).
+        let activeEngine = AVAudioEngine()
+        self.engine = activeEngine
+
         observers = [
             NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] note in
                 let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ?? 99
@@ -94,7 +102,7 @@ public final class FlowAudioCapture: @unchecked Sendable {
             },
             // A route change (AirPods switching to their microphone, a headset
             // plugged in) stops the engine and changes the input format.
-            NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: activeEngine, queue: nil) { [weak self] _ in
                 self?.restart(reason: "configuration change")
             },
             // The media server restarted: this engine is gone for good.
@@ -106,10 +114,14 @@ public final class FlowAudioCapture: @unchecked Sendable {
         try startEngine()
     }
 
-    /// Taps the current input, converting to 24 kHz mono 16-bit.
+    /// Taps the current input, converting to mono 16-bit PCM at `sampleRate`.
     private func startEngine() throws {
-        let input = engine.inputNode
-        let inFormat = input.outputFormat(forBus: 0)
+        guard let activeEngine = engine else { throw FlowError.microphoneUnavailable }
+        let input = activeEngine.inputNode
+        let rawInput = input.inputFormat(forBus: 0)
+        let inFormat = (rawInput.sampleRate > 0 && rawInput.channelCount > 0)
+            ? rawInput
+            : input.outputFormat(forBus: 0)
         guard inFormat.sampleRate > 0, inFormat.channelCount > 0,
               let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
             throw FlowError.microphoneUnavailable
@@ -119,16 +131,16 @@ public final class FlowAudioCapture: @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 2_048, format: inFormat) { [weak self] buffer, _ in
             self?.convert(buffer)
         }
-        engine.prepare()
-        try engine.start()
-        FlowDiagnostics.note("capture started: input \(Int(inFormat.sampleRate)) Hz, \(inFormat.channelCount) ch")
+        activeEngine.prepare()
+        try activeEngine.start()
+        FlowDiagnostics.note("capture started: input \(Int(inFormat.sampleRate)) Hz, \(inFormat.channelCount) ch -> \(sampleRate) Hz")
     }
 
     private func restart(reason: String) {
         stateLock.lock(); defer { stateLock.unlock() }
         guard !stopped else { return }
         FlowDiagnostics.note("audio restart: \(reason)")
-        engine.stop()
+        engine?.stop()
         do {
             try AVAudioSession.sharedInstance().setActive(true)
             try startEngine()
@@ -151,8 +163,11 @@ public final class FlowAudioCapture: @unchecked Sendable {
         stateLock.unlock()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        if let activeEngine = engine {
+            activeEngine.inputNode.removeTap(onBus: 0)
+            activeEngine.stop()
+            engine = nil
+        }
         continuation.finish()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }

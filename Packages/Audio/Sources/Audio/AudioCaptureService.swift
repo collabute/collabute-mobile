@@ -51,7 +51,7 @@ public actor AudioCaptureService {
     public let chunkDurationSeconds: Double = 0.5
 
     public private(set) var state: State = .idle
-    private var engine = AVAudioEngine()
+    private var engine: AVAudioEngine?
     private let processor: BufferProcessor
     private var eventContinuation: AsyncStream<Event>.Continuation?
     /// Paused by an interruption rather than by the user.
@@ -123,7 +123,7 @@ public actor AudioCaptureService {
 
     public func pause() {
         guard state == .running else { return }
-        engine.pause()
+        engine?.pause()
         pausedBySystem = false
         state = .paused
     }
@@ -132,7 +132,7 @@ public actor AudioCaptureService {
         guard state == .paused || state == .failed else { return }
         do {
             try configureAudioSession()
-            if engineHasTap {
+            if engineHasTap, let engine {
                 try engine.start()
             } else {
                 try installTapAndStart()
@@ -166,11 +166,9 @@ public actor AudioCaptureService {
         let session = AVAudioSession.sharedInstance()
         do {
             #if os(watchOS)
-            try session.setCategory(
-                .record,
-                mode: .default,
-                options: [.mixWithOthers]
-            )
+            // Pure `.record` avoids HFP/output routing loops on watchOS so the
+            // Watch microphone reliably delivers live non-zero buffers.
+            try session.setCategory(.record, mode: .default, options: [])
             #else
             try session.setCategory(
                 .playAndRecord,
@@ -189,30 +187,43 @@ public actor AudioCaptureService {
     private var engineHasTap = false
 
     private func installTapAndStart() throws {
-        let inputNode = engine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
-        guard let outputFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: sampleRate,
-            channels: channels,
-            interleaved: false
-        ), let tap = processor.makeTapHandler(input: inputFormat, output: outputFormat) else {
+        // Create AVAudioEngine AFTER AVAudioSession is active so `inputNode`
+        // binds to the real hardware microphone format (critical on watchOS).
+        let activeEngine = engine ?? AVAudioEngine()
+        engine = activeEngine
+
+        let inputNode = activeEngine.inputNode
+        let rawInput = inputNode.inputFormat(forBus: 0)
+        let inputFormat = (rawInput.sampleRate > 0 && rawInput.channelCount > 0)
+            ? rawInput
+            : inputNode.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
+              let outputFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: sampleRate,
+                channels: channels,
+                interleaved: false
+              ),
+              let tap = processor.makeTapHandler(input: inputFormat, output: outputFormat) else {
             throw CaptureError.converterSetupFailed
         }
         inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 4_096, format: inputFormat, block: tap)
         engineHasTap = true
-        engine.prepare()
+        activeEngine.prepare()
         do {
-            try engine.start()
+            try activeEngine.start()
         } catch {
             throw CaptureError.engineStartFailed(error.localizedDescription)
         }
     }
 
     private func teardownEngine() {
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        if let engine {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+        }
+        engine = nil
         engineHasTap = false
     }
 
@@ -237,11 +248,13 @@ public actor AudioCaptureService {
             let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             Task { await self?.handleRouteChange(rawReason: rawReason) }
         })
-        observers.append(nc.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self] _ in
-            Task { await self?.rebuildIfNeeded(reason: "configuration change") }
-        })
+        if let engine {
+            observers.append(nc.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+            ) { [weak self] _ in
+                Task { await self?.rebuildIfNeeded(reason: "configuration change") }
+            })
+        }
         observers.append(nc.addObserver(
             forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil
         ) { [weak self] _ in
@@ -260,7 +273,7 @@ public actor AudioCaptureService {
         case .began:
             guard state == .running else { return }
             captureLog.info("capture interrupted")
-            engine.pause()
+            engine?.pause()
             pausedBySystem = true
             state = .paused
             eventContinuation?.yield(.interrupted)
@@ -297,7 +310,7 @@ public actor AudioCaptureService {
     /// under it (AirPods connecting or disconnecting, a headset plugged in).
     private func rebuildIfNeeded(reason: String) {
         guard state == .running else { return }
-        if engine.isRunning, engineHasTap { return }
+        if engine?.isRunning == true, engineHasTap { return }
         captureLog.info("capture rebuild: \(reason, privacy: .public)")
         teardownEngine()
         do {
@@ -317,8 +330,7 @@ public actor AudioCaptureService {
         captureLog.error("media services were reset")
         removeObservers()
         engineHasTap = false
-        engine = AVAudioEngine()
-        installObservers()
+        engine = nil
         guard wasRunning else {
             state = .paused
             eventContinuation?.yield(.needsResume)
@@ -327,6 +339,7 @@ public actor AudioCaptureService {
         do {
             try configureAudioSession()
             try installTapAndStart()
+            installObservers()
             eventContinuation?.yield(.resumed)
         } catch {
             state = .failed

@@ -130,4 +130,19 @@ struct FlowSpareTokenTests {
         let given = FlowAPI.VoiceToken(token: "x", url: "wss://example.collabute.ai/s", model: "m")
         #expect(given.webSocketURL?.host == "example.collabute.ai")
     }
+
+    @Test func makeWAVWritesValidRIFFHeaderFor16kMonoPCM() {
+        let pcm = Data(repeating: 0x12, count: 320)
+        let wav = FlowAPI.makeWAV(pcm16BitMono: pcm, sampleRate: 16_000)
+        #expect(wav.count == 44 + 320)
+        #expect(String(decoding: wav.prefix(4), as: UTF8.self) == "RIFF")
+        #expect(String(decoding: wav.subdata(in: 8..<12), as: UTF8.self) == "WAVE")
+        #expect(String(decoding: wav.subdata(in: 12..<16), as: UTF8.self) == "fmt ")
+        #expect(String(decoding: wav.subdata(in: 36..<40), as: UTF8.self) == "data")
+        let sampleRate = wav.subdata(in: 24..<28).withUnsafeBytes { $0.load(as: UInt32.self).littleEndian }
+        let dataSize = wav.subdata(in: 40..<44).withUnsafeBytes { $0.load(as: UInt32.self).littleEndian }
+        #expect(sampleRate == 16_000)
+        #expect(dataSize == 320)
+        #expect(wav.suffix(320) == pcm)
+    }
 }

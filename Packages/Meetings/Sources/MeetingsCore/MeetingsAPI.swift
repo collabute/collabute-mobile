@@ -89,6 +89,63 @@ public struct MeetingsAPI: Sendable {
         public let endedAt: String?
     }
 
+    /// HTTPS audio chunk upload matching `AudioChunkUploadSchema` in
+    /// `meeting-service/src/audio/audio.types.ts`. Used by Apple Watch so
+    /// audio streams durably and triggers live transcription over standard
+    /// HTTPS `URLSession` without WebSocket NECP blocks.
+    public struct AudioChunkUploadBody: Codable, Sendable, Equatable {
+        public let sequenceNumber: Int
+        public let data: String
+        public let mimeType: String
+        public let duration: Double
+        public let startTime: Double
+        public let endTime: Double
+        public let source: String
+        public let timestamp: Int
+        public let sampleRate: Int
+        public let channels: Int
+        public let samples: Int
+
+        public init(
+            sequenceNumber: Int,
+            data: String,
+            mimeType: String = "audio/x-float32",
+            duration: Double,
+            startTime: Double,
+            endTime: Double,
+            source: String = "microphone",
+            timestamp: Int,
+            sampleRate: Int,
+            channels: Int = 1,
+            samples: Int
+        ) {
+            self.sequenceNumber = sequenceNumber
+            self.data = data
+            self.mimeType = mimeType
+            self.duration = duration
+            self.startTime = startTime
+            self.endTime = endTime
+            self.source = source
+            self.timestamp = timestamp
+            self.sampleRate = sampleRate
+            self.channels = channels
+            self.samples = samples
+        }
+    }
+
+    public struct AudioChunkUploadResponse: Codable, Sendable {
+        public let id: String?
+        public let sequenceNumber: Int?
+        public let duration: Double?
+        public let status: String?
+    }
+
+    @discardableResult
+    public func uploadAudioChunk(meetingId: String, body: AudioChunkUploadBody) async throws -> AudioChunkUploadResponse {
+        try validatePathId(meetingId, name: "meetingId")
+        return try await client.post("/api/meetings/\(meetingId)/audio/chunks", body: body)
+    }
+
     /// Body of POST /api/meetings/:id/end carrying the user's AI follow-up
     /// preferences so the backend knows whether to generate a summary,
     /// extract action items, and push tasks to external trackers. Backend

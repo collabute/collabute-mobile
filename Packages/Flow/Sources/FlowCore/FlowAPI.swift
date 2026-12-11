@@ -40,6 +40,64 @@ public struct FlowAPI: Sendable {
         try await client.post("/api/ai/voice-token", body: EmptyBody())
     }
 
+    // MARK: - Recorded-audio transcription (HTTPS REST — watchOS safe)
+
+    private struct TranscribeBody: Encodable, Sendable {
+        let audio: String
+        let language: String?
+    }
+
+    private struct TranscribeResult: Decodable, Sendable {
+        let text: String
+    }
+
+    /// Transcribes a finished mono 16-bit PCM recording over HTTPS REST
+    /// (`POST /api/ai/flow-transcribe`), avoiding WebSocket NECP restrictions
+    /// on watchOS. Wraps the PCM samples in a standard RIFF/WAVE header.
+    public func transcribe(pcm16BitMono: Data, sampleRate: Int = 16_000, language: String? = nil) async throws -> String {
+        let wav = Self.makeWAV(pcm16BitMono: pcm16BitMono, sampleRate: sampleRate)
+        let body = TranscribeBody(audio: wav.base64EncodedString(), language: language)
+        let result: TranscribeResult = try await client.post("/api/ai/flow-transcribe", body: body)
+        return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Prepends a standard 44-byte little-endian RIFF/WAVE header to mono
+    /// 16-bit signed linear PCM samples.
+    public static func makeWAV(pcm16BitMono: Data, sampleRate: Int = 16_000) -> Data {
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let byteRate = UInt32(sampleRate) * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let blockAlign = channels * (bitsPerSample / 8)
+        let dataSize = UInt32(min(pcm16BitMono.count, Int(UInt32.max) - 36))
+        let riffSize = 36 + dataSize
+
+        var header = Data(capacity: 44 + Int(dataSize))
+        header.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
+        var le = riffSize.littleEndian
+        header.append(Data(bytes: &le, count: 4))
+        header.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
+        header.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
+        var fmtSize = UInt32(16).littleEndian
+        header.append(Data(bytes: &fmtSize, count: 4))
+        var audioFormat = UInt16(1).littleEndian // PCM
+        header.append(Data(bytes: &audioFormat, count: 2))
+        var ch = channels.littleEndian
+        header.append(Data(bytes: &ch, count: 2))
+        var sr = UInt32(sampleRate).littleEndian
+        header.append(Data(bytes: &sr, count: 4))
+        var br = byteRate.littleEndian
+        header.append(Data(bytes: &br, count: 4))
+        var ba = blockAlign.littleEndian
+        header.append(Data(bytes: &ba, count: 2))
+        var bps = bitsPerSample.littleEndian
+        header.append(Data(bytes: &bps, count: 2))
+        header.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
+        var ds = dataSize.littleEndian
+        header.append(Data(bytes: &ds, count: 4))
+        header.append(pcm16BitMono.prefix(Int(dataSize)))
+        return header
+    }
+
     // MARK: - Clean-up
 
     public static let maxSegmentChars = 600
