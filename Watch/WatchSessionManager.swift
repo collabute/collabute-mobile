@@ -124,27 +124,37 @@ final class WatchSessionManager {
 
     // MARK: - Watch → iPhone messaging
 
+    /// What happened to a Flow dictation sent to the paired iPhone.
+    enum FlowDeliveryOutcome: Equatable, Sendable {
+        /// iPhone wrote it to the clipboard (and Universal Clipboard).
+        case copied
+        /// iPhone has it, but iOS blocks clipboard writes from the background:
+        /// `alert` says whether a "tap to copy" notification is showing.
+        case waitingOnPhone(alert: Bool)
+        /// iPhone wasn't reachable; WatchConnectivity delivers it later.
+        case queued
+    }
+
     /// Sends a finished Flow dictation to the paired iPhone so iPhone copies
-    /// it to UIPasteboard (and Apple Universal Clipboard). Returns `true` if
-    /// iPhone confirmed immediate clipboard write, `false` if queued.
-    func deliverFlowToClipboard(_ delivery: WatchFlowDelivery) async -> Bool {
-        guard WCSession.isSupported() else { return false }
+    /// it to UIPasteboard (and Apple Universal Clipboard).
+    func deliverFlowToClipboard(_ delivery: WatchFlowDelivery) async -> FlowDeliveryOutcome {
+        guard WCSession.isSupported() else { return .queued }
         let session = WCSession.default
         guard session.activationState == .activated,
               let wire = try? WatchWire.encode(delivery, kind: .flowDelivery) else {
-            return false
+            return .queued
         }
 
         if session.isReachable {
             if let reply = await sendMessageAsync(wire),
                let ack = WatchWire.decode(WatchClipboardResult.self, from: reply, expectedKind: .clipboardResult) {
-                return ack.copiedImmediately
+                return ack.copiedImmediately ? .copied : .waitingOnPhone(alert: ack.alertPosted ?? true)
             }
         }
         // Guaranteed background delivery when iPhone is locked/unreachable or
         // the immediate message timed out. Deduplicated by delivery.id on iPhone.
         session.transferUserInfo(wire)
-        return false
+        return .queued
     }
 
     func notifyMeetingEvent(_ event: WatchMeetingEvent) {

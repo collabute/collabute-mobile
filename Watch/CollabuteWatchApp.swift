@@ -17,6 +17,12 @@ struct CollabuteWatchApp: App {
         _flow = State(initialValue: flow)
         _recorder = State(initialValue: recorder)
 
+        #if DEBUG
+        if let state = ProcessInfo.processInfo.environment["CB_DEV_WATCH_FLOW_STATE"] {
+            flow.applyDebugState(state)
+        }
+        #endif
+
         WatchIntentBridge.startFlow = { [flow] in
             await flow.toggle(autoStop: true)
         }

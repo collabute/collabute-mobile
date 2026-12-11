@@ -56,6 +56,12 @@ struct WatchSyncWireTests {
         let ackWire = try WatchWire.encode(ack, kind: .clipboardResult)
         let decodedAck = try #require(WatchWire.decode(WatchClipboardResult.self, from: ackWire, expectedKind: .clipboardResult))
         #expect(decodedAck == ack)
+
+        let queued = WatchClipboardResult(deliveryId: delivery.id, copiedImmediately: false, alertPosted: true)
+        let queuedWire = try WatchWire.encode(queued, kind: .clipboardResult)
+        let decodedQueued = try #require(WatchWire.decode(WatchClipboardResult.self, from: queuedWire, expectedKind: .clipboardResult))
+        #expect(decodedQueued.alertPosted == true)
+        #expect(decodedQueued == queued)
     }
 
     @Test func remoteCommandsAndMeetingEventsRoundTrip() throws {

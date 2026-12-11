@@ -321,10 +321,14 @@ struct WatchMeetingDetailView: View {
     }
 
     private func copyToPhone(_ text: String) async {
-        let immediate = await session.deliverFlowToClipboard(WatchFlowDelivery(text: text))
+        let outcome = await session.deliverFlowToClipboard(WatchFlowDelivery(text: text))
         WKInterfaceDevice.current().play(.success)
-        copiedFeedback = immediate ? "Copied" : "Sent to iPhone"
-        try? await Task.sleep(for: .seconds(2))
+        copiedFeedback = switch outcome {
+        case .copied: "Copied"
+        case .waitingOnPhone: "Tap alert on iPhone"
+        case .queued: "Sent to iPhone"
+        }
+        try? await Task.sleep(for: .seconds(outcome == .copied ? 2 : 3))
         copiedFeedback = nil
     }
 }

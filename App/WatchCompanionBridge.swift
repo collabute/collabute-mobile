@@ -6,6 +6,8 @@ import Meetings
 import Observation
 import os
 import Profile
+import UIKit
+import UserNotifications
 import WatchConnectivity
 import WatchSync
 
@@ -138,6 +140,26 @@ final class WatchCompanionBridge: NSObject {
         }
     }
 
+    /// Set when a Watch dictation couldn't be copied in the background and
+    /// notifications were never asked for: the "tap to copy" alert needs them.
+    private var askForNotificationsWhenActive = false
+
+    /// Call when the app comes to the front. Right after the user used Flow on
+    /// their Watch, asks for notifications so the next background dictation
+    /// can show its "tap to copy" alert.
+    func appBecameActive() {
+        guard askForNotificationsWhenActive else { return }
+        askForNotificationsWhenActive = false
+        Task {
+            let center = UNUserNotificationCenter.current()
+            guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
+            let granted = (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) ?? false
+            #if !targetEnvironment(simulator)
+            if granted { UIApplication.shared.registerForRemoteNotifications() }
+            #endif
+        }
+    }
+
     // MARK: - Incoming handling
 
     private func handleIncoming(_ payload: [String: Any]) async -> [String: Any]? {
@@ -154,7 +176,16 @@ final class WatchCompanionBridge: NSObject {
             } else {
                 copied = flow.pendingCopy == nil
             }
-            let reply = WatchClipboardResult(deliveryId: delivery.id, copiedImmediately: copied)
+            var alertPosted: Bool?
+            if !copied {
+                // iOS blocks clipboard writes from the background, so the copy
+                // waits for a tap on the alert (or the app coming forward).
+                let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+                let allowed = status == .authorized || status == .provisional || status == .ephemeral
+                alertPosted = allowed
+                if status == .notDetermined { askForNotificationsWhenActive = true }
+            }
+            let reply = WatchClipboardResult(deliveryId: delivery.id, copiedImmediately: copied, alertPosted: alertPosted)
             return try? WatchWire.encode(reply, kind: .clipboardResult)
 
         case .meetingEvent:
