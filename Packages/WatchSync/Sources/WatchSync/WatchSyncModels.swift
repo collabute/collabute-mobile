@@ -175,10 +175,14 @@ public struct WatchClipboardResult: Codable, Sendable, Equatable {
     /// True if iPhone wrote directly to UIPasteboard; false if iOS blocked
     /// background pasteboard writes and iPhone queued it with a notification.
     public let copiedImmediately: Bool
+    /// When the copy was queued: true if iPhone could show a "tap to copy"
+    /// alert (notifications allowed). Nil from older iPhone builds.
+    public let alertPosted: Bool?
 
-    public init(deliveryId: UUID, copiedImmediately: Bool) {
+    public init(deliveryId: UUID, copiedImmediately: Bool, alertPosted: Bool? = nil) {
         self.deliveryId = deliveryId
         self.copiedImmediately = copiedImmediately
+        self.alertPosted = alertPosted
     }
 }
 

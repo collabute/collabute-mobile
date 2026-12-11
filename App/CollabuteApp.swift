@@ -433,8 +433,11 @@ struct CollabuteApp: App {
     }
 
     private func handleScenePhase(_ phase: ScenePhase) {
-        // Back in front: copy what the Action Button couldn't.
-        if phase == .active { flow.copyPending() }
+        // Back in front: copy what the Action Button or Watch couldn't.
+        if phase == .active {
+            flow.copyPending()
+            watchBridge.appBecameActive()
+        }
         guard case .signedIn = auth.state else { return }
         #if DEBUG
         if ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] == "1" { return }

@@ -30,9 +30,7 @@ struct WatchRootView: View {
 
     var body: some View {
         Group {
-            if !session.isSignedIn {
-                WatchSignedOutView(session: session)
-            } else if recorder.state.isActive || isFinishedOrFailedRecording {
+            if recorder.state.isActive || isFinishedOrFailedRecording {
                 WatchRecordingView(
                     recorder: recorder,
                     onOpenMeeting: { id, title in
@@ -41,10 +39,9 @@ struct WatchRootView: View {
                     }
                 )
             } else if flow.phase.isPresented {
-                WatchFlowActiveView(
-                    flow: flow,
-                    isPhoneReachable: session.isPhoneReachable
-                )
+                WatchFlowView(flow: flow)
+            } else if !session.isSignedIn {
+                WatchSignedOutView(session: session)
             } else {
                 NavigationStack(path: $navigationPath) {
                     WatchHomeView(
@@ -372,159 +369,6 @@ private struct WatchHomeView: View {
             Text("Failed").foregroundStyle(WatchColors.record)
         default:
             Text("Scheduled").foregroundStyle(WatchColors.muted)
-        }
-    }
-}
-
-// MARK: - Full-Screen Flow Dictation
-
-private struct WatchFlowActiveView: View {
-    @Bindable var flow: WatchFlowController
-    let isPhoneReachable: Bool
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                statusBadge
-
-                Button {
-                    Task {
-                        if flow.phase == .listening {
-                            await flow.stop()
-                        } else if !flow.phase.isActive {
-                            await flow.start(autoStop: true)
-                        }
-                    }
-                } label: {
-                    WatchAudioOrb(mode: orbMode, level: Double(flow.level), size: 64)
-                }
-                .buttonStyle(.plain)
-                .handGestureShortcut(.primaryAction)
-                .accessibilityLabel(flow.phase == .listening ? "Stop and copy dictation" : "Dictate again")
-
-                if flow.phase == .listening {
-                    WatchWaveformBars(level: Double(flow.level), isActive: true, tint: WatchColors.accent)
-
-                    if let startedAt = flow.startedAt {
-                        Text(startedAt, style: .timer)
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(WatchColors.fg)
-                            .monospacedDigit()
-                    }
-
-                    Button {
-                        Task { await flow.stop() }
-                    } label: {
-                        Text("Done Speaking")
-                            .font(.system(size: 13, weight: .semibold, design: .rounded))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(WatchColors.accent)
-                    .foregroundStyle(WatchColors.onAccent)
-
-                    Button("Cancel", role: .cancel) {
-                        flow.cancel()
-                    }
-                    .font(.system(size: 12, design: .rounded))
-                    .foregroundStyle(WatchColors.muted)
-                    .buttonStyle(.plain)
-                }
-
-                if case .transcribing = flow.phase {
-                    Text("Turning voice into text…")
-                        .font(.system(size: 12, design: .rounded))
-                        .foregroundStyle(WatchColors.muted)
-                } else if case .cleaning = flow.phase {
-                    Text("Polishing text…")
-                        .font(.system(size: 12, design: .rounded))
-                        .foregroundStyle(WatchColors.muted)
-                }
-
-                if !flow.liveText.isEmpty, !flow.phase.isActive {
-                    Text(flow.liveText)
-                        .font(.system(size: 13, design: .rounded))
-                        .foregroundStyle(WatchColors.fg)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(WatchColors.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-
-                if case .copied(let text, _) = flow.phase {
-                    HStack(spacing: 8) {
-                        Button {
-                            Task { await flow.recopy(WatchFlowEntry(id: UUID(), text: text, date: .now)) }
-                        } label: {
-                            Image(systemName: "doc.on.doc")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(WatchColors.accent)
-                        .accessibilityLabel("Copy again")
-
-                        Button("Done") {
-                            flow.dismiss()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(WatchColors.accent)
-                        .foregroundStyle(WatchColors.onAccent)
-                    }
-                } else if case .failed(let message) = flow.phase {
-                    Text(message)
-                        .font(.system(size: 12, design: .rounded))
-                        .foregroundStyle(WatchColors.muted)
-                        .multilineTextAlignment(.center)
-                    HStack(spacing: 8) {
-                        Button("Try Again") {
-                            Task { await flow.start(autoStop: true) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(WatchColors.accent)
-                        .foregroundStyle(WatchColors.onAccent)
-
-                        Button("Close") {
-                            flow.dismiss()
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 6)
-        }
-        .background(WatchColors.bg.ignoresSafeArea())
-    }
-
-    @ViewBuilder
-    private var statusBadge: some View {
-        switch flow.phase {
-        case .idle:
-            WatchStatusPill(title: "Flow", tint: WatchColors.accent)
-        case .listening:
-            WatchStatusPill(title: "Listening", tint: WatchColors.accent)
-        case .transcribing:
-            WatchStatusPill(title: "Transcribing…", tint: WatchColors.accent, dot: false, systemImage: "waveform")
-        case .cleaning:
-            WatchStatusPill(title: "Polishing…", tint: WatchColors.accent, dot: false, systemImage: "sparkles")
-        case .copied(_, let immediate):
-            WatchStatusPill(
-                title: immediate ? "Copied" : (isPhoneReachable ? "Sent to iPhone" : "Queued"),
-                tint: WatchColors.success,
-                dot: false,
-                systemImage: immediate ? "checkmark.circle.fill" : "iphone.and.arrow.forward"
-            )
-        case .failed:
-            WatchStatusPill(title: "Couldn't finish", tint: WatchColors.record, dot: false, systemImage: "exclamationmark.triangle.fill")
-        }
-    }
-
-    private var orbMode: WatchAudioOrb.Mode {
-        switch flow.phase {
-        case .idle: return .idle
-        case .listening: return .listening
-        case .transcribing, .cleaning: return .working
-        case .copied: return .copied
-        case .failed: return .failed
         }
     }
 }

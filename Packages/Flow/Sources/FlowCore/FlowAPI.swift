@@ -54,8 +54,25 @@ public struct FlowAPI: Sendable {
     /// Transcribes a finished mono 16-bit PCM recording over HTTPS REST
     /// (`POST /api/ai/flow-transcribe`), avoiding WebSocket NECP restrictions
     /// on watchOS. Wraps the PCM samples in a standard RIFF/WAVE header.
-    public func transcribe(pcm16BitMono: Data, sampleRate: Int = 16_000, language: String? = nil) async throws -> String {
-        let wav = Self.makeWAV(pcm16BitMono: pcm16BitMono, sampleRate: sampleRate)
+    /// How the samples are packed in the WAV sent to the server.
+    public enum WAVEncoding: Sendable {
+        /// 16-bit linear PCM.
+        case pcm16
+        /// G.711 μ-law, 8 bits a sample: half the bytes, same transcript.
+        /// For slow links (Apple Watch over Bluetooth).
+        case muLaw
+    }
+
+    public func transcribe(
+        pcm16BitMono: Data,
+        sampleRate: Int = 16_000,
+        encoding: WAVEncoding = .pcm16,
+        language: String? = nil
+    ) async throws -> String {
+        let wav = switch encoding {
+        case .pcm16: Self.makeWAV(pcm16BitMono: pcm16BitMono, sampleRate: sampleRate)
+        case .muLaw: Self.makeMuLawWAV(pcm16BitMono: pcm16BitMono, sampleRate: sampleRate)
+        }
         let body = TranscribeBody(audio: wav.base64EncodedString(), language: language)
         let result: TranscribeResult = try await client.post("/api/ai/flow-transcribe", body: body)
         return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -96,6 +113,58 @@ public struct FlowAPI: Sendable {
         header.append(Data(bytes: &ds, count: 4))
         header.append(pcm16BitMono.prefix(Int(dataSize)))
         return header
+    }
+
+    /// G.711 μ-law WAV (format tag 7) from mono 16-bit signed PCM.
+    public static func makeMuLawWAV(pcm16BitMono: Data, sampleRate: Int = 16_000) -> Data {
+        let samples = pcm16BitMono.count / 2
+        var out = Data(capacity: 58 + samples)
+        func u32(_ v: UInt32) { var le = v.littleEndian; out.append(Data(bytes: &le, count: 4)) }
+        func u16(_ v: UInt16) { var le = v.littleEndian; out.append(Data(bytes: &le, count: 2)) }
+        out.append(contentsOf: Array("RIFF".utf8))
+        u32(UInt32(4 + (8 + 18) + (8 + 4) + (8 + samples) + (samples & 1)))
+        out.append(contentsOf: Array("WAVE".utf8))
+        out.append(contentsOf: Array("fmt ".utf8))
+        u32(18)
+        u16(7) // WAVE_FORMAT_MULAW
+        u16(1)
+        u32(UInt32(sampleRate))
+        u32(UInt32(sampleRate)) // byte rate: one byte a sample
+        u16(1) // block align
+        u16(8) // bits per sample
+        u16(0) // extension size
+        out.append(contentsOf: Array("fact".utf8))
+        u32(4)
+        u32(UInt32(samples))
+        out.append(contentsOf: Array("data".utf8))
+        u32(UInt32(samples))
+        var encoded = [UInt8](repeating: 0, count: samples)
+        pcm16BitMono.withUnsafeBytes { raw in
+            for i in 0..<samples {
+                encoded[i] = muLaw(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self)))
+            }
+        }
+        out.append(contentsOf: encoded)
+        if samples & 1 == 1 { out.append(0) } // RIFF chunks are word-aligned
+        return out
+    }
+
+    /// One 16-bit sample as G.711 μ-law.
+    public static func muLaw(_ sample: Int16) -> UInt8 {
+        let bias = 0x84
+        let clip = 32_635
+        var value = Int(sample)
+        let sign = (value >> 8) & 0x80
+        if sign != 0 { value = -value }
+        value = min(value, clip) + bias
+        var exponent = 7
+        var mask = 0x4000
+        while exponent > 0, value & mask == 0 {
+            exponent -= 1
+            mask >>= 1
+        }
+        let mantissa = (value >> (exponent + 3)) & 0x0F
+        return UInt8(~(sign | (exponent << 4) | mantissa) & 0xFF)
     }
 
     // MARK: - Clean-up
