@@ -35,7 +35,7 @@ settings:
     # targets read these from here. CURRENT_PROJECT_VERSION is the build
     # number: raise it for every upload (App Store Connect rejects a repeat).
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "29"
+    CURRENT_PROJECT_VERSION: "30"
 
 packages:
   DesignSystem:

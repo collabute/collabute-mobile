@@ -14,10 +14,10 @@ struct WatchFlowView: View {
 
     /// One spacing scale for the whole screen.
     private enum Spacing {
-        static let s: CGFloat = 4
-        static let m: CGFloat = 8
+        static let s = WatchLayout.spaceS
+        static let m = WatchLayout.spaceM
     }
-    private let buttonHeight: CGFloat = 36
+    private let buttonHeight = WatchLayout.buttonHeight
 
     var body: some View {
         NavigationStack {
@@ -228,35 +228,11 @@ struct WatchFlowView: View {
     }
 
     private func primaryButton(_ title: String, systemImage: String?, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: Spacing.s) {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 12, weight: .bold))
-                }
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-            }
-            .frame(maxWidth: .infinity, minHeight: buttonHeight)
-            .foregroundStyle(WatchColors.onAccent)
-            .background(WatchColors.accent, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .handGestureShortcut(.primaryAction)
+        WatchPrimaryButton(title: title, systemImage: systemImage, action: action)
     }
 
     private func secondaryButton(systemImage: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(WatchColors.fg)
-                .frame(width: buttonHeight, height: buttonHeight)
-                .background(WatchColors.surfaceElevated, in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        WatchCircleButton(systemImage: systemImage, label: label, action: action)
     }
 }
 

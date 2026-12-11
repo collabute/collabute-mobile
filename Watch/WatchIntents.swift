@@ -7,6 +7,20 @@ import Foundation
 enum WatchIntentBridge {
     static var startFlow: (@MainActor () async -> Void)?
     static var startMeeting: (@MainActor () async -> Void)?
+    static var startObvee: (@MainActor () async -> Void)?
+}
+
+struct WatchTalkToObveeIntent: AppIntent {
+    static let title: LocalizedStringResource = "Talk to Obvee"
+    static let description = IntentDescription("Start a voice call with Obvee, your Collabute assistant.")
+    static let openAppWhenRun = true
+
+    func perform() async throws -> some IntentResult {
+        Task { @MainActor in
+            await WatchIntentBridge.startObvee?()
+        }
+        return .result()
+    }
 }
 
 struct WatchStartFlowIntent: AppIntent {
@@ -37,6 +51,15 @@ struct WatchStartMeetingIntent: AppIntent {
 
 struct CollabuteWatchShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: WatchTalkToObveeIntent(),
+            phrases: [
+                "Talk to Obvee in \(.applicationName)",
+                "Call Obvee in \(.applicationName)",
+            ],
+            shortTitle: "Talk to Obvee",
+            systemImageName: "waveform"
+        )
         AppShortcut(
             intent: WatchStartFlowIntent(),
             phrases: [

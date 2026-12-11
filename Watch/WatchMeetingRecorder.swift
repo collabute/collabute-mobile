@@ -1,5 +1,6 @@
 import Audio
 import AVFoundation
+import FlowCore
 import Foundation
 import MeetingsCore
 import Networking
@@ -73,6 +74,8 @@ final class WatchMeetingRecorder {
     private var accumulated: TimeInterval = 0
     private(set) var liveSegments: [TranscriptSegmentResponse] = []
     private(set) var audioLevel: Double = 0
+    /// Recent loudness, oldest first, for the scrolling waveform.
+    private(set) var levels: [Float] = Array(repeating: 0, count: 40)
     private(set) var uploadedSeconds: Double = 0
     private(set) var capturedSeconds: Double = 0
     private(set) var hasReceivedMicAudio = false
@@ -124,7 +127,15 @@ final class WatchMeetingRecorder {
     private var consecutiveUploadFailures = 0
     private var lostBatches = 0
 
-    /// 2.5 seconds per HTTPS upload (~160 KB raw Float32 at 16 kHz).
+    /// How chunks travel. μ-law 8 kHz is ~11 KB/s in base64 against ~85 KB/s
+    /// for Float32, which is what lets a Watch on Bluetooth keep up live.
+    private enum WireFormat { case muLaw, float32 }
+    /// Probed once per launch: servers before the μ-law release store the
+    /// chunk but never stream it live, so we fall back to Float32 for them.
+    private static var wireFormat: WireFormat = .muLaw
+    private static var wireFormatConfirmed = false
+
+    /// 2.5 seconds per HTTPS upload (~20 KB μ-law, ~160 KB Float32).
     private static let targetBatchSeconds: Double = 2.5
     /// Hold up to ~3 minutes (72 × 2.5 s) offline before dropping oldest.
     private static let maxQueuedBatches = 72
@@ -272,6 +283,7 @@ final class WatchMeetingRecorder {
         levelPumpTask = Task { [weak self] in
             for await level in levels {
                 self?.audioLevel = level
+                self?.pushLevel(level)
                 if level > 0.01 {
                     self?.hasReceivedMicAudio = true
                 }
@@ -427,21 +439,22 @@ final class WatchMeetingRecorder {
         uploadTask = Task { [weak self] in
             defer { self?.uploadTask = nil }
             while let self, !Task.isCancelled, let batch = self.pendingQueue.first {
-                let body = MeetingsAPI.AudioChunkUploadBody(
-                    sequenceNumber: batch.sequenceNumber,
-                    data: batch.rawFloat32Data.base64EncodedString(),
-                    mimeType: "audio/x-float32",
-                    duration: batch.duration,
-                    startTime: batch.startTime,
-                    endTime: batch.endTime,
-                    source: "microphone",
-                    timestamp: batch.timestampMs,
-                    sampleRate: batch.sampleRate,
-                    channels: 1,
-                    samples: batch.samples
-                )
+                let format = Self.wireFormat
+                let body = Self.uploadBody(for: batch, format: format)
                 do {
-                    _ = try await api.uploadAudioChunk(meetingId: id, body: body)
+                    let response = try await api.uploadAudioChunk(meetingId: id, body: body)
+                    if format == .muLaw, !Self.wireFormatConfirmed {
+                        if response.status == "TRANSCRIBED" {
+                            Self.wireFormatConfirmed = true
+                        } else {
+                            // Older server: stored, not streamed. Resend this
+                            // sequence as Float32 so it's transcribed live.
+                            watchRecLog.notice("server has no live μ-law; falling back to Float32")
+                            Self.wireFormat = .float32
+                            Self.wireFormatConfirmed = true
+                            continue
+                        }
+                    }
                     if self.pendingQueue.first?.sequenceNumber == batch.sequenceNumber {
                         self.pendingQueue.removeFirst()
                     }
@@ -450,6 +463,12 @@ final class WatchMeetingRecorder {
                 } catch {
                     self.consecutiveUploadFailures += 1
                     watchRecLog.warning("watch chunk #\(batch.sequenceNumber) upload failed: \(error.localizedDescription, privacy: .public)")
+                    if format == .muLaw, !Self.wireFormatConfirmed, case APIError.server(status: 400, _) = error {
+                        self.consecutiveUploadFailures = 0
+                        Self.wireFormat = .float32
+                        Self.wireFormatConfirmed = true
+                        continue
+                    }
                     if !MeetingEndRetry.shouldRetry(after: error) {
                         // Drop permanently rejected chunk so subsequent ones can still land.
                         if self.pendingQueue.first?.sequenceNumber == batch.sequenceNumber {
@@ -463,6 +482,61 @@ final class WatchMeetingRecorder {
                 }
             }
         }
+    }
+
+    private static func uploadBody(for batch: PendingBatch, format: WireFormat) -> MeetingsAPI.AudioChunkUploadBody {
+        if format == .muLaw, batch.sampleRate == 16_000 || batch.sampleRate == 8_000 {
+            let encoded = muLaw8k(fromFloat32: batch.rawFloat32Data, sampleRate: batch.sampleRate)
+            return MeetingsAPI.AudioChunkUploadBody(
+                sequenceNumber: batch.sequenceNumber,
+                data: encoded.base64EncodedString(),
+                mimeType: "audio/x-mulaw",
+                duration: batch.duration,
+                startTime: batch.startTime,
+                endTime: batch.endTime,
+                source: "microphone",
+                timestamp: batch.timestampMs,
+                sampleRate: 8_000,
+                channels: 1,
+                samples: encoded.count
+            )
+        }
+        return MeetingsAPI.AudioChunkUploadBody(
+            sequenceNumber: batch.sequenceNumber,
+            data: batch.rawFloat32Data.base64EncodedString(),
+            mimeType: "audio/x-float32",
+            duration: batch.duration,
+            startTime: batch.startTime,
+            endTime: batch.endTime,
+            source: "microphone",
+            timestamp: batch.timestampMs,
+            sampleRate: batch.sampleRate,
+            channels: 1,
+            samples: batch.samples
+        )
+    }
+
+    /// 16 kHz (or 8 kHz) Float32 to 8 kHz G.711 μ-law. Halving the rate uses a
+    /// [1 2 1]/4 low-pass so speech above 4 kHz doesn't alias into the band.
+    nonisolated static func muLaw8k(fromFloat32 data: Data, sampleRate: Int) -> Data {
+        let floats: [Float] = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        func pcm(_ value: Float) -> Int16 {
+            Int16(clamping: Int((max(-1, min(1, value)) * 32767).rounded()))
+        }
+        if sampleRate == 8_000 {
+            return Data(floats.map { FlowAPI.muLaw(pcm($0)) })
+        }
+        var out = Data(count: floats.count / 2)
+        out.withUnsafeMutableBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            for i in 0..<bytes.count {
+                let center = i * 2
+                let previous = center > 0 ? floats[center - 1] : floats[center]
+                let next = center + 1 < floats.count ? floats[center + 1] : floats[center]
+                bytes[i] = FlowAPI.muLaw(pcm((previous + 2 * floats[center] + next) / 4))
+            }
+        }
+        return out
     }
 
     private func startTranscriptPolling(meetingId: String) {
@@ -480,6 +554,45 @@ final class WatchMeetingRecorder {
         }
     }
 
+    /// The newest transcript text, for the one live line on the wrist.
+    var liveText: String {
+        #if DEBUG
+        if let debugLiveText { return debugLiveText }
+        #endif
+        return liveSegments.suffix(2).map(\.text).joined(separator: " ")
+    }
+
+    #if DEBUG
+    private var debugLiveText: String?
+
+    /// Simulator screenshots: `CB_DEV_WATCH_REC_STATE=recording|paused|reconnecting|stopping|finished|failed`.
+    func applyDebugState(_ name: String) {
+        accumulated = 754
+        meetingId = "debug"
+        meetingTitle = "Design review"
+        uploadedSeconds = 30
+        levels = (0..<levels.count).map { i in Float(0.25 + 0.6 * abs(sin(Double(i) * 0.7))) }
+        debugLiveText = "so the plan is to ship the watch build on Thursday and test meetings first"
+        switch name {
+        case "recording": state = .recording; activeSince = .now
+        case "paused": state = .paused
+        case "reconnecting": state = .recording; activeSince = .now; consecutiveUploadFailures = 2
+        case "stopping": state = .stopping
+        case "finished": state = .finished(meetingId: "debug", title: meetingTitle)
+        default: state = .failed("Couldn't start the Watch microphone.")
+        }
+    }
+    #endif
+
+    private func pushLevel(_ level: Double) {
+        guard state == .recording else { return }
+        levels.removeFirst()
+        // Capture reports -50…0 dBFS as 0…1; show -55…-15 dBFS like Flow so
+        // speech fills the bars and room noise stays low.
+        let dbfs = level * 50 - 50
+        levels.append(Float(min(1, max(0, (dbfs + 55) / 40))))
+    }
+
     // MARK: - Internals
 
     private func resetRecordingMetrics() {
@@ -487,6 +600,7 @@ final class WatchMeetingRecorder {
         activeSince = nil
         startedAt = nil
         audioLevel = 0
+        levels = Array(repeating: 0, count: levels.count)
         liveSegments = []
         uploadedSeconds = 0
         capturedSeconds = 0

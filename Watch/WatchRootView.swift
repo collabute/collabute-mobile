@@ -12,6 +12,7 @@ struct WatchRootView: View {
     @Bindable var session: WatchSessionManager
     @Bindable var flow: WatchFlowController
     @Bindable var recorder: WatchMeetingRecorder
+    @Bindable var obvee: WatchObveeController
 
     @State private var showVoiceConsent = false
     @State private var pendingConsentAction: ConsentAction?
@@ -19,6 +20,7 @@ struct WatchRootView: View {
 
     private enum ConsentAction {
         case startFlow
+        case startObvee
         case startMeeting(WatchUpcomingEvent?)
     }
 
@@ -38,6 +40,8 @@ struct WatchRootView: View {
                         navigationPath.append(Destination.meetingById(id: id, title: title))
                     }
                 )
+            } else if obvee.phase.isPresented {
+                WatchObveeView(obvee: obvee)
             } else if flow.phase.isPresented {
                 WatchFlowView(flow: flow)
             } else if !session.isSignedIn {
@@ -48,6 +52,7 @@ struct WatchRootView: View {
                         session: session,
                         flow: flow,
                         onStartFlow: { startFlow() },
+                        onStartObvee: { startObvee() },
                         onRecordQuick: { startMeeting(nil) },
                         onRecordEvent: { startMeeting($0) }
                     )
@@ -67,18 +72,22 @@ struct WatchRootView: View {
         .sheet(isPresented: $showVoiceConsent, onDismiss: {
             flow.needsVoiceConsent = false
             recorder.needsVoiceConsent = false
+            obvee.needsVoiceConsent = false
         }) {
             WatchVoiceConsentSheet(
                 onAllow: {
                     VoiceConsent.shared.grant()
                     flow.needsVoiceConsent = false
                     recorder.needsVoiceConsent = false
+                    obvee.needsVoiceConsent = false
                     showVoiceConsent = false
                     let next = pendingConsentAction
                     pendingConsentAction = nil
                     switch next {
                     case .startFlow:
                         Task { await flow.start(autoStop: true) }
+                    case .startObvee:
+                        Task { await obvee.startCall() }
                     case .startMeeting(let event):
                         Task { await recorder.start(event: event) }
                     case .none:
@@ -88,6 +97,7 @@ struct WatchRootView: View {
                 onDecline: {
                     flow.needsVoiceConsent = false
                     recorder.needsVoiceConsent = false
+                    obvee.needsVoiceConsent = false
                     pendingConsentAction = nil
                     showVoiceConsent = false
                 }
@@ -96,6 +106,12 @@ struct WatchRootView: View {
         .onChange(of: flow.needsVoiceConsent) { _, needed in
             if needed {
                 pendingConsentAction = .startFlow
+                showVoiceConsent = true
+            }
+        }
+        .onChange(of: obvee.needsVoiceConsent) { _, needed in
+            if needed {
+                pendingConsentAction = .startObvee
                 showVoiceConsent = true
             }
         }
@@ -123,6 +139,15 @@ struct WatchRootView: View {
         Task { await flow.start(autoStop: true) }
     }
 
+    private func startObvee() {
+        if !VoiceConsent.shared.isGranted {
+            pendingConsentAction = .startObvee
+            showVoiceConsent = true
+            return
+        }
+        Task { await obvee.startCall() }
+    }
+
     private func startMeeting(_ event: WatchUpcomingEvent?) {
         if !VoiceConsent.shared.isGranted {
             pendingConsentAction = .startMeeting(event)
@@ -139,6 +164,7 @@ private struct WatchHomeView: View {
     @Bindable var session: WatchSessionManager
     @Bindable var flow: WatchFlowController
     let onStartFlow: () -> Void
+    let onStartObvee: () -> Void
     let onRecordQuick: () -> Void
     let onRecordEvent: (WatchUpcomingEvent) -> Void
 
@@ -146,6 +172,30 @@ private struct WatchHomeView: View {
         List {
             // Primary actions — immediately visible on launch with zero clipping.
             Section {
+                Button(action: onStartObvee) {
+                    HStack(spacing: 10) {
+                        WatchObveeOrb(mode: .listening, level: 0)
+                            .frame(width: 34, height: 34)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Obvee")
+                                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                .foregroundStyle(WatchColors.fg)
+                            Text("Talk to your assistant")
+                                .font(.system(size: 11, design: .rounded))
+                                .foregroundStyle(WatchColors.muted)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "phone.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(WatchColors.success)
+                    }
+                    .padding(.vertical, 3)
+                }
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(WatchColors.surfaceElevated)
+                )
+
                 Button(action: onStartFlow) {
                     HStack(spacing: 10) {
                         ZStack {
@@ -409,257 +459,6 @@ private struct WatchFlowHistoryView: View {
     }
 }
 
-// MARK: - Full-Screen Meeting Recorder (+ Always-On Display)
-
-private struct WatchRecordingView: View {
-    @Bindable var recorder: WatchMeetingRecorder
-    let onOpenMeeting: (String, String) -> Void
-    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
-
-    var body: some View {
-        Group {
-            switch recorder.state {
-            case .finished(let id, let title):
-                finishedCard(meetingId: id, title: title)
-            case .failed(let message):
-                failedCard(message: message)
-            default:
-                if isLuminanceReduced {
-                    alwaysOnView
-                } else {
-                    activeRecordingView
-                }
-            }
-        }
-        .background(WatchColors.bg.ignoresSafeArea())
-    }
-
-    private var alwaysOnView: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(recorder.state == .paused ? WatchColors.warning : WatchColors.record)
-                    .frame(width: 8, height: 8)
-                Text(recorder.state == .paused ? "PAUSED" : "RECORDING")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(WatchColors.muted)
-            }
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                Text(Self.formatElapsed(Int(recorder.elapsed)))
-                    .font(.system(size: 34, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(WatchColors.fg.opacity(0.85))
-                    .monospacedDigit()
-            }
-            Text(recorder.meetingTitle)
-                .font(.system(size: 12, design: .rounded))
-                .foregroundStyle(WatchColors.muted)
-                .lineLimit(1)
-        }
-        .padding()
-    }
-
-    private var activeRecordingView: some View {
-        ScrollView {
-            VStack(spacing: 8) {
-                statusPill
-
-                Text(recorder.meetingTitle)
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
-                    .foregroundStyle(WatchColors.muted)
-                    .lineLimit(1)
-
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    Text(Self.formatElapsed(Int(recorder.elapsed)))
-                        .font(.system(size: 30, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(WatchColors.fg)
-                        .monospacedDigit()
-                        .minimumScaleFactor(0.75)
-                }
-
-                WatchWaveformBars(
-                    level: recorder.audioLevel,
-                    isActive: recorder.state == .recording,
-                    tint: recorder.state == .paused ? WatchColors.warning : WatchColors.record
-                )
-
-                // Live transcript lines fetched over HTTPS while recording.
-                let recentLines = Array(recorder.liveSegments.suffix(2))
-                if !recentLines.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(recentLines) { line in
-                            VStack(alignment: .leading, spacing: 1) {
-                                if let speaker = line.speakerDisplayName ?? line.speakerLabel, !speaker.isEmpty {
-                                    Text(speaker)
-                                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(WatchColors.accent)
-                                }
-                                Text(line.text)
-                                    .font(.system(size: 12, design: .rounded))
-                                    .foregroundStyle(WatchColors.fg.opacity(line.id == recentLines.last?.id ? 0.95 : 0.65))
-                                    .lineLimit(3)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(WatchColors.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                } else if recorder.state == .preparing {
-                    Text("Starting meeting…")
-                        .font(.system(size: 11, design: .rounded))
-                        .foregroundStyle(WatchColors.muted)
-                } else if recorder.state == .stopping {
-                    Text("Uploading & summarizing…")
-                        .font(.system(size: 11, design: .rounded))
-                        .foregroundStyle(WatchColors.accent)
-                }
-
-                controlsRow
-                    .padding(.top, 2)
-
-                if (recorder.state == .recording || recorder.state == .paused), recorder.elapsed < 10 {
-                    Button(role: .destructive) {
-                        recorder.stop(save: false)
-                    } label: {
-                        Text("Discard")
-                            .font(.system(size: 11, weight: .medium, design: .rounded))
-                            .foregroundStyle(WatchColors.muted)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 2)
-                }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-        }
-    }
-
-    @ViewBuilder
-    private var statusPill: some View {
-        switch recorder.state {
-        case .preparing:
-            WatchStatusPill(title: "Starting…", tint: WatchColors.accent)
-        case .stopping:
-            WatchStatusPill(title: "Saving…", tint: WatchColors.accent, dot: false, systemImage: "arrow.up.circle")
-        case .paused:
-            WatchStatusPill(title: "Paused", tint: WatchColors.warning, dot: false, systemImage: "pause.fill")
-        default:
-            switch recorder.delivery {
-            case .live:
-                WatchStatusPill(title: "Live", tint: WatchColors.record)
-            case .uploading:
-                WatchStatusPill(title: "Recording", tint: WatchColors.record)
-            case .connecting:
-                WatchStatusPill(title: "Listening", tint: WatchColors.record)
-            case .reconnecting(let held):
-                WatchStatusPill(
-                    title: held >= 1 ? "Holding \(Int(held))s" : "Reconnecting",
-                    tint: WatchColors.warning,
-                    dot: false,
-                    systemImage: "wifi.exclamationmark"
-                )
-            case .losingAudio:
-                WatchStatusPill(title: "Losing audio", tint: WatchColors.record, dot: false, systemImage: "exclamationmark.triangle.fill")
-            case .transcriptionOff:
-                WatchStatusPill(title: "Recording", tint: WatchColors.record)
-            }
-        }
-    }
-
-    private var controlsRow: some View {
-        HStack(spacing: 10) {
-            if recorder.state == .preparing {
-                Button("Cancel") {
-                    recorder.stop(save: false)
-                }
-                .buttonStyle(.bordered)
-                .tint(WatchColors.muted)
-            } else if recorder.state == .stopping {
-                ProgressView()
-                    .tint(WatchColors.accent)
-            } else {
-                Button {
-                    if recorder.state == .paused {
-                        recorder.resume()
-                    } else {
-                        recorder.pause()
-                    }
-                } label: {
-                    Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 38)
-                }
-                .buttonStyle(.bordered)
-                .tint(WatchColors.accent)
-                .accessibilityLabel(recorder.state == .paused ? "Resume recording" : "Pause recording")
-
-                Button {
-                    recorder.stop(save: true)
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 38)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(WatchColors.record)
-                .accessibilityLabel("End and save meeting")
-            }
-        }
-    }
-
-    private func finishedCard(meetingId: String, title: String) -> some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 36))
-                    .foregroundStyle(WatchColors.success)
-                Text("Meeting Saved")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundStyle(WatchColors.fg)
-                Text("\(title)\nSummary & transcript are on the way.")
-                    .font(.system(size: 11, design: .rounded))
-                    .foregroundStyle(WatchColors.muted)
-                    .multilineTextAlignment(.center)
-                Button("View Meeting") {
-                    onOpenMeeting(meetingId, title)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(WatchColors.accent)
-                .foregroundStyle(WatchColors.onAccent)
-
-                Button("Done") {
-                    recorder.dismissFinished()
-                }
-                .buttonStyle(.bordered)
-            }
-            .padding()
-        }
-    }
-
-    private func failedCard(message: String) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 32))
-                .foregroundStyle(WatchColors.record)
-            Text(message)
-                .font(.system(size: 12, design: .rounded))
-                .foregroundStyle(WatchColors.fg)
-                .multilineTextAlignment(.center)
-            Button("OK") {
-                recorder.dismissFinished()
-            }
-            .buttonStyle(.bordered)
-        }
-        .padding()
-    }
-
-    private static func formatElapsed(_ total: Int) -> String {
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
-    }
-}
-
 // MARK: - Signed Out & Voice Consent
 
 private struct WatchSignedOutView: View {
@@ -709,7 +508,7 @@ private struct WatchVoiceConsentSheet: View {
                 Text("Voice Audio")
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
                     .foregroundStyle(WatchColors.fg)
-                Text("Flow and meeting recording send your audio to Collabute and its AI transcription providers to create clean text and meeting notes.")
+                Text("Flow, Obvee and meeting recording send your audio to Collabute and its AI transcription providers to create clean text and meeting notes.")
                     .font(.system(size: 12, design: .rounded))
                     .foregroundStyle(WatchColors.muted)
                 Button("Allow", action: onAllow)

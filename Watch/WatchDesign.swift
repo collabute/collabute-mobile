@@ -189,3 +189,61 @@ struct WatchStatusPill: View {
         .background(tint.opacity(0.16), in: Capsule())
     }
 }
+
+/// Shared layout scale for the full-screen Watch modes (Flow, recording).
+enum WatchLayout {
+    static let spaceS: CGFloat = 4
+    static let spaceM: CGFloat = 8
+    static let buttonHeight: CGFloat = 36
+}
+
+/// The one primary action at the bottom of a full-screen mode. Capsule so its
+/// ends follow the display corners; answers Double Tap.
+struct WatchPrimaryButton: View {
+    let title: String
+    var systemImage: String?
+    var tint: Color = WatchColors.accent
+    var foreground: Color = WatchColors.onAccent
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: WatchLayout.spaceS) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 12, weight: .bold))
+                }
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: WatchLayout.buttonHeight)
+            .foregroundStyle(foreground)
+            .background(tint, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .handGestureShortcut(.primaryAction)
+    }
+}
+
+/// Round secondary action that sits beside the primary one.
+struct WatchCircleButton: View {
+    let systemImage: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(WatchColors.fg)
+                .frame(width: WatchLayout.buttonHeight, height: WatchLayout.buttonHeight)
+                .background(WatchColors.surfaceElevated, in: Circle())
+                .contentShape(Circle())
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}

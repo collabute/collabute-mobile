@@ -72,7 +72,7 @@ struct WatchMeetingDetailView: View {
                         }
                     } else if currentStatus == .processing || currentStatus == .transcriptReady {
                         sectionCard(title: "SUMMARY", icon: "sparkles", tint: WatchColors.accent) {
-                            Text("AI summary is still being generated. Pull or tap Refresh in a moment.")
+                            Text("Writing the summary…")
                                 .font(.system(size: 12, design: .rounded))
                                 .foregroundStyle(WatchColors.muted)
                         }
@@ -132,6 +132,15 @@ struct WatchMeetingDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await load()
+            // A just-ended meeting is still being written up: keep it fresh
+            // for a few minutes so the summary appears without a tap.
+            var polls = 0
+            while !Task.isCancelled, polls < 36, isPending {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled else { return }
+                polls += 1
+                await load()
+            }
         }
     }
 
@@ -251,6 +260,13 @@ struct WatchMeetingDetailView: View {
     private var displayTitle: String {
         if let title = detail?.title, !title.isEmpty { return title }
         return initialTitle
+    }
+
+    private var isPending: Bool {
+        switch currentStatus {
+        case .inProgress, .processing, .transcriptReady: return true
+        default: return false
+        }
     }
 
     private var currentStatus: MeetingStatus? {
