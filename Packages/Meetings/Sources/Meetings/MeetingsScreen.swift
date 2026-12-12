@@ -52,6 +52,7 @@ public struct MeetingsScreen: View {
                         CBColors.bg.ignoresSafeArea()
                         content
                     }
+                    .navigationTitle("Meetings")
                     .toolbar(.hidden, for: .navigationBar)
                     .navigationDestination(for: MeetingListItem.self) { meeting in
                         MeetingDetailScreen(meeting: meeting, store: store, chatClient: chatClient, chatAPI: chatAPI, notificationCenter: notificationCenter)
@@ -183,7 +184,6 @@ public struct MeetingsScreen: View {
                         noSelection
                     }
                 }
-                .toolbar(.hidden, for: .navigationBar)
             }
             .frame(maxWidth: .infinity)
         }
@@ -215,8 +215,9 @@ public struct MeetingsScreen: View {
                     GlassPillButton(systemImage: "gearshape") { onSettingsTap() }
                         .accessibilityLabel("Settings")
                 }
+                .padding(.horizontal, CBSpacing.page)
                 recordCTA
-                    .padding(.bottom, 16)
+                    .padding(.bottom, CBSpacing.s)
                 // A refresh shows no row of its own (pull to refresh has its
                 // spinner): inserting one moved every row under the finger.
                 if store.groups.isEmpty {
@@ -235,9 +236,8 @@ public struct MeetingsScreen: View {
                 if store.hasMore {
                     loadMoreRow
                 }
-                Color.clear.frame(height: 120)
             }
-            .padding(.top, 4)
+            .padding(.bottom, CBSpacing.xl)
             .cbReadableWidth()
         }
         .refreshable { await store.refresh() }
@@ -320,90 +320,60 @@ public struct MeetingsScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(CBColors.warning)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, CBSpacing.page)
         .accessibilityElement(children: .combine)
     }
 
     private var searchSheet: some View {
         NavigationStack {
-            ZStack {
-                CBColors.bg.ignoresSafeArea()
-                VStack(spacing: 0) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.cb(size: 17))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        ForEach(store.groups) { g in
+                            groupSection(g)
+                        }
+                    } else if isSearching {
+                        ProgressView()
+                            .controlSize(.regular)
+                            .tint(CBColors.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 60)
+                            .accessibilityLabel("Searching")
+                    } else if let searchError {
+                        Text(searchError)
+                            .font(.cb(size: 15))
                             .foregroundStyle(CBColors.muted)
-                            .accessibilityHidden(true)
-                        TextField("Search meetings…", text: $searchQuery)
-                            .font(.cb(size: 17))
-                            .foregroundStyle(CBColors.fg)
-                            .focused($searchFocused)
-                            .submitLabel(.search)
-                            .autocorrectionDisabled()
-                            .accessibilityLabel("Search meetings")
-                        if !searchQuery.isEmpty {
-                            Button {
-                                searchQuery = ""
-                                searchResults = []
-                                searchError = nil
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.cb(size: 20))
-                                    .foregroundStyle(CBColors.muted)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("Clear search")
-                        }
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 60)
+                    } else if !searchResults.isEmpty {
+                        groupSection(
+                            MeetingGroup(label: "Results", items: searchResults),
+                            allowsCollapse: false
+                        )
+                    } else {
+                        Text("No meetings found")
+                            .font(.cb(size: 15))
+                            .foregroundStyle(CBColors.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 60)
                     }
-                    .padding(.leading, 16)
-                    .padding(.trailing, 4)
-                    .padding(.vertical, 2)
-                    .background(CBColors.card)
-                    .cornerRadius(12)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                ForEach(store.groups) { g in
-                                    groupSection(g)
-                                }
-                            } else if isSearching {
-                                ProgressView()
-                                    .controlSize(.regular)
-                                    .tint(CBColors.accent)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.top, 60)
-                                    .accessibilityLabel("Searching")
-                            } else if let searchError {
-                                Text(searchError)
-                                    .font(.cb(size: 15))
-                                    .foregroundStyle(CBColors.muted)
-                                    .multilineTextAlignment(.center)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.top, 60)
-                            } else if !searchResults.isEmpty {
-                                groupSection(
-                                    MeetingGroup(label: "Results", items: searchResults),
-                                    allowsCollapse: false
-                                )
-                            } else {
-                                Text("No meetings found")
-                                    .font(.cb(size: 15))
-                                    .foregroundStyle(CBColors.muted)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.top, 60)
-                            }
-                            Color.clear.frame(height: 120)
-                        }
-                        .padding(.top, 16)
-                    }
-                    .scrollDismissesKeyboard(.interactively)
+                }
+                .padding(.vertical, CBSpacing.l)
+                .cbReadableWidth()
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(CBColors.bg.ignoresSafeArea())
+            .navigationTitle("Meetings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { showSearch = false }
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .searchable(text: $searchQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search meetings")
+            .searchFocused($searchFocused)
+            .autocorrectionDisabled()
             .onAppear { searchFocused = true }
             .onChange(of: searchQuery) { _, newValue in
                 scheduleSearch(newValue)
@@ -482,8 +452,7 @@ public struct MeetingsScreen: View {
                     .font(.cb(size: 12, weight: .semibold))
                     .foregroundStyle(CBColors.muted)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+            .padding(CBSpacing.l)
             .background(
                 RoundedRectangle(cornerRadius: CBRadius.l)
                     .fill(CBColors.card)
@@ -494,7 +463,7 @@ public struct MeetingsScreen: View {
             )
         }
         .buttonStyle(.cbPress(scale: 0.985, pressedOpacity: 0.92))
-        .padding(.horizontal, 16)
+        .padding(.horizontal, CBSpacing.page)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Capture a meeting")
         .accessibilityHint("Starts recording")
@@ -533,7 +502,7 @@ public struct MeetingsScreen: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.cbPress(scale: 0.985, pressedOpacity: 0.9))
-        .padding(.horizontal, 20)
+        .padding(.horizontal, CBSpacing.page)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(group.label), \(group.items.count) meeting\(group.items.count == 1 ? "" : "s")")
         .accessibilityValue(allowsCollapse ? (isCollapsed ? "Collapsed" : "Expanded") : "")
@@ -569,14 +538,14 @@ public struct MeetingsScreen: View {
                     }
                     if idx < group.items.count - 1 {
                         Rectangle().fill(CBColors.hair).frame(height: 0.5)
-                            .padding(.leading, 64)
+                            .padding(.leading, 44 + CBSpacing.m)
                             .accessibilityHidden(true)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, CBSpacing.page)
             }
         }
-        Color.clear.frame(height: 10)
+        Color.clear.frame(height: CBSpacing.s)
             .accessibilityHidden(true)
     }
 
@@ -605,7 +574,7 @@ public struct MeetingsScreen: View {
                 .padding(.vertical, CBSpacing.m)
                 .glassEffect(.regular, in: .capsule)
                 .padding(.horizontal, CBSpacing.page)
-                .padding(.bottom, 100)
+                .padding(.bottom, CBSpacing.l)
                 .transition(.opacity)
                 .onAppear { AccessibilityNotification.Announcement(notice).post() }
                 .task(id: notice) {
@@ -620,16 +589,21 @@ public struct MeetingsScreen: View {
 
 struct MeetingRowView: View {
     let meeting: MeetingListItem
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
-        HStack(spacing: 12) {
+        let names = (meeting.participantsPreview ?? []).compactMap { $0.displayName ?? $0.email }
+        HStack(spacing: CBSpacing.m) {
             DateBadge(date: meeting.startDateForGrouping)
             VStack(alignment: .leading, spacing: 6) {
                 Text(meeting.displayTitle)
                     .font(.cb(size: 15, weight: .semibold))
                     .foregroundStyle(CBColors.fg)
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.leading)
                 statusLine
+                    .multilineTextAlignment(.leading)
+                if typeSize.isAccessibilitySize, !names.isEmpty { AvatarStack(names: names) }
                 if let snippet = meeting.search?.snippet, !snippet.isEmpty {
                     Text(snippet)
                         .font(.cb(size: 12))
@@ -638,11 +612,10 @@ struct MeetingRowView: View {
                         .multilineTextAlignment(.leading)
                 }
             }
-            Spacer(minLength: 4)
-            AvatarStack(names: (meeting.participantsPreview ?? []).compactMap { $0.displayName ?? $0.email })
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !typeSize.isAccessibilitySize, !names.isEmpty { AvatarStack(names: names) }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 12)
+        .padding(.vertical, CBSpacing.m)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilitySummary)
@@ -669,49 +642,70 @@ struct MeetingRowView: View {
         return parts.joined(separator: ", ")
     }
 
-    /// Desktop's status line (`meeting-library-row.tsx`).
-    @ViewBuilder
     private var statusLine: some View {
-        HStack(spacing: 6) {
-            switch meeting.status {
-            case .inProgress:
-                Circle().fill(CBColors.record).frame(width: 6, height: 6)
-                Text("Live now").foregroundStyle(CBColors.record)
-            case .processing:
-                ProgressView().controlSize(.mini).tint(CBColors.muted)
-                Text("Writing up the notes").foregroundStyle(CBColors.muted)
-            case .failed:
-                Text("Couldn't process").foregroundStyle(CBColors.destructive)
-            case .scheduled:
-                Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)).foregroundStyle(CBColors.muted)
-                TimelineView(.everyMinute) { context in
-                    if let until = Self.relative(to: meeting.scheduledStart ?? meeting.startDateForGrouping, now: context.date) {
-                        Text("· \(until)").foregroundStyle(CBColors.accent)
-                    }
-                }
-            default:
-                Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)).foregroundStyle(CBColors.muted)
-                if let length = Self.length(meeting) {
-                    Text("· \(length)").foregroundStyle(CBColors.muted)
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                status
+                metadata(inline: true)
             }
-            if meeting.prep != nil {
-                Text("· Prep is ready").foregroundStyle(CBColors.accent)
-            }
-            if meeting.isMeetingRoom {
-                Text("Meeting Room")
-                    .font(.cb(size: 11, weight: .medium))
-                    .foregroundStyle(CBColors.mutedStrong)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(CBColors.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    .lineLimit(1)
-            }
-            if let sharedBy = meeting.viewerAccess?.sharedBy, meeting.viewerAccess?.kind != "participant" {
-                Text("· Shared by \(sharedBy.name ?? sharedBy.email ?? "someone")").foregroundStyle(CBColors.muted).lineLimit(1)
+            VStack(alignment: .leading, spacing: CBSpacing.xs) {
+                status
+                metadata(inline: false)
             }
         }
-        .font(.cb(size: 12))
+        .font(CBTypography.footnote)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        let time = meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)
+        switch meeting.status {
+        case .inProgress:
+            HStack(spacing: 6) {
+                Circle().fill(CBColors.record).frame(width: 6, height: 6)
+                Text("Live now").foregroundStyle(CBColors.record)
+            }
+        case .processing:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini).tint(CBColors.muted)
+                Text("Writing up the notes").foregroundStyle(CBColors.muted)
+            }
+        case .failed:
+            Text("Couldn't process").foregroundStyle(CBColors.destructive)
+        case .scheduled:
+            TimelineView(.everyMinute) { context in
+                if let until = Self.relative(to: meeting.scheduledStart ?? meeting.startDateForGrouping, now: context.date) {
+                    Text("\(time) · \(Text(until).foregroundStyle(CBColors.accent))")
+                        .foregroundStyle(CBColors.muted)
+                } else {
+                    Text(time).foregroundStyle(CBColors.muted)
+                }
+            }
+        default:
+            Text([time, Self.length(meeting)].compactMap { $0 }.joined(separator: " · "))
+                .foregroundStyle(CBColors.muted)
+        }
+    }
+
+    @ViewBuilder
+    private func metadata(inline: Bool) -> some View {
+        let prefix = inline ? "· " : ""
+        if meeting.prep != nil {
+            Text("\(prefix)Prep is ready").foregroundStyle(CBColors.accent)
+        }
+        if meeting.isMeetingRoom {
+            Text("Meeting Room")
+                .font(.cb(size: 11, weight: .medium))
+                .foregroundStyle(CBColors.mutedStrong)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(CBColors.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        if let sharedBy = meeting.viewerAccess?.sharedBy, meeting.viewerAccess?.kind != "participant" {
+            Text("\(prefix)Shared by \(sharedBy.name ?? sharedBy.email ?? "someone")")
+                .foregroundStyle(CBColors.muted)
+        }
     }
 
     static func relative(to date: Date, now: Date) -> String? {

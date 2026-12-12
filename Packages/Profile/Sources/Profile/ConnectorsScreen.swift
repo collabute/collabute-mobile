@@ -9,7 +9,6 @@ import SwiftUI
 struct ConnectorsScreen: View {
     let teamAPI: TeamAPI
     let cacheOwner: String?
-    @Environment(\.dismiss) private var dismiss
 
     @State private var snapshot: ConnectorsSnapshot
     @State private var hasLoaded: Bool
@@ -31,35 +30,29 @@ struct ConnectorsScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            SettingsTopBar(title: "Connectors") { dismiss() }
-            ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    pageHeader("Connectors", subtitle: "The apps Collabute reads from and works in for you.")
-                    if let notice { SettingsNoticeBanner(notice: notice) }
-                    if loading && !hasLoaded { checkingLine }
+        ScrollViewReader { proxy in
+            SettingsPage(title: "Connectors", subtitle: "The apps Collabute reads from and works in for you.") {
+                if let notice { SettingsNoticeBanner(notice: notice) }
+                if loading && !hasLoaded { checkingLine }
 
-                    section("Calendars", [.google, .outlook, .icloud, .caldav].filter { $0 != .outlook || snapshot[$0].connected })
-                    section(
-                        "Scheduling",
-                        [.calendly, .calcom].filter { snapshot[$0].connected || snapshot[$0].available },
-                        footer: "Adds booking details — invitee answers, event type — to your meetings. Works with or without a connected calendar."
-                    )
-                    if !snapshot.mcp.isEmpty {
-                        SettingsGroup(label: "Flow connectors", footer: "Apps Flow can work in for you. Each connection is personal to you.") {
-                            ForEach(snapshot.mcp) { mcpRow($0) }
-                        }
-                        .padding(.bottom, CBSpacing.l)
+                section("Calendars", [.google, .outlook, .icloud, .caldav].filter { $0 != .outlook || snapshot[$0].connected })
+                section(
+                    "Scheduling",
+                    [.calendly, .calcom].filter { snapshot[$0].connected || snapshot[$0].available },
+                    footer: "Adds booking details — invitee answers, event type — to your meetings. Works with or without a connected calendar."
+                )
+                if !snapshot.mcp.isEmpty {
+                    SettingsGroup(label: "Flow connectors", footer: "Apps Flow can work in for you. Each connection is personal to you.") {
+                        ForEach(snapshot.mcp) { mcpRow($0) }
                     }
-                    section("Infrastructure", [.vercel, .github])
-                    section("Communication", [.slack])
-                    section("Analytics", [.posthog])
-                    section("Docs & Knowledge", [.notion])
-
-                    Color.clear.frame(height: 120).id("end")
                 }
-                .cbReadableWidth(CBLayout.formWidth)
+                section("Infrastructure", [.vercel, .github])
+                section("Communication", [.slack])
+                section("Analytics", [.posthog])
+                section("Docs & Knowledge", [.notion])
+                #if DEBUG
+                Color.clear.frame(height: 1).id("end")
+                #endif
             }
             .refreshable { await load() }
             #if DEBUG
@@ -70,10 +63,7 @@ struct ConnectorsScreen: View {
                 proxy.scrollTo("end", anchor: .bottom)
             }
             #endif
-            }
         }
-        .background(CBColors.bg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
         .task { await load() }
         #if DEBUG
         // CB_DEV_CALDAV=1 opens the CalDAV sheet.
@@ -120,7 +110,6 @@ struct ConnectorsScreen: View {
                     }
                 }
             }
-            .padding(.bottom, CBSpacing.l)
         }
     }
 
@@ -213,33 +202,45 @@ struct ConnectorsScreen: View {
 
     // MARK: - Who can use (admins, workspace connectors)
 
-    @ViewBuilder
     private func accessRows(_ connector: Connector) -> some View {
         let roles = allowedRoles(connector)
-        HStack(spacing: 8) {
-            Text("Who can use")
-                .font(.cb(size: 12, weight: .medium))
-                .foregroundStyle(CBColors.muted)
-            Spacer()
-            ForEach(["member", "admin", "owner"], id: \.self) { role in
-                let on = roles.contains(role)
-                Button { toggle(role, for: connector) } label: {
-                    Text(role.capitalized)
-                        .font(.cb(size: 12, weight: .semibold))
-                        .foregroundStyle(on ? CBColors.bg : CBColors.fgSoft)
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
-                        .background(on ? CBColors.fg : CBColors.fg.opacity(0.06), in: Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+        let title = Text("Who can use")
+            .font(.cb(size: 12, weight: .medium))
+            .foregroundStyle(CBColors.muted)
+        let choices = ForEach(["member", "admin", "owner"], id: \.self) { role in
+            let on = roles.contains(role)
+            Button { toggle(role, for: connector) } label: {
+                Text(role.capitalized)
+                    .font(.cb(size: 12, weight: .semibold))
+                    .foregroundStyle(on ? CBColors.bg : CBColors.fgSoft)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, CBSpacing.xs)
+                    .frame(minWidth: 44, minHeight: 26)
+                    .background(on ? CBColors.fg : CBColors.fg.opacity(0.06), in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.cbPress(scale: 0.94, pressedOpacity: 0.85))
+            .disabled(busy != nil)
+            .accessibilityAddTraits(on ? .isSelected : [])
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: CBSpacing.s) {
+                title
+                Spacer(minLength: 0)
+                choices
+            }
+            VStack(alignment: .leading, spacing: CBSpacing.xs) {
+                title
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: CBSpacing.s) { choices }
+                    VStack(alignment: .leading, spacing: CBSpacing.xs) { choices }
                 }
-                .buttonStyle(.cbPress(scale: 0.94, pressedOpacity: 0.85))
-                .disabled(busy != nil)
-                .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, CBSpacing.l)
+        .padding(.vertical, CBSpacing.s)
     }
 
     private func allowedRoles(_ connector: Connector) -> [String] {

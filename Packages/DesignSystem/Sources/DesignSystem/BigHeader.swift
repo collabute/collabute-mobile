@@ -1,6 +1,7 @@
 import SwiftUI
 
 public struct BigHeader<Trailing: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
     let subtitle: String?
     let ink: Color
@@ -23,24 +24,31 @@ public struct BigHeader<Trailing: View>: View {
     }
 
     public var body: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: CBSpacing.xs) {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: CBSpacing.s))
+                : AnyLayout(HStackLayout(spacing: CBSpacing.s))
+            layout {
                 Text(title)
                     .font(CBTypography.largeTitle)
                     .tracking(-0.5)
                     .foregroundStyle(ink)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(CBTypography.subhead)
-                        .foregroundStyle(inkMuted)
+                    .minimumScaleFactor(0.85)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                if !(trailing is EmptyView) {
+                    HStack(spacing: CBSpacing.s) { trailing }
                 }
             }
-            Spacer(minLength: 8)
-            HStack(spacing: 8) { trailing }
+            if let subtitle {
+                Text(subtitle)
+                    .font(CBTypography.subhead)
+                    .foregroundStyle(inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .padding(.horizontal, CBSpacing.page)
-        .padding(.top, 4)
-        .padding(.bottom, 12)
+        .padding(.top, CBSpacing.l)
+        .padding(.bottom, CBSpacing.l)
     }
 }
 
@@ -54,6 +62,7 @@ public struct BigHeader<Trailing: View>: View {
             }
             Spacer()
         }
+        .padding(.horizontal, CBSpacing.page)
     }
     .preferredColorScheme(.dark)
 }

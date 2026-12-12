@@ -19,6 +19,7 @@ public struct MeetingDetailScreen: View {
     @State private var detailStore: MeetingDetailStore
     @State private var chat: ChatConversation?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     enum Tab: String, CaseIterable, Identifiable {
         case overview = "Overview"
@@ -93,32 +94,34 @@ public struct MeetingDetailScreen: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            topBar
             if detailStore.isGone {
                 goneState
             } else if tab == .chat, let chat {
                 // The chat scrolls on its own, with the composer pinned below it.
-                VStack(alignment: .leading, spacing: CBSpacing.m) {
-                    header
-                    tabBar
-                }
+                // Keep the title in the navigation bar so a long meeting name
+                // never pushes the composer offscreen when the keyboard opens.
+                tabBar.cbReadableWidth()
                 MeetingChatView(conversation: chat)
+                    .cbReadableWidth()
                     .onAppear { chat.meetingContext = brief }
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: CBSpacing.xl) {
+                    VStack(alignment: .leading, spacing: CBSpacing.m) {
                         header
                         tabBar
-                        content
+                        content.padding(.top, CBSpacing.s)
                     }
-                    .padding(.bottom, CBSpacing.xxl * 2)
+                    .padding(.bottom, CBSpacing.xl)
                     .cbReadableWidth()
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
         }
         .background(CBColors.bg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
+        .navigationTitle(tab == .chat ? (detail?.title ?? meeting.displayTitle) : "")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar { meetingToolbar }
         .overlay(alignment: .bottom) { noticeBanner }
         .task {
             notificationCenter?.activeMeetingId = meeting.id
@@ -183,16 +186,11 @@ public struct MeetingDetailScreen: View {
 
     // MARK: - Top bar
 
-    private var topBar: some View {
-        HStack(spacing: CBSpacing.s) {
-            if onClose == nil {
-                GlassPillButton(systemImage: "chevron.left") { dismiss() }
-                    .accessibilityLabel("Back")
-            }
-            Spacer()
+    @ToolbarContentBuilder
+    private var meetingToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
             if access?.canShare ?? true, brief != nil, !detailStore.isGone {
-                GlassPillButton(systemImage: "square.and.arrow.up") { showShare = true }
-                    .accessibilityLabel("Share")
+                Button("Share", systemImage: "square.and.arrow.up") { showShare = true }
             }
             Menu {
                 Button { renameText = detail?.title ?? meeting.title ?? ""; showRename = true } label: {
@@ -209,19 +207,10 @@ public struct MeetingDetailScreen: View {
                     }
                 }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.cb(size: 15, weight: .semibold))
-                    .foregroundStyle(CBColors.fg)
-                    .frame(width: 40, height: 40)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                Label("More", systemImage: "ellipsis")
             }
-            .accessibilityLabel("More")
             .disabled(detailStore.isGone)
         }
-        .padding(.horizontal, CBSpacing.page)
-        .padding(.vertical, CBSpacing.s)
     }
 
     // MARK: - Header
@@ -254,7 +243,10 @@ public struct MeetingDetailScreen: View {
             Text(metaLine)
                 .font(.cb(size: 13))
                 .foregroundStyle(CBColors.muted)
-            HStack(spacing: CBSpacing.m) {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: CBSpacing.s))
+                : AnyLayout(HStackLayout(spacing: CBSpacing.s))
+            layout {
                 let names = (detail?.participants.map(\.displayName) ?? meeting.participantsPreview?.compactMap { $0.displayName ?? $0.email } ?? [])
                 if !names.isEmpty {
                     AvatarStack(names: names, max: 4, size: 22)
@@ -305,7 +297,22 @@ public struct MeetingDetailScreen: View {
     // MARK: - Tabs
 
     private var tabBar: some View {
-        HStack(spacing: CBSpacing.l - 2) {
+        ViewThatFits(in: .horizontal) {
+            tabButtons
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    tabButtons
+                }
+                .onChange(of: tab, initial: true) { _, selected in
+                    proxy.scrollTo(selected, anchor: .center)
+                }
+            }
+        }
+        .overlay(alignment: .bottom) { Rectangle().fill(CBColors.hair).frame(height: 0.5) }
+    }
+
+    private var tabButtons: some View {
+        HStack(spacing: CBSpacing.s) {
             ForEach(tabs) { t in
                 Button { withAnimation(CBMotion.fast) { tab = t } } label: {
                     VStack(spacing: 6) {
@@ -327,19 +334,18 @@ public struct MeetingDetailScreen: View {
                             .fill(tab == t ? CBColors.fg : Color.clear)
                             .frame(height: 1.5)
                     }
-                    .frame(minHeight: 44, alignment: .bottom)
+                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .bottom)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .id(t)
                 .accessibilityLabel(t == .overview && !detailStore.pendingActions.isEmpty
                     ? "\(t.rawValue), \(detailStore.pendingActions.count) suggested actions"
                     : t.rawValue)
                 .accessibilityAddTraits(tab == t ? [.isSelected, .isButton] : .isButton)
             }
-            Spacer()
         }
         .padding(.horizontal, CBSpacing.page)
-        .overlay(alignment: .bottom) { Rectangle().fill(CBColors.hair).frame(height: 0.5) }
     }
 
     @ViewBuilder
