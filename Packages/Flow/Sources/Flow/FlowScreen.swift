@@ -31,7 +31,7 @@ public struct FlowScreen: View {
     public var body: some View {
         let phase = CBDayPhase.current()
         CBFoldAware {
-            page {
+            page(landscape: phase) {
                 header(phase)
                 hero
                     .padding(.top, CBSpacing.s)
@@ -42,7 +42,7 @@ public struct FlowScreen: View {
                     .padding(.top, CBSpacing.xxl)
             }
         } primary: {
-            page {
+            page(landscape: phase) {
                 header(phase)
                 hero
                     .padding(.top, CBSpacing.s)
@@ -56,14 +56,7 @@ public struct FlowScreen: View {
                     .padding(.top, CBSpacing.xxl)
             }
         }
-        .background(alignment: .top) {
-            ZStack(alignment: .top) {
-                CBColors.bg
-                CBLandscape(phase: phase)
-                    .containerRelativeFrame(.vertical) { height, _ in min(400, height * 0.72) }
-            }
-            .ignoresSafeArea()
-        }
+        .background(CBColors.bg.ignoresSafeArea())
         .task {
             // No prompt here: every tab is built at launch, so this runs even
             // when Flow isn't showing. The setup row's Allow and the first
@@ -87,16 +80,34 @@ public struct FlowScreen: View {
     }
 
     /// One scrolling column, capped in width on a wide display.
-    private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                content()
+    private func page<Content: View>(
+        landscape: CBDayPhase? = nil,
+        @ViewBuilder _ content: () -> Content
+    ) -> some View {
+        let column = content()
+        return GeometryReader { viewport in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    column
+                }
+                .padding(.horizontal, CBSpacing.page)
+                .padding(.bottom, CBSpacing.xl)
+                .cbReadableWidth()
+                .padding(.top, viewport.safeAreaInsets.top)
+                .padding(.leading, viewport.safeAreaInsets.leading)
+                .padding(.trailing, viewport.safeAreaInsets.trailing)
+                // Scroll the sky away with its header. The image bleeds behind
+                // the status bar and fades before the text below the orb.
+                .background(alignment: .top) {
+                    if let landscape {
+                        CBLandscape(phase: landscape)
+                            .frame(height: min(320 + viewport.safeAreaInsets.top, viewport.size.height * 0.72))
+                    }
+                }
             }
-            .padding(.horizontal, CBSpacing.page)
-            .padding(.bottom, CBSpacing.xl)
-            .cbReadableWidth()
+            .ignoresSafeArea(.container, edges: [.top, .horizontal])
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
     }
 
     @ViewBuilder
