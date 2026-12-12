@@ -59,10 +59,79 @@ import Testing
             case .numbered(let items): return "ol:\(items.joined(separator: "|"))"
             case .quote(let text): return "q:\(text)"
             case .code(let text): return "code:\(text)"
+            case .table: return "table"
             case .rule: return "hr"
             }
         }
         #expect(kinds == ["h1:Title", "p:Intro line one line two", "ul:a|b", "ol:one|two", "q:quoted", "hr", "code:let x = 1"])
+    }
+
+    @Test func tableKeepsFormattingAlignmentAndSurroundingBlocks() throws {
+        let blocks = CBMarkdown.blocks("""
+        Next steps
+        | Owner | Task | Due |
+        | :--- | :---: | ---: |
+        | **Priya** | A \\| B | Tue |
+        Sam | [Review](https://example.com) |
+        | Daniel | | Fri |
+        - Follow up
+        """)
+        try #require(blocks.count == 3)
+        guard case .paragraph("Next steps") = blocks[0],
+              case .table(let rows, let alignments) = blocks[1],
+              case .bullets(let bullets) = blocks[2] else {
+            Issue.record("Expected a table between the intro and list")
+            return
+        }
+        #expect(alignments == [.leading, .center, .trailing])
+        #expect(rows == [
+            ["Owner", "Task", "Due"],
+            ["**Priya**", "A | B", "Tue"],
+            ["Sam", "[Review](https://example.com)"],
+            ["Daniel", "", "Fri"],
+        ])
+        #expect(bullets == ["Follow up"])
+    }
+
+    @Test(arguments: ["- ", "* ", "• ", "1. ", "2) ", "## ", "> ", "```"])
+    func tableStopsAtFollowingBlockWithPipe(prefix: String) throws {
+        let text = "Run `build | tee log`"
+        let blocks = CBMarkdown.blocks("Owner | Task\n- | -\n| - item | # title |\n\(prefix)\(text)")
+        try #require(blocks.count == 2)
+        guard case .table(let rows, _) = blocks[0] else {
+            Issue.record("Expected a table")
+            return
+        }
+        #expect(rows == [["Owner", "Task"], ["- item", "# title"]])
+        switch blocks[1] {
+        case .bullets(let items), .numbered(let items): #expect(items == [text])
+        case .quote(let value), .heading(_, let value): #expect(value == text)
+        case .code: #expect(prefix == "```")
+        default: Issue.record("Following block was lost")
+        }
+    }
+
+    @Test func streamingTableKeepsPartialRowsAndExtraContent() {
+        let header = "Owner | Task\n--- | "
+        guard case .paragraph = CBMarkdown.blocks(header).first,
+              case .table(let rows, _) = CBMarkdown.blocks(header + "---\n| Pri").first,
+              case .paragraph(let extra) = CBMarkdown.blocks(header + "---\nA | B | C").last else {
+            Issue.record("Expected a table only once the delimiter is complete")
+            return
+        }
+        #expect(rows == [["Owner", "Task"], ["Pri"]])
+        #expect(extra == "A | B | C")
+    }
+
+    @Test func ordinaryPipesAndFencedTablesStayUntouched() {
+        let body = "Owner | Task\n--- | ---\nAlex | Review"
+        guard case .code(let code) = CBMarkdown.blocks("```\n\(body)\n```").first,
+              case .paragraph(let prose) = CBMarkdown.blocks("A | B\n--- | text").first else {
+            Issue.record("Unexpected table")
+            return
+        }
+        #expect(code == body)
+        #expect(prose == "A | B --- | text")
     }
 
     @Test func unterminatedCodeFenceWhileStreamingStillRenders() {

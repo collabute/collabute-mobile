@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Renders the Markdown Collabute's AI writes (meeting briefs, chat answers):
-/// headings, bullet and numbered lists, block quotes, code blocks, rules and
+/// headings, bullet and numbered lists, tables, block quotes, code blocks, rules and
 /// paragraphs, with inline bold / italic / code / links. Lines are parsed as
 /// they arrive, so a streaming answer renders as it grows.
 public struct CBMarkdown: View {
@@ -9,6 +9,7 @@ public struct CBMarkdown: View {
     let font: Font
     let color: Color
     let isStreaming: Bool
+    @ScaledMetric(relativeTo: .body) private var minimumColumnWidth: CGFloat = 108
 
     /// - Parameter isStreaming: the text is still growing. Its intermediate
     ///   versions are never shown again, so they stay out of the caches and
@@ -54,6 +55,7 @@ public struct CBMarkdown: View {
         case numbered([String])
         case quote(String)
         case code(String)
+        case table(rows: [[String]], alignments: [Alignment])
         case rule
     }
 
@@ -72,8 +74,12 @@ public struct CBMarkdown: View {
             if !quote.isEmpty { blocks.append(.quote(quote.joined(separator: " "))); quote = [] }
         }
 
-        for raw in text.components(separatedBy: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
+        let lines = text.components(separatedBy: "\n")
+        var index = 0
+        while index < lines.count {
+            let raw = lines[index]
+            index += 1
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.hasPrefix("```") {
                 if let open = code {
                     blocks.append(.code(open.joined(separator: "\n")))
@@ -93,7 +99,7 @@ public struct CBMarkdown: View {
                 blocks.append(.heading(level: level, text: String(line.drop(while: { $0 == "#" })).trimmingCharacters(in: .whitespaces)))
                 continue
             }
-            if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") {
+            if isBullet(line) {
                 if !paragraph.isEmpty || !numbered.isEmpty || !quote.isEmpty { flush() }
                 bullets.append(String(line.dropFirst(2)))
                 continue
@@ -108,12 +114,73 @@ public struct CBMarkdown: View {
                 quote.append(line.dropFirst().trimmingCharacters(in: .whitespaces))
                 continue
             }
+            if line.contains("|"), let table = tableBlock(header: line, lines: lines, next: &index) {
+                flush()
+                blocks.append(table)
+                continue
+            }
             if !bullets.isEmpty || !numbered.isEmpty || !quote.isEmpty { flush() }
             paragraph.append(line)
         }
         if let open = code { blocks.append(.code(open.joined(separator: "\n"))) }
         flush()
         return blocks
+    }
+
+    /// Wait for a matching delimiter row before committing to a table. Prose
+    /// containing pipes and a partial header in a streaming reply stay intact.
+    nonisolated private static func tableBlock(header: String, lines: [String], next: inout Int) -> Block? {
+        guard next < lines.count, let separators = tableCells(lines[next]),
+              let headings = tableCells(header), headings.count == separators.count else { return nil }
+        var alignments: [Alignment] = []
+        for separator in separators {
+            var dashes = separator[...]
+            if dashes.first == ":" { dashes = dashes.dropFirst() }
+            if dashes.last == ":" { dashes = dashes.dropLast() }
+            guard !dashes.isEmpty, dashes.allSatisfy({ $0 == "-" }) else { return nil }
+            alignments.append(separator.hasSuffix(":") ? (separator.hasPrefix(":") ? .center : .trailing) : .leading)
+        }
+        next += 1
+        var rows = [headings]
+        // A short row may still be arriving. Leave over-wide lines to the
+        // regular parser rather than silently discarding extra cells.
+        while next < lines.count, let row = tableCells(lines[next], inBody: true), row.count <= headings.count {
+            rows.append(row)
+            next += 1
+        }
+        return .table(rows: rows, alignments: alignments)
+    }
+
+    nonisolated private static func tableCells(_ raw: String, inBody: Bool = false) -> [String]? {
+        guard raw.contains("|") else { return nil }
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.hasPrefix("```") else { return nil }
+        // A new block can follow a table without a blank line. Keep single
+        // dashes legal in delimiter rows, and explicit "| - item |" cells.
+        if inBody, isBullet(line) || numberedItem(line) != nil || headingLevel(line) != nil || line.hasPrefix(">") {
+            return nil
+        }
+        var cells: [String] = []
+        var cell = ""
+        var escaped = false
+        for character in line {
+            if character == "|", !escaped {
+                cells.append(cell.trimmingCharacters(in: .whitespaces))
+                cell = ""
+            } else {
+                if escaped, character == "|" { cell.removeLast() }
+                cell.append(character)
+            }
+            escaped = character == "\\" && !escaped
+        }
+        guard !cells.isEmpty else { return nil }
+        if !cell.isEmpty { cells.append(cell.trimmingCharacters(in: .whitespaces)) }
+        if line.hasPrefix("|") { cells.removeFirst() }
+        return cells.isEmpty ? nil : cells
+    }
+
+    nonisolated private static func isBullet(_ line: String) -> Bool {
+        line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ")
     }
 
     nonisolated private static func headingLevel(_ line: String) -> Int? {
@@ -180,9 +247,47 @@ public struct CBMarkdown: View {
                     .padding(CBSpacing.m)
             }
             .background(CBColors.secondary, in: RoundedRectangle(cornerRadius: CBRadius.s, style: .continuous))
+        case .table(let rows, let alignments):
+            table(rows, alignments: alignments, cache: cache)
         case .rule:
             Rectangle().fill(CBColors.hair).frame(height: 0.5)
         }
+    }
+
+    /// Share the viewport across columns until wrapping would get too tight.
+    /// At larger text sizes or with many columns only the table scrolls sideways.
+    private func table(_ rows: [[String]], alignments: [Alignment], cache: Bool) -> some View {
+        let minimum = minimumColumnWidth
+        let shape = RoundedRectangle(cornerRadius: CBRadius.s, style: .continuous)
+        return ScrollView(.horizontal) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(rows.indices, id: \.self) { row in
+                    if row > 0 {
+                        Rectangle().fill(CBColors.hairStrong).frame(height: 0.5)
+                    }
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(rows[row].indices, id: \.self) { column in
+                            let alignment = alignments[column]
+                            Text(Self.inline(rows[row][column], cache: cache))
+                                .font(row == 0 ? font.weight(.semibold) : font)
+                                .foregroundStyle(color)
+                                .multilineTextAlignment(alignment == .trailing ? .trailing : alignment == .center ? .center : .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(CBSpacing.s)
+                                .containerRelativeFrame(.horizontal, alignment: alignment) { width, _ in
+                                    max(minimum, width / CGFloat(alignments.count))
+                                }
+                                .accessibilityAddTraits(row == 0 ? .isHeader : [])
+                        }
+                    }
+                    .background(row == 0 ? CBColors.secondary : Color.clear)
+                }
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .background(CBColors.card)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(CBColors.hairStrong, lineWidth: 0.5))
     }
 
     /// Inline Markdown (bold, italic, code, links). Links keep only web and
