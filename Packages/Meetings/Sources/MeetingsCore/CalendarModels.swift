@@ -41,7 +41,7 @@ public struct CalendarEvent: Codable, Sendable, Hashable, Identifiable {
         isDismissed = try c.decodeIfPresent(Bool.self, forKey: .isDismissed) ?? false
     }
 
-    public var isHappeningNow: Bool { startTime <= .now && endTime > .now }
+    public func isHappening(at now: Date) -> Bool { startTime <= now && endTime > now }
     /// Only web links; a calendar can hold any text in this field.
     public var joinURL: URL? {
         guard let url = meetingUrl.flatMap(URL.init(string:)), url.scheme == "https" || url.scheme == "http" else { return nil }
@@ -82,7 +82,7 @@ extension MeetingsAPI {
     /// like desktop's ensureMeetingFromCalendarEvent) and then started. The
     /// link is kept per account; a link to a meeting that is gone is dropped
     /// and a new meeting is made.
-    func startMeeting(for event: CalendarEvent) async throws -> String {
+    public func startMeeting(for event: CalendarEvent) async throws -> String {
         let key = MeetingLocalData.currentOwner.map { MeetingLocalData.calendarMeetingKey(eventId: event.id, owner: $0) }
         if let key, let saved = UserDefaults.standard.string(forKey: key) {
             do {

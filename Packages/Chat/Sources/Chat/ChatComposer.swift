@@ -20,7 +20,8 @@ public struct ChatComposer: View {
     @State private var showFiles = false
     @State private var showPhotos = false
     @State private var notice: String?
-    @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     static let mentionable: [(id: String, label: String)] = [
         ("google_calendar", "Google Calendar"), ("linear", "Linear"),
@@ -44,26 +45,26 @@ public struct ChatComposer: View {
     }
 
     public var body: some View {
+        let maxLines = typeSize.isAccessibilitySize || verticalSizeClass == .compact ? 2 : 6
         VStack(alignment: .leading, spacing: CBSpacing.s) {
             if !attachments.isEmpty || !mentions.isEmpty { chips }
             if let notice {
                 Text(notice).font(.cb(size: 12)).foregroundStyle(CBColors.warning)
             }
-            HStack(alignment: .bottom, spacing: CBSpacing.s) {
+            HStack(alignment: .bottom, spacing: CBSpacing.xs) {
                 if allowsAttachments || allowsMentions { plusMenu }
-                TextField(placeholder, text: $text, axis: .vertical)
+                TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundStyle(CBColors.mutedStrong), axis: .vertical)
                     .font(CBTypography.body)
                     .foregroundStyle(CBColors.fg)
-                    .lineLimit(1...6)
-                    .focused($focused)
-                    .padding(.vertical, 10)
+                    .lineLimit(1...maxLines)
+                    .padding(.vertical, CBSpacing.s)
+                    .frame(minHeight: 44)
                 sendButton
             }
-            .padding(.horizontal, CBSpacing.m)
-            .padding(.vertical, CBSpacing.xs)
-            .glassEffect(.regular, in: .rect(cornerRadius: CBRadius.l))
+            .padding(CBSpacing.xs)
+            .glassEffect(.regular.tint(CBColors.card.opacity(0.6)), in: .rect(cornerRadius: 26))
         }
-        .padding(.horizontal, CBSpacing.m)
+        .padding(.horizontal, CBSpacing.page)
         .padding(.bottom, CBSpacing.s)
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: Self.maxFiles, matching: .images)
         .onChange(of: photoItems) { _, items in
@@ -137,9 +138,9 @@ public struct ChatComposer: View {
                 .foregroundStyle(CBColors.fg)
                 .frame(width: 34, height: 34)
                 .background(CBColors.secondary, in: Circle())
-                .contentShape(.interaction, Circle().inset(by: -5))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .padding(.bottom, 4)
         .accessibilityLabel("Add")
         .accessibilityHint(allowsAttachments ? "Attach photos or files, or mention an integration" : "Mention an integration")
     }
@@ -166,10 +167,10 @@ public struct ChatComposer: View {
                 .frame(width: 34, height: 34)
                 .background(voiceMode ? CBColors.accent : canSend || conversation.isStreaming ? CBColors.fg : CBColors.muted.opacity(0.5), in: Circle())
                 .contentTransition(.symbolEffect(.replace))
-                .contentShape(.interaction, Circle().inset(by: -5))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .disabled(!voiceMode && !canSend && !conversation.isStreaming)
-        .padding(.bottom, 4)
         .accessibilityLabel(voiceMode ? "Talk to Obvee" : conversation.isStreaming ? "Stop" : "Send")
     }
 
@@ -192,12 +193,12 @@ public struct ChatComposer: View {
     }
 
     private func chip(_ label: String, remove: @escaping () -> Void) -> some View {
-        HStack(spacing: 2) {
-            Text(label).lineLimit(1)
+        HStack(spacing: 0) {
+            Text(label).lineLimit(1).truncationMode(.middle).frame(maxWidth: 200)
             Button(action: remove) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .frame(width: 28, height: 28)
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -205,8 +206,7 @@ public struct ChatComposer: View {
         }
         .font(.cb(size: 12, weight: .medium))
         .foregroundStyle(CBColors.fgSoft)
-        .padding(.leading, CBSpacing.m)
-        .padding(.trailing, 2)
+        .padding(.leading, CBSpacing.l)
         .background(CBColors.secondary, in: Capsule())
     }
 

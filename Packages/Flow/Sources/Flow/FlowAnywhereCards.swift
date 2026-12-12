@@ -5,9 +5,6 @@ import SwiftUI
 /// card each: where it lives on the phone, the steps, and its one button.
 struct FlowAnywhereCards: View {
     @State private var current: Way? = .actionButton
-    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 14
-    @ScaledMetric(relativeTo: .headline) private var titleSize: CGFloat = 17
-    @ScaledMetric(relativeTo: .caption) private var smallSize: CGFloat = 12
 
     enum Way: CaseIterable, Identifiable {
         case actionButton, controlCenter, obvee
@@ -52,10 +49,10 @@ struct FlowAnywhereCards: View {
             illustration(way)
             VStack(alignment: .leading, spacing: CBSpacing.xs) {
                 Text(title(way))
-                    .font(.cb(size: titleSize, weight: .bold))
+                    .font(.cb(size: 17, weight: .bold))
                     .foregroundStyle(CBColors.fg)
                 Text(.init(lead(way)))
-                    .font(.cb(size: bodySize))
+                    .font(.cb(size: 14))
                     .foregroundStyle(CBColors.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -74,7 +71,7 @@ struct FlowAnywhereCards: View {
                 EmptyView()
             }
             Text(.init(footnote(way)))
-                .font(.cb(size: smallSize))
+                .font(.cb(size: 12))
                 .foregroundStyle(CBColors.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, CBSpacing.xs)
@@ -151,10 +148,10 @@ struct FlowAnywhereCards: View {
                         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
                         .accessibilityHidden(true)
                     Text(.init(text))
-                        .font(.cb(size: bodySize))
+                        .font(.cb(size: 14))
                         .foregroundStyle(CBColors.fg)
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel(Text("Step \(index + 1): ") + Text(.init(text)))
+                        .accessibilityLabel(Text("Step \(index + 1): \(Text(.init(text)))"))
                 }
             }
         }

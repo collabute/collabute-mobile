@@ -1,31 +1,34 @@
 # App Store submission runbook
 
 How to take this repository to an App Store submission, what App Store Connect needs, and what is still
-open. Last updated 2026-11-14 against `develop` 9c6678a plus open PRs #19 (chat keyboard) and #20 (Flow
-"Start from anywhere" cards). Re-check the "Blockers" table before every submission.
+open. Last updated 2026-12-10 against `develop` (post hardening PRs #31–#33, Socket.IO system trust PR #36,
+and AuthKit callback hardening). Re-check the "Blockers" table before every submission.
 
-- App: **Collabute**, bundle ID `com.collabute.mobile`, widget extension `com.collabute.mobile.widgets`
+- App: **Collabute**, bundle ID `com.collabute.mobile`, widget extension `com.collabute.mobile.widgets`,
+  watchOS companion app `com.collabute.mobile.watchkitapp`, watchOS widgets `com.collabute.mobile.watchkitapp.widgets`
 - Team: `T5BZXCGCW8`; App Group `group.com.collabute.mobile`
-- iPhone only (`TARGETED_DEVICE_FAMILY = 1`), portrait, iOS 26.0+
-- Version 1.0.0, build 19 (`project.yml`: `MARKETING_VERSION`, `CURRENT_PROJECT_VERSION`)
+- iPhone (`TARGETED_DEVICE_FAMILY = 1`, portrait + landscape, iOS 26.0+) + Apple Watch (`TARGETED_DEVICE_FAMILY = 4`, watchOS 26.0+)
+- Version 1.0.0, build 30 (`project.yml`: `MARKETING_VERSION`, `CURRENT_PROJECT_VERSION`)
 - App Store builds use the **Release** configuration (`CollabuteMobile Production` scheme, `https://api.collabute.ai`).
-  The **Staging** configuration (`CollabuteMobile` scheme) talks to the DEV backend and is for internal TestFlight only.
+  The `CollabuteMobile` scheme archives Release too (the Staging/DEV configuration is gone, since there is no DEV backend).
 
 ## 1. Blockers before the first submission
 
 These will get the build rejected (or crash in review) until they are done.
 
-**Still open**
+**Still open (portal / owner actions only — all code blockers are resolved)**
 
 | # | Guideline | What | Owner |
 |---|---|---|---|
-| 1 | 5.1.1(v) | No in-app account deletion and no gateway endpoint for it. Build the endpoint, then a "Delete account" row in Profile with a destructive confirmation. | Gateway + Profile + Auth |
-| 2 | 4.8 | The AuthKit sign-in page the app opens offers Google sign-in, so the app must also offer Sign in with Apple (or another login that meets 4.8). Enable the Apple provider in WorkOS AuthKit (section 2, item 5). | Owner (WorkOS) |
-| 3 | 2.1 | A demo account that signs in with email and password, on a plan that includes Obvee, with sample meetings. | Owner |
-| 4 | Signing | Apple Distribution certificate and App Store provisioning profiles (section 2). | Owner |
-| 5 | Release | Merge PR #19 (chat keyboard dismiss) and PR #20 (Flow cards, Talk to Obvee shortcut) into `develop`, then `develop` into `main`, before archiving. | Owner |
+| 1 | 4.8 | The AuthKit sign-in page the app opens offers Google sign-in, so the app must also offer Sign in with Apple (or another login that meets 4.8). Enable the Apple provider in WorkOS AuthKit (section 2, item 5). | Owner (WorkOS) |
+| 2 | 2.1 | A demo account that signs in with email and password, on a plan that includes Obvee, with sample meetings. | Owner |
+| 3 | Signing | Apple Distribution certificate and App Store provisioning profiles (section 2). | Owner |
+| 4 | Release | Open and verify the `develop` → `main` release PR after QA/device smoke testing before archiving for App Store Connect. | Owner |
 
-**Done** (verified in code on `develop` 9c6678a unless noted)
+**Done** (verified in code on `develop`)
+
+- In-app account deletion (`Profile > Delete account`, PR #27, hardened in PR #33 to unregister push and end local session cleanly without flashing "Session expired").
+- Hardening suite merged: Xcode 27.2 + warnings-as-errors (PR #31), recording/notification/Meetings list hardening (PR #32), instant cold launch, resilient token refresh, lazy mic/push permissions, background chat streaming, Flow & Obvee hardening (PR #33), Socket.IO system TLS trust (PR #36), and AuthKit callback fragment/route handling.
 
 - Calendar and Contacts permission rows and the EventKit/Contacts code are gone, so nothing asks for that data.
 - The Plan screen is read-only: no upgrade button, no billing link (`TeamAPI.billingPortal` has no callers).
@@ -41,9 +44,11 @@ These will get the build rejected (or crash in review) until they are done.
 
 Only someone with the Account Holder or Admin role can do these.
 
-1. **Identifiers** (Certificates, Identifiers & Profiles > Identifiers). Confirm both exist; create them if not:
+1. **Identifiers** (Certificates, Identifiers & Profiles > Identifiers). Confirm all four exist; create them if not:
    - `com.collabute.mobile` with **Push Notifications** and **App Groups** (`group.com.collabute.mobile`).
    - `com.collabute.mobile.widgets` with **App Groups** (`group.com.collabute.mobile`).
+   - `com.collabute.mobile.watchkitapp` (watchOS companion app).
+   - `com.collabute.mobile.watchkitapp.widgets` (watchOS complications / Smart Stack widgets).
    - App Group `group.com.collabute.mobile`.
 2. **Apple Distribution certificate.** This Mac has only Apple Development and Developer ID Application identities,
    so an App Store export fails today with "No profiles for 'com.collabute.mobile' were found". Either let Xcode create
@@ -55,8 +60,7 @@ Only someone with the Account Holder or Admin role can do these.
 4. **APNs key.** Create an APNs auth key (.p8) if the gateway doesn't have one, and set on the **production**
    gateway: `APNS_TEAM_ID=T5BZXCGCW8`, `APNS_KEY_ID`, `APNS_KEY_PEM`, `APNS_BUNDLE_ID=com.collabute.mobile`, and
    `APNS_HOST=api.push.apple.com`. The gateway defaults to the sandbox host, which never delivers to TestFlight
-   or App Store builds. The DEV gateway needs `APNS_HOST=api.push.apple.com` too if Staging TestFlight builds
-   should receive pushes.
+   or App Store builds.
 5. **Sign in with Apple** (for blocker 2): in WorkOS, enable the Apple provider for AuthKit and follow its setup
    (Services ID, Sign in with Apple key, domain verification). No app entitlement is needed while sign-in stays in
    the web session.
@@ -73,7 +77,7 @@ Only someone with the Account Holder or Admin role can do these.
 
 ## 3. Build, archive and upload
 
-Prerequisites: Xcode 26 or later, XcodeGen 2.46, signed in to the team in Xcode.
+Prerequisites: Xcode 27.2, XcodeGen 2.48, signed in to the team in Xcode.
 
 1. Raise the build number in `project.yml` (`CURRENT_PROJECT_VERSION`) for every upload; raise
    `MARKETING_VERSION` for every new App Store version. Commit.
@@ -110,7 +114,8 @@ Prerequisites: Xcode 26 or later, XcodeGen 2.46, signed in to the team in Xcode.
 
 **Xcode Cloud** works the same way: `ci_scripts/ci_post_clone.sh` installs the pinned XcodeGen and generates the
 project with the committed `Config/Package.resolved`. Create an archive workflow on the
-`CollabuteMobile Production` scheme with "TestFlight and App Store" distribution.
+`CollabuteMobile Production` scheme with "TestFlight and App Store" distribution, and set its environment to
+Xcode 27.2 so it matches CI (Xcode Cloud's Xcode version lives in App Store Connect, not in the repo).
 
 ## 4. App Store Connect fields
 

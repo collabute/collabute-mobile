@@ -1,4 +1,5 @@
 import Foundation
+import Networking
 import Testing
 @testable import Chat
 
@@ -91,7 +92,7 @@ import Testing
     @Test func streamErrorsMapToUserMessages() {
         #expect(ChatClient.error(forStatus: 401) == .unauthorized)
         #expect(ChatClient.error(forStatus: 404) == .notFound)
-        #expect(ChatClient.error(for: URLError(.notConnectedToInternet)) == .offline)
+        #expect(ChatClient.error(for: URLError(.notConnectedToInternet)) as? APIError == .offline)
         #expect(ChatConversation.message(for: ChatStreamError.interrupted) == "The answer was cut off. Try again.")
     }
 }

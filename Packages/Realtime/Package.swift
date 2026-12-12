@@ -21,7 +21,8 @@ let package = Package(
                 .product(name: "Networking", package: "Networking"),
                 .product(name: "SocketIO", package: "socket.io-client-swift"),
                 .product(name: "Starscream", package: "Starscream"),
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
         .testTarget(
             name: "RealtimeTests",
@@ -29,7 +30,8 @@ let package = Package(
                 "Realtime",
                 .product(name: "SocketIO", package: "socket.io-client-swift"),
                 .product(name: "Starscream", package: "Starscream"),
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
     ]
 )

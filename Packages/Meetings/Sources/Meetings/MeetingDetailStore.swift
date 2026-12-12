@@ -122,21 +122,44 @@ public final class MeetingDetailStore {
         transcriptLayout = TranscriptLayout(blocks: speakers.blocks(transcript?.segments ?? []))
     }
 
-    /// Desktop polls every second while the brief is missing and the meeting is
-    /// still being written up, in case the socket events don't arrive.
+    /// Polls while the brief is missing and the meeting is still being written
+    /// up, in case the socket events don't arrive (desktop polls every second).
     private func startBriefPollIfNeeded() {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
-            for _ in 0..<180 {
-                guard let self, !Task.isCancelled else { return }
-                guard self.needsBrief, !self.isGone else { return }
-                try? await Task.sleep(for: .seconds(1))
+            var attempt = 0
+            while true {
+                guard !Task.isCancelled else { return }
+                let delay: Duration? = {
+                    guard let self, self.needsBrief, !self.isGone else { return nil }
+                    return Self.briefPollDelay(attempt: attempt, isProcessing: self.isBeingWrittenUp)
+                }()
+                guard let delay else { return }
+                try? await Task.sleep(for: delay)
+                guard let self, !Task.isCancelled, self.needsBrief, !self.isGone else { return }
                 await self.loadDetail()
                 if self.transcript == nil || self.transcript?.segments.isEmpty == true {
                     await self.loadTranscript()
                 }
+                attempt += 1
             }
         }
+    }
+
+    /// Every second for the first 20 s, every 5 s for the next two minutes,
+    /// then every 15 s for as long as the meeting is still being written up.
+    /// A meeting that is done but has no brief (summaries off) stops there.
+    nonisolated static func briefPollDelay(attempt: Int, isProcessing: Bool) -> Duration? {
+        switch attempt {
+        case ..<20: return .seconds(1)
+        case ..<44: return .seconds(5)
+        default: return isProcessing ? .seconds(15) : nil
+        }
+    }
+
+    private var isBeingWrittenUp: Bool {
+        guard let detail else { return true }
+        return detail.status == .processing || detail.status == .transcriptReady
     }
 
     /// A meeting recorded elsewhere (the Mac) can stay live for a while: the

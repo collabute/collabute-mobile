@@ -8,12 +8,19 @@ public struct ObveeAPI: Sendable {
 
     let client: APIClient
     let tokenProvider: TokenProvider
+    let unauthorizedHandler: UnauthorizedHandler?
     let baseURL: URL
 
-    public init(client: APIClient, baseURL: URL = CBEnvironment.apiURL, tokenProvider: @escaping TokenProvider) {
+    public init(
+        client: APIClient,
+        baseURL: URL = CBEnvironment.apiURL,
+        tokenProvider: @escaping TokenProvider,
+        unauthorizedHandler: UnauthorizedHandler? = nil
+    ) {
         self.client = client
         self.baseURL = baseURL
         self.tokenProvider = tokenProvider
+        self.unauthorizedHandler = unauthorizedHandler
     }
 
     // MARK: - Realtime session
@@ -98,17 +105,23 @@ public struct ObveeAPI: Sendable {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    guard let token = await tokenProvider() else { throw APIError.unauthorized }
-                    var urlRequest = URLRequest(url: baseURL.appending(path: "/api/chat/voice-turn"))
-                    urlRequest.httpMethod = "POST"
-                    urlRequest.timeoutInterval = 300
-                    urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                    urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                    urlRequest.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Collabute-Timezone")
-                    urlRequest.httpBody = try JSONEncoder().encode(TurnBody(transcript: request, conversationId: conversationId))
-                    let (bytes, response) = try await URLSession.shared.bytes(for: urlRequest)
-                    if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    let httpBody = try JSONEncoder().encode(TurnBody(transcript: request, conversationId: conversationId))
+                    let (bytes, http) = try await openAuthorizedStream(
+                        session: .shared,
+                        tokenProvider: tokenProvider,
+                        unauthorizedHandler: unauthorizedHandler
+                    ) { token in
+                        var urlRequest = URLRequest(url: baseURL.appending(path: "/api/chat/voice-turn"))
+                        urlRequest.httpMethod = "POST"
+                        urlRequest.timeoutInterval = 300
+                        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                        urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                        urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                        urlRequest.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Collabute-Timezone")
+                        urlRequest.httpBody = httpBody
+                        return urlRequest
+                    }
+                    if !(200..<300).contains(http.statusCode) {
                         switch http.statusCode {
                         case 401: throw APIError.unauthorized
                         case 402, 403: throw ObveeError.minutesOrPlan

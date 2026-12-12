@@ -107,21 +107,15 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: - Permission + registration
 
-    /// Requests notification permission and registers for APNs. Safe to call
-    /// repeatedly — iOS dedupes, and the backend upserts by token.
-    /// Skips APNs registration on Simulator (no push token available).
-    public func requestAndRegister() async {
-        let granted: Bool
-        do {
-            granted = try await UNUserNotificationCenter.current()
-                .requestAuthorization(options: [.alert, .badge, .sound])
-        } catch {
-            lastError = UserFacingError.message(for: error)
-            return
-        }
-        guard granted else {
-            lastError = "Notification permission denied"
-            return
+    /// Registers for APNs when the user has already allowed notifications;
+    /// never shows the permission prompt, which is asked for in context
+    /// (Activity, Settings › Notifications). Safe to call repeatedly: iOS
+    /// dedupes, and the backend upserts by token. Skips APNs registration on
+    /// Simulator (no push token available).
+    public func registerIfAuthorized() async {
+        switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+        case .authorized, .provisional, .ephemeral: break
+        default: return
         }
         #if targetEnvironment(simulator)
         // Simulator cannot receive APNs tokens; native local notifications still work.
@@ -198,7 +192,7 @@ public final class PushService: NSObject, UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse
     ) async {
         guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
-        let target = TapTarget.from(userInfo: response.notification.request.content.userInfo)
+        let target = TapTarget.from(userInfo: response.notification.request.content.userInfo, action: response.actionIdentifier)
         await MainActor.run { [weak self] in
             self?.center?.navigate(to: target)
         }

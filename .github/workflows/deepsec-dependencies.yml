@@ -1,0 +1,42 @@
+name: deepsec tooling dependencies
+
+# OSV-Scanner has no Swift support, so the only lockfile it can check is the
+# deepsec tooling's, which never ships in the app. Run it when that tooling
+# changes and weekly for new advisories, not on every app PR. Dependabot
+# (.github/dependabot.yml) watches the Swift packages.
+on:
+  pull_request:
+    paths:
+      - ".deepsec/**"
+      - ".github/workflows/deepsec-dependencies.yml"
+  push:
+    branches: [develop, main, master]
+    paths:
+      - ".deepsec/**"
+      - ".github/workflows/deepsec-dependencies.yml"
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deepsec-deps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  osv-scan:
+    name: deepsec lockfile vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan .deepsec/bun.lock with OSV-Scanner
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --recursive
+            ./.deepsec

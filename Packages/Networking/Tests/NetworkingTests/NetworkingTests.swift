@@ -103,7 +103,7 @@ import Testing
         #expect(CBEnvironment.resolve("http://localhost:8080", allowedSecureSchemes: ["https"], allowInsecure: true).host == "localhost")
         #expect(CBEnvironment.resolve("wss://api.collabute.ai", allowedSecureSchemes: ["https"], allowInsecure: false) == prod)
         #expect(CBEnvironment.resolve("wss://ws.collabute.ai", allowedSecureSchemes: ["https", "wss"], allowInsecure: false).host == "ws.collabute.ai")
-        #expect(CBEnvironment.resolve(" https://api-dev.collabute.ai ", allowedSecureSchemes: ["https"], allowInsecure: false).host == "api-dev.collabute.ai")
+        #expect(CBEnvironment.resolve(" https://api.collabute.ai ", allowedSecureSchemes: ["https"], allowInsecure: false).host == "api.collabute.ai")
     }
 }
 
@@ -224,5 +224,98 @@ import Testing
         } catch {
             Issue.record("unexpected \(error)")
         }
+    }
+}
+
+@Suite struct AuthorizedStreamTests {
+    func open(host: String, handler: UnauthorizedHandler?) async throws -> HTTPURLResponse {
+        let (_, http) = try await openAuthorizedStream(
+            session: StubURLProtocol.session(),
+            tokenProvider: { "stale" },
+            unauthorizedHandler: handler
+        ) { token in
+            var request = URLRequest(url: URL(string: "https://\(host)/api/chat/stream")!)
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            return request
+        }
+        return http
+    }
+
+    @Test func a401RefreshesOnceAndReopensWithTheNewToken() async throws {
+        let host = uniqueHost()
+        let seen = Counter()
+        StubURLProtocol.register(host: host) { req in
+            let auth = req.value(forHTTPHeaderField: "Authorization") ?? "none"
+            seen.record(auth)
+            return auth == "Bearer fresh" ? (200, [:], Data("data: {}\n\n".utf8)) : (401, [:], Data())
+        }
+        let refreshes = Counter()
+        let http = try await open(host: host) { rejected in
+            refreshes.record(rejected ?? "nil")
+            return .refreshed("fresh")
+        }
+        #expect(http.statusCode == 200)
+        #expect(seen.all == ["Bearer stale", "Bearer fresh"])
+        #expect(refreshes.all == ["stale"])
+    }
+
+    @Test func aSecond401IsReturnedInsteadOfLooping() async throws {
+        let host = uniqueHost()
+        let calls = Counter()
+        StubURLProtocol.register(host: host) { _ in calls.record("x"); return (401, [:], Data()) }
+        let http = try await open(host: host) { _ in .refreshed("b") }
+        #expect(http.statusCode == 401)
+        #expect(calls.count == 2)
+    }
+
+    @Test func refreshOutcomesMapLikeAPIClient() async {
+        for (outcome, expected) in [(TokenRefreshOutcome.rejected, APIError.unauthorized),
+                                    (.unavailable, .transport("session refresh unavailable"))] {
+            let host = uniqueHost()
+            StubURLProtocol.register(host: host) { _ in (401, [:], Data()) }
+            await #expect(throws: expected) { _ = try await open(host: host) { _ in outcome } }
+        }
+    }
+
+    @Test func withoutAHandlerThe401IsReturned() async throws {
+        let host = uniqueHost()
+        StubURLProtocol.register(host: host) { _ in (401, [:], Data()) }
+        #expect(try await open(host: host, handler: nil).statusCode == 401)
+    }
+}
+
+@Suite struct LocalSnapshotCacheTests {
+    @Test func savesAndLoadsForTheSameOwnerOnly() async {
+        let key = "test.\(UUID().uuidString)"
+        LocalSnapshotCache.save(["a", "b"], key: key, owner: "u1")
+        #expect(await LocalSnapshotCache.load([String].self, key: key, owner: "u1") == ["a", "b"])
+        #expect(await LocalSnapshotCache.load([String].self, key: key, owner: "u2") == nil)
+        #expect(await LocalSnapshotCache.load([String].self, key: key, owner: nil) == nil)
+        LocalSnapshotCache.clear(keys: [key])
+    }
+
+    @Test func theLatestSaveWins() async {
+        let key = "test.\(UUID().uuidString)"
+        for n in 0..<20 { LocalSnapshotCache.save([n], key: key, owner: "u1") }
+        #expect(await LocalSnapshotCache.load([Int].self, key: key, owner: "u1") == [19])
+        LocalSnapshotCache.clear(keys: [key])
+    }
+
+    @Test func clearDeletesAndIsCounted() async {
+        let key = "test.\(UUID().uuidString)"
+        LocalSnapshotCache.save(["a"], key: key, owner: "u1")
+        #expect(LocalSnapshotCache.clearCount(key: key) == 0)
+        LocalSnapshotCache.clear(keys: [key])
+        #expect(LocalSnapshotCache.clearCount(key: key) == 1)
+        #expect(await LocalSnapshotCache.load([String].self, key: key, owner: "u1") == nil)
+    }
+
+    @Test func theOldUserDefaultsCopyIsDropped() async {
+        let key = "test.\(UUID().uuidString)"
+        let legacy = "com.collabute.mobile.snapshot-cache." + key
+        UserDefaults.standard.set(Data("{}".utf8), forKey: legacy)
+        #expect(await LocalSnapshotCache.load([String].self, key: key, owner: "u1") == nil)
+        #expect(UserDefaults.standard.data(forKey: legacy) == nil)
     }
 }

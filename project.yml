@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.collabute
   deploymentTarget:
     iOS: "26.0"
+    watchOS: "26.0"
   developmentLanguage: en
   createIntermediateGroups: true
   generateEmptyDirectories: true
@@ -12,18 +13,17 @@ options:
 
 configs:
   Debug: debug
-  Staging: release
   Release: release
 
 configFiles:
   Debug: Config/Debug.xcconfig
-  Staging: Config/Staging.xcconfig
   Release: Config/Release.xcconfig
 
 settings:
   base:
     SWIFT_VERSION: "6.0"
     IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    WATCHOS_DEPLOYMENT_TARGET: "26.0"
     DEVELOPMENT_TEAM: T5BZXCGCW8
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     SWIFT_STRICT_CONCURRENCY: complete
@@ -35,7 +35,7 @@ settings:
     # targets read these from here. CURRENT_PROJECT_VERSION is the build
     # number: raise it for every upload (App Store Connect rejects a repeat).
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "21"
+    CURRENT_PROJECT_VERSION: "30"
 
 packages:
   DesignSystem:
@@ -62,6 +62,8 @@ packages:
     path: Packages/Routines
   Obvee:
     path: Packages/Obvee
+  WatchSync:
+    path: Packages/WatchSync
 
 targets:
   CollabuteMobile:
@@ -80,7 +82,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # Backend URLs — `$(VAR)` substitution happens at build time from the
-        # active xcconfig (Debug → localhost, Staging → dev backend,
+        # active xcconfig (Debug → localhost,
         # Release → production backend).
         CBApiURL: $(COLLABUTE_API_URL)
         CBWsURL: $(COLLABUTE_WS_URL)
@@ -118,6 +120,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
         SUPPORTS_MACCATALYST: NO
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
         CODE_SIGN_STYLE: Automatic
         CODE_SIGNING_ALLOWED: YES
         CODE_SIGN_IDENTITY: "Apple Development"
@@ -137,13 +140,16 @@ targets:
       - package: FlowShared
       - package: Routines
       - package: Obvee
+      - package: WatchSync
       - target: CollabuteWidgets
+      - target: CollabuteWatch
+        embed: true
     preBuildScripts:
       - name: Guard Release URLs are HTTPS
         runOnlyWhenInstalling: false
         basedOnDependencyAnalysis: false
         script: |
-          if [[ "$CONFIGURATION" = "Release" || "$CONFIGURATION" = "Staging" ]]; then
+          if [ "$CONFIGURATION" = "Release" ]; then
             if [[ "$COLLABUTE_API_URL" != https://* ]]; then
               echo "error: Release requires https:// for COLLABUTE_API_URL, got: $COLLABUTE_API_URL"
               exit 1
@@ -205,6 +211,102 @@ targets:
       - sdk: SwiftUI.framework
       - sdk: ActivityKit.framework
 
+  CollabuteWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Watch
+        excludes:
+          - "Resources/**/*.xcassets"
+          - "Resources/Info.plist"
+      - path: Watch/Resources/Assets.xcassets
+    info:
+      path: Watch/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: Collabute
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CBApiURL: $(COLLABUTE_API_URL)
+        CBWsURL: $(COLLABUTE_WS_URL)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.collabute.mobile
+        WKRunsIndependentlyOfCompanionApp: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+        UIBackgroundModes:
+          - audio
+        NSMicrophoneUsageDescription: Collabute uses the microphone to dictate clean text to your clipboard with Flow and to record and transcribe meetings.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.collabute.mobile.watch.deeplink
+            CFBundleURLSchemes:
+              - collabute-watch
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.collabute.mobile.watchkitapp
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "4"
+        SUPPORTED_PLATFORMS: "watchos watchsimulator"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        SKIP_INSTALL: YES
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGNING_ALLOWED: YES
+        CODE_SIGN_IDENTITY: "Apple Development"
+        "CODE_SIGN_IDENTITY[sdk=watchsimulator*]": "-"
+        "CODE_SIGNING_REQUIRED[sdk=watchsimulator*]": NO
+        "CODE_SIGNING_ALLOWED[sdk=watchsimulator*]": YES
+    dependencies:
+      - package: Networking
+      - package: Audio
+      - package: Flow
+        product: FlowCore
+      - package: Meetings
+        product: MeetingsCore
+      - package: WatchSync
+      - target: CollabuteWatchWidgets
+        embed: true
+
+  CollabuteWatchWidgets:
+    type: app-extension
+    platform: watchOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: WatchWidgets
+        excludes:
+          - "Info.plist"
+    info:
+      path: WatchWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Collabute
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.collabute.mobile.watchkitapp.widgets
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "4"
+        SUPPORTED_PLATFORMS: "watchos watchsimulator"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGNING_ALLOWED: YES
+        CODE_SIGN_IDENTITY: "Apple Development"
+        "CODE_SIGN_IDENTITY[sdk=watchsimulator*]": "-"
+        "CODE_SIGNING_REQUIRED[sdk=watchsimulator*]": NO
+        "CODE_SIGNING_ALLOWED[sdk=watchsimulator*]": YES
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+
 schemes:
   CollabuteMobile:
     build:
@@ -217,11 +319,11 @@ schemes:
       gatherCoverageData: false
       targets: []
     profile:
-      config: Staging
+      config: Release
     analyze:
       config: Debug
     archive:
-      config: Staging
+      config: Release
       customArchiveName: CollabuteMobile-Development
       revealArchiveInOrganizer: true
     management:
@@ -246,3 +348,21 @@ schemes:
       revealArchiveInOrganizer: true
     management:
       orderHint: 1
+  CollabuteWatch:
+    build:
+      targets:
+        CollabuteWatch: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets: []
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+    management:
+      orderHint: 2

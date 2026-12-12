@@ -6,12 +6,12 @@
   "type": "module",
   "workspaces": [],
   "dependencies": {
-    "deepsec": "2.3.12"
+    "deepsec": "2.3.16"
   },
   "overrides": {
-    "cross-spawn": "7.1.0",
-    "minimatch": "11.0.8",
-    "tar": "7.5.21",
+    "cross-spawn": "7.1.1",
+    "minimatch": "11.0.10",
+    "tar": "8.0.2",
     "zod": "4.6.6"
   }
 }

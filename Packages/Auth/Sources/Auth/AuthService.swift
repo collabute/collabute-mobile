@@ -8,6 +8,9 @@ import Networking
 private let authLog = Logger(subsystem: "com.collabute.mobile", category: "AuthService")
 
 public enum AuthState: Sendable, Equatable {
+    /// Tokens are stored but there is no user to show yet (no cached
+    /// profile, or the Keychain is locked until first unlock).
+    case restoring
     case signedOut
     case signingIn
     case signedIn(AuthUser)
@@ -31,6 +34,13 @@ public final class AuthService: NSObject {
     /// older generation drops its result instead of resurrecting a session.
     private var generation = 0
     private var lastRefreshAt: Date?
+    /// Refreshes that failed without a verdict (offline, 429, 5xx) since the
+    /// last success. Each waits twice as long; past the cap the timer stops
+    /// and the next request tries again.
+    private var transientRefreshFailures = 0
+    /// 401s for a token minted seconds ago. The second one ends the session.
+    private var freshTokenRejections = 0
+    static let maxScheduledRefreshRetries = 5
 
     private var webAuthSession: ASWebAuthenticationSession?
     private var anchorProvider: AnchorProvider?
@@ -59,17 +69,134 @@ public final class AuthService: NSObject {
         self.apiURL = apiURL
         self.session = session
         super.init()
+        loadInitialState()
     }
+
+    /// Reads the Keychain synchronously (both reads are local and take a few
+    /// milliseconds), so a signed-in launch draws the tabs on its first frame
+    /// instead of LoginScreen. `restore()` then does the network work.
+    private func loadInitialState() {
+        #if DEBUG
+        if let fake = Self.devFakeState {
+            state = fake
+            return
+        }
+        #endif
+        let stored: AuthTokens?
+        do {
+            stored = try store.readTokens()
+        } catch .unavailable {
+            state = .restoring
+            return
+        } catch {
+            return
+        }
+        tokensLoaded = true
+        tokens = stored
+        guard stored != nil else { return }
+        state = store.loadUser().map { .signedIn($0) } ?? .restoring
+    }
+
+    #if DEBUG
+    /// Debug builds only: CB_DEV_FAKE_SESSION=1 shows the signed-in UI with a
+    /// placeholder user and no tokens, for looking at screens in the simulator;
+    /// =expired shows the same user with the session-expired prompt.
+    private static var devFakeState: AuthState? {
+        let user = AuthUser(id: "dev", email: "dev@collabute.ai", name: "Dev Preview")
+        switch ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] {
+        case "1": return .signedIn(user)
+        case "expired": return .sessionExpired(user)
+        default: return nil
+        }
+    }
+    #endif
 
     public var isAwaitingCallback: Bool {
         pendingPKCE != nil
     }
 
+    /// A sign-in started from a signed-in or expired session: the app keeps
+    /// its screens mounted underneath instead of going back to LoginScreen.
+    public var isReauthenticating: Bool {
+        guard case .signingIn = state else { return false }
+        switch stateBeforeLogin {
+        case .signedIn, .sessionExpired: return true
+        case .signedOut, .signingIn, .restoring: return false
+        }
+    }
+
     public nonisolated static func isAuthCallbackURL(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "collabute-mobile" &&
-        url.host?.lowercased() == "auth" &&
-        url.path == "/callback" &&
-        url.user == nil && url.password == nil && url.port == nil && url.fragment == nil
+        guard url.scheme?.lowercased() == "collabute-mobile",
+              url.user == nil, url.password == nil, url.port == nil else {
+            return false
+        }
+        // iOS hands this URL back in more than one shape: `://auth/callback`,
+        // a triple slash, a single slash, or no slash at all. A fragment does
+        // not make it a different route. The exchange code and state are read
+        // from the query, then the fragment.
+        return callbackRoute(url) == "auth/callback"
+    }
+
+    /// `auth/callback`, whether the host is `auth` and the path is `/callback`,
+    /// or the host was folded into the path.
+    nonisolated static func callbackRoute(_ url: URL) -> String {
+        let host = url.host?.lowercased() ?? ""
+        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        if host.isEmpty { return path }
+        if path.isEmpty { return host }
+        return "\(host)/\(path)"
+    }
+
+    /// Query parameters, with anything the redirect parked in the fragment
+    /// (`#exchange_code=…&state=…`) filled in only for keys the query omitted.
+    nonisolated static func callbackParameters(_ url: URL) -> [String: String] {
+        var params: [String: String] = [:]
+        func take(_ items: [URLQueryItem]?) {
+            for item in items ?? [] where params[item.name] == nil {
+                params[item.name] = item.value ?? ""
+            }
+        }
+        take(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        if let fragment = url.fragment, fragment.contains("=") {
+            var components = URLComponents()
+            components.query = fragment
+            take(components.queryItems)
+        }
+        return params
+    }
+
+    /// Safe to show. Host and path only — never the query or fragment values,
+    /// which carry the exchange code and state.
+    nonisolated static func callbackShape(_ url: URL) -> String {
+        func clip(_ value: String) -> String {
+            value.count <= 48 ? value : String(value.prefix(48))
+        }
+        let host = url.host.map(clip) ?? "-"
+        let path = url.path.isEmpty ? "-" : clip(url.path)
+        let query = url.query == nil ? "0" : "1"
+        let fragment: String
+        if let value = url.fragment {
+            fragment = value.isEmpty ? "empty" : "1"
+        } else {
+            fragment = "0"
+        }
+        var flags: [String] = []
+        if url.user != nil { flags.append("user") }
+        if url.password != nil { flags.append("password") }
+        if url.port != nil { flags.append("port") }
+        let extra = flags.isEmpty ? "" : " " + flags.joined(separator: ",")
+        return "\(url.scheme ?? "-") host=\(host) path=\(path) query=\(query) frag=\(fragment)\(extra)"
+    }
+
+    /// A callback that isn't for this login. The attempt stays open so the
+    /// real return link, which can arrive through the other delivery path,
+    /// is still accepted.
+    private nonisolated static func keepsLoginPending(_ error: Error) -> Bool {
+        guard let authError = error as? AuthError else { return false }
+        switch authError {
+        case .invalidCallback, .invalidState: return true
+        default: return false
+        }
     }
 
     // MARK: - Startup — rehydrate from Keychain
@@ -91,18 +218,9 @@ public final class AuthService: NSObject {
 
     private func performRestore() async {
         #if DEBUG
-        // Debug builds only: CB_DEV_FAKE_SESSION=1 shows the signed-in UI with a
-        // placeholder user and no tokens, for looking at screens in the simulator;
-        // =expired shows the same user with the session-expired prompt.
-        switch ProcessInfo.processInfo.environment["CB_DEV_FAKE_SESSION"] {
-        case "1":
-            state = .signedIn(AuthUser(id: "dev", email: "dev@collabute.ai", name: "Dev Preview"))
+        if let fake = Self.devFakeState {
+            state = fake
             return
-        case "expired":
-            state = .sessionExpired(AuthUser(id: "dev", email: "dev@collabute.ai", name: "Dev Preview"))
-            return
-        default:
-            break
         }
         #endif
         let stored: AuthTokens?
@@ -124,11 +242,13 @@ public final class AuthService: NSObject {
             return
         }
 
-        // Show the cached user at once so the UI doesn't flash LoginScreen
-        // while the network work below runs.
+        // Show the cached user at once so the UI doesn't wait on the network
+        // work below.
         let cached = store.loadUser()
         if let cached {
             state = .signedIn(cached)
+        } else if case .signedOut = state {
+            state = .restoring
         }
 
         if stored.isExpired(buffer: 30) {
@@ -139,17 +259,30 @@ public final class AuthService: NSObject {
             }
             authLog.info("restore: tokens stale, refreshing before UI settles")
             await refresh()
-            if cached == nil, case .signedOut = state, let tokens {
+            if cached == nil, case .restoring = state, let tokens {
                 await loadSessionUser(token: tokens.accessToken)
             }
+            settleRestoring()
             return
         }
 
         scheduleSilentRefresh(for: stored)
         let restoredGeneration = generation
-        Task { [weak self] in
-            await self?.upgradeUser(token: stored.accessToken, generation: restoredGeneration, hadCachedUser: cached != nil)
+        guard cached != nil else {
+            // Nothing to show until the profile arrives.
+            await upgradeUser(token: stored.accessToken, generation: restoredGeneration, hadCachedUser: false)
+            settleRestoring()
+            return
         }
+        Task { [weak self] in
+            await self?.upgradeUser(token: stored.accessToken, generation: restoredGeneration, hadCachedUser: true)
+        }
+    }
+
+    /// Tokens but no user, and the network couldn't supply one: offer
+    /// sign-in rather than a blank screen.
+    private func settleRestoring() {
+        if case .restoring = state { state = .signedOut }
     }
 
     /// Refreshes the cached profile from /api/auth/session. A failure keeps
@@ -160,7 +293,7 @@ public final class AuthService: NSObject {
             guard restoredGeneration == generation, tokens != nil else { return }
             try? store.saveUser(user)
             switch state {
-            case .signedIn, .signedOut: state = .signedIn(user)
+            case .signedIn, .signedOut, .restoring: state = .signedIn(user)
             case .signingIn, .sessionExpired: break
             }
         } catch {
@@ -176,7 +309,10 @@ public final class AuthService: NSObject {
         let current = generation
         guard let user = try? await fetchSessionUser(token: token), current == generation, tokens != nil else { return }
         try? store.saveUser(user)
-        if case .signedOut = state { state = .signedIn(user) }
+        switch state {
+        case .signedOut, .restoring: state = .signedIn(user)
+        case .signedIn, .signingIn, .sessionExpired: break
+        }
     }
 
     private func restoreWhenUnlocked() {
@@ -217,11 +353,19 @@ public final class AuthService: NSObject {
             let callbackURL = try await startWebAuth(url: loginURL, scheme: "collabute-mobile")
             try await handleCallback(url: callbackURL)
         } catch {
-            pendingPKCE = nil
             // The same callback can also arrive through onOpenURL and win;
-            // that path reports its own outcome.
+            // that path reports its own outcome. A link that isn't ours must
+            // not clear the in-flight login before that delivery lands.
             if exchanging { return }
             if case .signedIn = state { return }
+            if case .signedOut = state { return }
+            if Self.keepsLoginPending(error) {
+                try? await Task.sleep(for: .milliseconds(400))
+                if exchanging { return }
+                if case .signedIn = state { return }
+                if case .signedOut = state { return }
+            }
+            pendingPKCE = nil
             if let err = error as? AuthError {
                 fail(err)
             } else if let err = error as? ASWebAuthenticationSessionError, err.code == .canceledLogin {
@@ -263,17 +407,16 @@ public final class AuthService: NSObject {
     /// the login in progress changes nothing.
     public func handleCallback(url: URL) async throws {
         guard Self.isAuthCallbackURL(url) else {
-            throw AuthError.invalidCallback
+            let shape = Self.callbackShape(url)
+            authLog.error("callback rejected \(shape, privacy: .public)")
+            throw AuthError.invalidCallback(detail: shape)
         }
         guard let pkce = pendingPKCE else {
             // No login in progress: a stale or forged link. Leave the session alone.
             throw AuthError.invalidState
         }
 
-        var params: [String: String] = [:]
-        for item in URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [] {
-            params[item.name] = item.value ?? ""
-        }
+        let params = Self.callbackParameters(url)
         guard let callbackState = params["state"], callbackState == pkce.state else {
             // Not ours: keep waiting for the real callback.
             throw AuthError.invalidState
@@ -316,6 +459,8 @@ public final class AuthService: NSObject {
         generation += 1
         self.tokens = tokens
         tokensLoaded = true
+        transientRefreshFailures = 0
+        freshTokenRejections = 0
         lastError = nil
         authLog.info("callback: signed in")
         state = .signedIn(user)
@@ -391,7 +536,7 @@ public final class AuthService: NSObject {
     public func markCallbackError(_ error: Error) {
         guard case .signingIn = state else { return }
         if let authError = error as? AuthError {
-            if authError == .invalidState || authError == .invalidCallback { return }
+            if Self.keepsLoginPending(authError) { return }
             fail(authError)
         } else {
             fail(.unknown("callback failed"))
@@ -408,6 +553,9 @@ public final class AuthService: NSObject {
         refreshTask = nil
         refreshInFlight = nil
         lastRefreshAt = nil
+        transientRefreshFailures = 0
+        freshTokenRejections = 0
+        stateBeforeLogin = .signedOut
         webAuthSession?.cancel()
         webAuthSession = nil
         anchorProvider = nil
@@ -431,6 +579,12 @@ public final class AuthService: NSObject {
     public func currentAccessToken() -> String? {
         loadTokensIfNeeded()
         return tokens?.accessToken
+    }
+
+    /// Expiry of the current access token, if known (used to sync token lifetime to Apple Watch).
+    public func currentAccessTokenExpiry() -> Date? {
+        loadTokensIfNeeded()
+        return tokens?.expiresAt
     }
 
     /// The access token, refreshed first when it has expired. Use this as the
@@ -457,7 +611,13 @@ public final class AuthService: NSObject {
         }
         if let refreshInFlight { return await refreshInFlight.value }
         if let lastRefreshAt, Date().timeIntervalSince(lastRefreshAt) < 10 {
-            // A token minted seconds ago was rejected: refreshing again won't help.
+            // A token minted seconds ago was rejected: refreshing again won't
+            // help. Twice means the session is gone, so ask for sign-in.
+            freshTokenRejections += 1
+            if freshTokenRejections >= 2 {
+                authLog.warning("unauthorized: fresh token rejected again → sessionExpired")
+                expireSession(user: nil)
+            }
             return .rejected
         }
         guard current.refreshToken != nil else {
@@ -490,9 +650,12 @@ public final class AuthService: NSObject {
     private func fail(_ error: AuthError) {
         lastError = error
         switch stateBeforeLogin {
-        case .sessionExpired, .signedIn:
+        case .sessionExpired:
+            // Its tokens are already gone; the user and their screens stay.
+            state = stateBeforeLogin
+        case .signedIn:
             state = tokens == nil ? .signedOut : stateBeforeLogin
-        case .signedOut, .signingIn:
+        case .signedOut, .signingIn, .restoring:
             state = .signedOut
         }
     }
@@ -508,7 +671,7 @@ public final class AuthService: NSObject {
         let known: AuthUser?
         switch state {
         case .signedIn(let current), .sessionExpired(let current): known = current
-        case .signedOut, .signingIn: known = user ?? store.loadUser()
+        case .signedOut, .signingIn, .restoring: known = user ?? store.loadUser()
         }
         store.clear()
         if let known { try? store.saveUser(known) }
@@ -587,8 +750,8 @@ public final class AuthService: NSObject {
             http = httpResponse
         } catch {
             guard startedGeneration == generation else { return .rejected }
-            authLog.warning("refresh: transport error, retrying in 30s")
-            scheduleRefresh(after: 30)
+            authLog.warning("refresh: transport error")
+            scheduleRetryAfterTransientFailure()
             return .unavailable
         }
 
@@ -596,17 +759,19 @@ public final class AuthService: NSObject {
         // belongs to a session that no longer exists.
         guard startedGeneration == generation else { return .rejected }
 
-        if http.statusCode == 401 {
-            authLog.warning("refresh: refresh token rejected → sessionExpired")
-            expireSession(user: nil)
-            return .rejected
+        if Self.isTransientRefreshFailure(status: http.statusCode) {
+            // 429, 5xx, a bad gateway minute: stay signed in and try again.
+            authLog.warning("refresh: transient \(http.statusCode, privacy: .public)")
+            scheduleRetryAfterTransientFailure()
+            return .unavailable
         }
+        // Anything else that isn't a usable 2xx (401, 400 or 403 for a revoked
+        // token, a body without a token) is the gateway's verdict.
         guard (200..<300).contains(http.statusCode),
               let refreshed = try? JSONDecoder().decode(RefreshResponse.self, from: data) else {
-            // 429, 5xx, a bad gateway minute: stay signed in and try again.
-            authLog.warning("refresh: transient \(http.statusCode, privacy: .public), retrying in 30s")
-            scheduleRefresh(after: 30)
-            return .unavailable
+            authLog.warning("refresh: rejected (\(http.statusCode, privacy: .public)) → sessionExpired")
+            expireSession(user: nil)
+            return .rejected
         }
 
         let newTokens = AuthTokens.issued(
@@ -620,10 +785,12 @@ public final class AuthService: NSObject {
         }
         tokens = newTokens
         lastRefreshAt = Date()
+        transientRefreshFailures = 0
+        freshTokenRejections = 0
         if let user = refreshed.user {
             try? store.saveUser(user)
             switch state {
-            case .signedIn, .sessionExpired: state = .signedIn(user)
+            case .signedIn, .sessionExpired, .restoring: state = .signedIn(user)
             case .signedOut, .signingIn: break
             }
         } else if case .sessionExpired(let user) = state {
@@ -632,6 +799,24 @@ public final class AuthService: NSObject {
         authLog.info("refresh: success")
         scheduleSilentRefresh(for: newTokens)
         return .refreshed(newTokens.accessToken)
+    }
+
+    /// Server answers that say nothing about the token: try again later.
+    nonisolated static func isTransientRefreshFailure(status: Int) -> Bool {
+        status == 408 || status == 429 || (500..<600).contains(status)
+    }
+
+    /// 30 s, then twice as long each time. Past the cap the timer stops: the
+    /// next request (`validAccessToken` or a 401) tries again on its own.
+    private func scheduleRetryAfterTransientFailure() {
+        transientRefreshFailures += 1
+        guard transientRefreshFailures <= Self.maxScheduledRefreshRetries else {
+            authLog.warning("refresh: \(self.transientRefreshFailures, privacy: .public) transient failures, stopping the timer")
+            refreshTask?.cancel()
+            refreshTask = nil
+            return
+        }
+        scheduleRefresh(after: 30 * pow(2, Double(transientRefreshFailures - 1)))
     }
 
     private func startWebAuth(url: URL, scheme: String) async throws -> URL {
@@ -651,7 +836,7 @@ public final class AuthService: NSObject {
             ) { callbackURL, error in
                 if let error { continuation.resume(throwing: error); return }
                 guard let callbackURL else {
-                    continuation.resume(throwing: AuthError.invalidCallback); return
+                    continuation.resume(throwing: AuthError.invalidCallback(detail: "no-url")); return
                 }
                 continuation.resume(returning: callbackURL)
             }

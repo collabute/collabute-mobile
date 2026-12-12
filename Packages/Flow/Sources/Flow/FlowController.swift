@@ -1,12 +1,14 @@
 import ActivityKit
 import Audio
 import AVFoundation
+@_exported import FlowCore
 import FlowShared
 import Foundation
 import Networking
 import Observation
 import os
 import UIKit
+import UserNotifications
 
 private let flowLog = Logger(subsystem: "com.collabute.mobile", category: "flow")
 
@@ -55,6 +57,8 @@ public final class FlowController {
     /// Opening the transcription socket; stop() reads its outcome.
     private var opening: Task<Void, Error>?
     private var listener: Task<Void, Never>?
+    /// Replacing a stream that ended or failed; stop() waits for it.
+    private var reopening: Task<Bool, Never>?
     private var activity: Activity<FlowActivityAttributes>?
     private var startedAt = Date()
     /// Text from streams the provider ended early, before the user stopped.
@@ -259,6 +263,9 @@ public final class FlowController {
         stopCapture()
         await pump?.value
         pump = nil
+        // A reconnect in flight finishes first: its new stream gets the
+        // replayed audio, so the last words aren't lost.
+        _ = await reopening?.value
 
         if let sent = await stream?.stats {
             FlowDiagnostics.note("stop: sent \(sent.bytes) bytes, \(sent.parts) parts")
@@ -365,6 +372,44 @@ public final class FlowController {
         return true
     }
 
+    /// Receives a finished dictation from the paired Apple Watch, saves it to
+    /// Flow history, and copies it to the iPhone / Universal Clipboard. Returns
+    /// `true` if iOS accepted the clipboard write immediately, or `false` if it
+    /// was queued for foreground copy (with a local notification).
+    @discardableResult
+    public func receiveFromWatch(text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        remember(trimmed)
+        if !phase.isActive {
+            liveText = trimmed
+            phase = .copied(trimmed)
+        }
+        if copyNow(trimmed) {
+            pendingCopy = nil
+            FlowSounds.copied()
+            return true
+        }
+        pendingCopy = trimmed
+        postWatchCopyNotification(trimmed)
+        return false
+    }
+
+    private func postWatchCopyNotification(_ text: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "Dictation from Apple Watch"
+        let preview = text.count <= 120 ? text : String(text.prefix(117)) + "…"
+        content.body = "Tap to copy: \(preview)"
+        content.sound = .default
+        content.userInfo = ["target": "none"]
+        let request = UNNotificationRequest(
+            identifier: "flow.watch.copy",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
+    }
+
     private func holdActivityForCopy(_ text: String) {
         meter?.cancel()
         meter = nil
@@ -460,16 +505,8 @@ public final class FlowController {
                 // what was heard and carry on in a new stream, as desktop does.
                 heardBefore = joined(heardBefore, text)
                 streamAudio = Data()
-                guard reopenCount < Self.maxReopens else {
-                    await stop()
-                    return
-                }
-                reopenCount += 1
-                do {
-                    try await openStream()
-                } catch {
-                    await stop()
-                }
+                guard await !reopenStream(keepingTextOfOld: false), phase == .listening else { return }
+                await stop()
             }
         case .failed(let message):
             if phase == .finishing {
@@ -478,24 +515,12 @@ public final class FlowController {
             } else if phase == .listening {
                 // A provider hiccup shouldn't end the dictation: keep what was
                 // heard and carry on in a new stream with a fresh token.
-                let failed = stream
-                let failedText = await failed?.text ?? ""
-                // It heard something: keep its words, and only the audio from
-                // here on goes to the next stream. Nothing heard: replay it all.
-                if !failedText.isEmpty { streamAudio = Data() }
-                heardBefore = joined(heardBefore, failedText)
-                await failed?.close()
-                if stream === failed { stream = nil }
                 if reopenCount < Self.maxReopens {
-                    reopenCount += 1
-                    FlowDiagnostics.note("stream failed (\(message.prefix(80))), reconnecting \(reopenCount)")
-                    do {
-                        try await openStream()
-                        return
-                    } catch {
-                        FlowDiagnostics.note("reconnect failed: \(Self.describe(error))")
-                    }
+                    FlowDiagnostics.note("stream failed (\(message.prefix(80))), reconnecting \(reopenCount + 1)")
+                } else {
+                    FlowDiagnostics.note("stream failed (\(message.prefix(80))), reconnect limit reached")
                 }
+                guard await !reopenStream(keepingTextOfOld: true), phase == .listening else { return }
                 if heardBefore.isEmpty {
                     stopCapture()
                     await fail(message)
@@ -504,6 +529,42 @@ public final class FlowController {
                 }
             }
         }
+    }
+
+    /// Swaps in a new stream with a fresh token; true if one opened. The work
+    /// is registered before its first suspension so stop() can wait for it: a
+    /// press meanwhile still gets the words, and no socket opens after the
+    /// dictation has ended.
+    private func reopenStream(keepingTextOfOld keepText: Bool) async -> Bool {
+        let old = stream
+        stream = nil
+        let task = Task { @MainActor [weak self] () -> Bool in
+            guard let self else { return false }
+            if keepText {
+                // It heard something: keep its words, and only the audio from
+                // here on goes to the next stream. Nothing heard: replay it all.
+                let oldText = await old?.text ?? ""
+                if !oldText.isEmpty { self.streamAudio = Data() }
+                self.heardBefore = self.joined(self.heardBefore, oldText)
+            }
+            await old?.close()
+            guard self.reopenCount < Self.maxReopens else { return false }
+            // If stop() already started and there is no buffered audio left to
+            // replay, don't open an unused WebSocket just to close it.
+            if self.phase != .listening && self.streamAudio.isEmpty { return false }
+            self.reopenCount += 1
+            do {
+                try await self.openStream()
+                return true
+            } catch {
+                FlowDiagnostics.note("reconnect failed: \(Self.describe(error))")
+                return false
+            }
+        }
+        reopening = task
+        let opened = await task.value
+        if reopening == task { reopening = nil }
+        return opened
     }
 
     private func waitForFinish(timeout: Duration) async -> String? {

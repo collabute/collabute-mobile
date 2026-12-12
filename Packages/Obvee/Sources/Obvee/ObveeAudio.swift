@@ -1,4 +1,5 @@
 import AVFoundation
+import Audio
 import Foundation
 
 /// Obvee's audio: the microphone with iOS echo cancellation (voice processing),
@@ -178,18 +179,8 @@ final class ObveeAudio: @unchecked Sendable {
         let ratio = sendFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
         guard let out = AVAudioPCMBuffer(pcmFormat: sendFormat, frameCapacity: capacity) else { return }
-        var supplied = false
-        var error: NSError?
-        converter.convert(to: out, error: &error) { _, status in
-            if supplied {
-                status.pointee = .noDataNow
-                return nil
-            }
-            supplied = true
-            status.pointee = .haveData
-            return buffer
-        }
-        guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData?[0] else { return }
+        do { try converter.convert(buffer, into: out) } catch { return }
+        guard out.frameLength > 0, let samples = out.int16ChannelData?[0] else { return }
         let count = Int(out.frameLength)
         var sum: Float = 0
         for i in 0..<count {

@@ -10,6 +10,9 @@ public struct ProfileScreen: View {
     let auth: AuthService
     let teamAPI: TeamAPI
     let onSignOut: @MainActor () async -> Void
+    /// Deletes the account on the server, then ends the session on this
+    /// device without any further authenticated calls.
+    let onDeleteAccount: @MainActor () async throws -> Void
     /// Shared with the app root. Changes here also drive the app-level
     /// `.preferredColorScheme`, `.tint`, and dynamic-type modifiers, so a
     /// theme tap in this tab instantly repaints the rest of the app.
@@ -24,17 +27,20 @@ public struct ProfileScreen: View {
     @State private var isDeletingAccount = false
     @State private var deleteAccountError: String?
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(
         auth: AuthService,
         teamAPI: TeamAPI,
         prefs: SettingsPrefs,
-        onSignOut: @escaping @MainActor () async -> Void
+        onSignOut: @escaping @MainActor () async -> Void,
+        onDeleteAccount: @escaping @MainActor () async throws -> Void
     ) {
         self.auth = auth
         self.teamAPI = teamAPI
         self.prefs = prefs
         self.onSignOut = onSignOut
+        self.onDeleteAccount = onDeleteAccount
         let owner = Self.cacheOwner(for: auth.state)
         let cachedMembers = SettingsDataCache.load(.teamMembers, owner: owner, as: [TeamMember].self) ?? []
         _members = State(initialValue: cachedMembers)
@@ -49,15 +55,15 @@ public struct ProfileScreen: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: 0) {
-                    header
+                    BigHeader("Profile").padding(.horizontal, CBSpacing.page)
                     hero
                     groups
                     footerVersion
-                    Color.clear.frame(height: 120)
                 }
                 .cbReadableWidth(CBLayout.formWidth)
             }
             .background(CBColors.bg.ignoresSafeArea())
+            .navigationTitle("Profile")
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: ProfileRoute.self) { route in
                 route.view(
@@ -112,24 +118,6 @@ public struct ProfileScreen: View {
         }
     }
 
-    private var header: some View {
-        HStack {
-            Spacer().frame(width: 38, height: 38)
-            Spacer()
-            Text("Profile")
-                .font(.cb(size: 15, weight: .semibold))
-                .foregroundStyle(CBColors.fg)
-            Spacer()
-            // Right-side action slot kept symmetrical for layout. The edit
-            // pencil that lived here was a "Coming soon" stub; rather than
-            // ship a tappable no-op we leave the slot empty until profile
-            // editing is wired up to the backend.
-            Spacer().frame(width: 38, height: 38)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-    }
-
     private var displayName: String {
         currentUser?.name ?? currentUser?.email ?? "—"
     }
@@ -144,7 +132,10 @@ public struct ProfileScreen: View {
     }
 
     private var hero: some View {
-        HStack(spacing: 16) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CBSpacing.m))
+            : AnyLayout(HStackLayout(spacing: CBSpacing.l))
+        return layout {
             ZStack {
                 Circle()
                     .fill(
@@ -153,19 +144,22 @@ public struct ProfileScreen: View {
                             startPoint: .topLeading, endPoint: .bottomTrailing
                         )
                     )
-                    .frame(width: 74, height: 74)
-                    .shadow(color: CBColors.accent.opacity(0.4), radius: 14, y: 8)
+                    .frame(width: 64, height: 64)
                 Text(String(displayName.prefix(1)))
                     .font(.cb(size: 28, weight: .bold))
-                    .foregroundStyle(CBColors.fg)
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    .foregroundStyle(CBColors.onAccent)
             }
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayName)
                     .font(.cb(size: 22, weight: .bold))
                     .foregroundStyle(CBColors.fg)
-                Text(displayEmail)
-                    .font(.cb(size: 13))
-                    .foregroundStyle(CBColors.muted)
+                if displayName != displayEmail {
+                    Text(displayEmail)
+                        .font(CBTypography.subhead)
+                        .foregroundStyle(CBColors.muted)
+                }
                 HStack(spacing: 6) {
                     if let displayRole {
                         Chip(displayRole, tint: .accent)
@@ -176,11 +170,10 @@ public struct ProfileScreen: View {
                 }
                 .padding(.top, 6)
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 16)
-        .padding(.bottom, 24)
+        .padding(.horizontal, CBSpacing.page)
+        .padding(.bottom, CBSpacing.xl)
     }
 
     private var groups: some View {
@@ -307,8 +300,7 @@ public struct ProfileScreen: View {
         isDeletingAccount = true
         defer { isDeletingAccount = false }
         do {
-            try await teamAPI.deleteAccount()
-            await onSignOut()
+            try await onDeleteAccount()
         } catch {
             profileLog.error("deleteAccount failed: \(String(describing: error), privacy: .public)")
             deleteAccountError = "Something went wrong. Please try again, or contact support@collabute.ai."
@@ -331,7 +323,7 @@ public struct ProfileScreen: View {
         switch state {
         case .signedIn(let user), .sessionExpired(let user):
             return "\(user.organizationId ?? "personal")/\(user.id)"
-        case .signedOut, .signingIn:
+        case .signedOut, .signingIn, .restoring:
             return nil
         }
     }
@@ -373,8 +365,9 @@ public struct ProfileScreen: View {
             action: {
                 profileLog.info("tap → \(String(describing: route), privacy: .public)")
                 path.append(route)
-            }
-        ) { SettingsChevron() }
+            },
+            trailing: { SettingsChevron() }
+        )
     }
 
     private var footerVersion: some View {
@@ -486,58 +479,45 @@ private struct TeamMembersScreen: View {
     let isLoading: Bool
     let loadError: String?
     let reload: () async -> Void
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(spacing: 0) {
-            SettingsTopBar(title: "Team members") { dismiss() }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    pageHeader("Team members", subtitle: "People in your workspace.")
-
-                    if isLoading && members.isEmpty {
-                        ProgressView()
-                            .tint(CBColors.accent)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                    } else if let loadError, members.isEmpty {
-                        SettingsErrorCard(
-                            title: "Couldn't load team",
-                            message: loadError,
-                            retry: { Task { await reload() } }
-                        )
-                    } else if members.isEmpty {
-                        Text("No members found.")
-                            .font(.cb(size: 13))
-                            .foregroundStyle(CBColors.muted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                    } else {
-                        SettingsGroup {
-                            ForEach(members) { member in
-                                SettingsRow(
-                                    title: member.name ?? member.email,
-                                    detail: member.role.capitalized,
-                                    leading: {
-                                        Avatar(
-                                            name: member.name ?? member.email,
-                                            size: 32,
-                                            seed: stableSeed(member.email)
-                                        )
-                                    }
-                                ) { EmptyView() }
+        SettingsPage(title: "Team members", subtitle: "People in your workspace.") {
+            if isLoading && members.isEmpty {
+                ProgressView()
+                    .tint(CBColors.accent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+            } else if let loadError, members.isEmpty {
+                SettingsErrorCard(
+                    title: "Couldn't load team",
+                    message: loadError,
+                    retry: { Task { await reload() } }
+                )
+            } else if members.isEmpty {
+                Text("No members found.")
+                    .font(.cb(size: 13))
+                    .foregroundStyle(CBColors.muted)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+            } else {
+                SettingsGroup {
+                    ForEach(members) { member in
+                        SettingsRow(
+                            title: member.name ?? member.email,
+                            detail: member.role.capitalized,
+                            leading: {
+                                Avatar(
+                                    name: member.name ?? member.email,
+                                    size: 32,
+                                    seed: stableSeed(member.email)
+                                )
                             }
-                        }
+                        ) { EmptyView() }
                     }
-
-                    Color.clear.frame(height: 120)
                 }
-                .cbReadableWidth(CBLayout.formWidth)
             }
-            .refreshable { await reload() }
         }
-        .background(CBColors.bg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
+        .refreshable { await reload() }
         .task { if members.isEmpty { await reload() } }
     }
 }

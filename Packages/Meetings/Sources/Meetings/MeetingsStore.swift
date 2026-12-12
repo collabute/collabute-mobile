@@ -1,4 +1,5 @@
 import Foundation
+@_exported import MeetingsCore
 import SwiftUI
 import Observation
 import Networking
@@ -13,7 +14,7 @@ public struct MeetingGroup: Identifiable, Hashable, Sendable {
 @Observable
 @MainActor
 public final class MeetingsStore {
-    public enum LoadState: Equatable { case idle, loading, loaded(isRefreshing: Bool), failed(String) }
+    public enum LoadState: Equatable { case idle, loading, loaded, failed(String) }
     public static let cacheKey = "meetings.list"
     static let pageSize = 50
 
@@ -35,12 +36,18 @@ public final class MeetingsStore {
     /// A loaded row still says live.
     var hasLiveMeeting: Bool { items.contains { $0.status == .inProgress } }
     private var nextPage = 2
+    /// When the first page last loaded, for `refreshIfStale`.
+    private var lastLoadedAt: Date?
+    nonisolated static let staleAfter: TimeInterval = 30
     private var loadTask: Task<Void, Never>?
     private var refreshQueued = false
     /// Bumped whenever the account changes, so a response for the previous
     /// account is thrown away.
     private var generation = 0
     private var loadedGeneration: Int?
+    /// `LocalSnapshotCache.clearCount` when this list started; a later clear
+    /// (a sign-out, an expired session) means the list must be reloaded.
+    private var snapshotClears = 0
 
     /// Set by the app's URL handler to push a given meeting onto the stack.
     /// MeetingsScreen observes this and performs the navigation.
@@ -57,8 +64,12 @@ public final class MeetingsStore {
         cacheOwner = owner
         MeetingLocalData.setOwner(owner)
         clearInMemory()
-        if let cached = LocalSnapshotCache.load([MeetingListItem].self, key: Self.cacheKey, owner: owner), !cached.isEmpty {
+        let generation = generation
+        Task {
+            guard let cached = await LocalSnapshotCache.load([MeetingListItem].self, key: Self.cacheKey, owner: owner),
+                  !cached.isEmpty, generation == self.generation, loadedGeneration != generation, items.isEmpty else { return }
             apply(cached)
+            if case .failed = state { state = .loaded }
         }
     }
 
@@ -79,7 +90,7 @@ public final class MeetingsStore {
     /// this account loaded (a sign-out cleared the saved copy, or the account
     /// changed).
     public func loadIfNeeded() async {
-        if !groups.isEmpty, LocalSnapshotCache.load([MeetingListItem].self, key: Self.cacheKey, owner: cacheOwner) == nil {
+        if !groups.isEmpty, LocalSnapshotCache.clearCount(key: Self.cacheKey) != snapshotClears {
             clearInMemory()
         }
         guard loadedGeneration != generation || state == .idle else { return }
@@ -107,6 +118,19 @@ public final class MeetingsStore {
 
     public func refresh() async {
         await load()
+    }
+
+    /// Back in front, or the realtime socket reconnected: changes made while
+    /// the socket was closed never arrived, so reload a list that is older
+    /// than `staleAfter`.
+    public func refreshIfStale() async {
+        guard loadTask == nil, Self.isStale(lastLoadedAt: lastLoadedAt, now: .now) else { return }
+        await load()
+    }
+
+    nonisolated static func isStale(lastLoadedAt: Date?, now: Date) -> Bool {
+        guard let lastLoadedAt else { return true }
+        return now.timeIntervalSince(lastLoadedAt) > staleAfter
     }
 
     public func loadMore() async {
@@ -160,7 +184,7 @@ public final class MeetingsStore {
         guard items.contains(where: { $0.id == id }) else { return }
         totalMeetings = max(totalMeetings - 1, 0)
         apply(items.filter { $0.id != id })
-        LocalSnapshotCache.save(items, key: Self.cacheKey, owner: cacheOwner)
+        saveSnapshot()
     }
 
     public func applyStatusChange(_ change: MeetingStatusChange) {
@@ -205,7 +229,7 @@ public final class MeetingsStore {
 
     private func performLoad() async {
         let generation = generation
-        state = groups.isEmpty ? .loading : .loaded(isRefreshing: true)
+        if groups.isEmpty { state = .loading }
         do {
             let page = try await api.page(1, limit: Self.pageSize)
             guard generation == self.generation else { return }
@@ -214,19 +238,26 @@ public final class MeetingsStore {
             hasMore = page.hasMore
             totalMeetings = page.total
             apply(merged)
-            LocalSnapshotCache.save(merged, key: Self.cacheKey, owner: cacheOwner)
+            saveSnapshot()
             lastRefreshError = nil
+            lastLoadedAt = .now
             loadedGeneration = generation
-            state = .loaded(isRefreshing: false)
+            state = .loaded
         } catch {
             guard generation == self.generation else { return }
             let message = UserFacingError.message(for: error)
             lastRefreshError = message
-            state = groups.isEmpty ? .failed(message) : .loaded(isRefreshing: false)
+            state = groups.isEmpty ? .failed(message) : .loaded
         }
     }
 
+    /// Only the first page: older pages are loaded again as the user scrolls.
+    private func saveSnapshot() {
+        LocalSnapshotCache.save(Array(items.prefix(Self.pageSize)), key: Self.cacheKey, owner: cacheOwner)
+    }
+
     private func clearInMemory() {
+        snapshotClears = LocalSnapshotCache.clearCount(key: Self.cacheKey)
         generation += 1
         loadedGeneration = nil
         items = []
@@ -236,6 +267,7 @@ public final class MeetingsStore {
         totalMeetings = 0
         hasMore = false
         nextPage = 2
+        lastLoadedAt = nil
         lastRefreshError = nil
         loadMoreError = nil
         state = .idle
@@ -248,6 +280,15 @@ public final class MeetingsStore {
         totalThisWeek = summary.thisWeek
         totalToday = summary.today
         if totalMeetings < items.count { totalMeetings = items.count }
+    }
+
+    /// Re-sorts "Up next" and "Recent" and the counts for the current time,
+    /// without a reload.
+    public func regroupForCurrentTime() {
+        let summary = Self.summarize(items, now: Date(), calendar: .current)
+        if summary.groups != groups { groups = summary.groups }
+        if summary.thisWeek != totalThisWeek { totalThisWeek = summary.thisWeek }
+        if summary.today != totalToday { totalToday = summary.today }
     }
 
     private func updateMeeting(

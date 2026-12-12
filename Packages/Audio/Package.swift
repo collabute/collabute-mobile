@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Audio",
-    platforms: [.iOS(.v26)],
+    platforms: [.iOS(.v26), .watchOS(.v26)],
     products: [
         .library(name: "Audio", targets: ["Audio"]),
     ],
@@ -18,10 +18,11 @@ let package = Package(
             name: "Audio",
             dependencies: [
                 .product(name: "Networking", package: "Networking"),
-                .product(name: "DesignSystem", package: "DesignSystem"),
+                .product(name: "DesignSystem", package: "DesignSystem", condition: .when(platforms: [.iOS])),
                 .product(name: "SocketIO", package: "socket.io-client-swift"),
                 .product(name: "Starscream", package: "Starscream"),
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
         .testTarget(
             name: "AudioTests",
@@ -29,7 +30,8 @@ let package = Package(
                 "Audio",
                 .product(name: "SocketIO", package: "socket.io-client-swift"),
                 .product(name: "Starscream", package: "Starscream"),
-            ]
+            ],
+            swiftSettings: [.treatAllWarnings(as: .error)]
         ),
     ]
 )

@@ -26,6 +26,11 @@ public final class CBNotificationCenter {
     public private(set) var unseenMeetingEvents: Int = 0
 
     public private(set) var overviewStreams: [String: MeetingOverviewStreamState] = [:]
+    /// Brief deltas not yet published. A fast stream then redraws the meeting
+    /// screen (and re-parses its Markdown) a dozen times a second, not per token.
+    @ObservationIgnored private var pendingOverviews: [String: MeetingOverviewStreamState] = [:]
+    @ObservationIgnored private var overviewFlush: Task<Void, Never>?
+    static let overviewFlushInterval = Duration.milliseconds(80)
 
     /// The meeting the user is currently viewing (MeetingDetailScreen sets
     /// this on appear and clears on disappear). Used to suppress in-app
@@ -50,29 +55,20 @@ public final class CBNotificationCenter {
     /// fresh task list fetch.
     public var onTaskExtracted: (@MainActor (String) -> Void)?
 
-    /// Deep-link handler: app navigates to the right detail surface. A tap
-    /// that arrived before this was set (a cold launch from a notification)
-    /// is delivered as soon as it is.
-    @ObservationIgnored public var onNavigate: (@MainActor (TapTarget) -> Void)? {
-        didSet {
-            guard let onNavigate, let pending = pendingNavigation else { return }
-            pendingNavigation = nil
-            onNavigate(pending)
-        }
-    }
-    @ObservationIgnored private var pendingNavigation: TapTarget?
+    /// The latest notification tap, until the app shell opens it (and sets
+    /// this back to nil). It waits while the tabs aren't on screen, as on a
+    /// cold launch from a notification before the session is restored.
+    public var pendingTap: TapTarget?
+
     /// A live inbox item, for the Inbox screen's store.
     public var onInboxNotification: (@MainActor (InboxNotification) -> Void)?
 
     public init() {}
 
-    /// Routes a notification tap, holding it until the app has wired `onNavigate`.
+    /// Routes a notification tap to the app shell; a newer tap replaces one
+    /// not yet opened.
     public func navigate(to target: TapTarget) {
-        if let onNavigate {
-            onNavigate(target)
-        } else {
-            pendingNavigation = target
-        }
+        pendingTap = target
     }
 
     // MARK: - Event intake
@@ -98,13 +94,14 @@ public final class CBNotificationCenter {
             onMeetingStatusChange?(change)
 
         case .meetingOverviewStarted(let started):
+            pendingOverviews[started.meetingId] = nil
             overviewStreams[started.meetingId] = MeetingOverviewStreamState(
                 meetingId: started.meetingId,
                 isStreaming: true
             )
 
         case .meetingOverviewDelta(let delta):
-            var state = overviewStreams[delta.meetingId] ?? MeetingOverviewStreamState(
+            var state = pendingOverviews[delta.meetingId] ?? overviewStreams[delta.meetingId] ?? MeetingOverviewStreamState(
                 meetingId: delta.meetingId,
                 isStreaming: true
             )
@@ -113,9 +110,19 @@ public final class CBNotificationCenter {
             state.text += delta.text
             state.isStreaming = true
             state.errorMessage = nil
-            overviewStreams[delta.meetingId] = state
+            pendingOverviews[delta.meetingId] = state
+            guard overviewFlush == nil else { return }
+            overviewFlush = Task { [weak self] in
+                try? await Task.sleep(for: Self.overviewFlushInterval)
+                guard let self, !Task.isCancelled else { return }
+                self.overviewFlush = nil
+                guard !self.pendingOverviews.isEmpty else { return }
+                self.overviewStreams.merge(self.pendingOverviews) { $1 }
+                self.pendingOverviews = [:]
+            }
 
         case .meetingOverviewCompleted(let overview):
+            pendingOverviews[overview.meetingId] = nil
             var state = overviewStreams[overview.meetingId] ?? MeetingOverviewStreamState(
                 meetingId: overview.meetingId
             )
@@ -138,7 +145,7 @@ public final class CBNotificationCenter {
             onMeetingOverviewCompleted?(overview)
 
         case .meetingOverviewFailed(let failed):
-            var state = overviewStreams[failed.meetingId] ?? MeetingOverviewStreamState(
+            var state = pendingOverviews.removeValue(forKey: failed.meetingId) ?? overviewStreams[failed.meetingId] ?? MeetingOverviewStreamState(
                 meetingId: failed.meetingId
             )
             state.isStreaming = false
@@ -195,7 +202,7 @@ public final class CBNotificationCenter {
                 type: "calendar_reminder",
                 title: "\(title) in \(minutes)m",
                 subtitle: nil,
-                tapTarget: .inbox
+                tapTarget: .home
             )
         }
     }
@@ -218,6 +225,9 @@ public final class CBNotificationCenter {
     public func clearAll() {
         inbox.removeAll()
         overviewStreams.removeAll()
+        pendingOverviews.removeAll()
+        overviewFlush?.cancel()
+        overviewFlush = nil
         unseenTaskEvents = 0
         unseenMeetingEvents = 0
     }

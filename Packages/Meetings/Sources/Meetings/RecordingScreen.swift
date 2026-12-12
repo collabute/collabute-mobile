@@ -21,6 +21,8 @@ public struct RecordingScreen: View {
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
         .task { if session.state == .idle { await session.start() } }
+        .onDisappear { session.screenDismissed() }
+        .sensoryFeedback(trigger: session.state) { old, new in Self.feedback(from: old, to: new) }
         .onChange(of: session.state) { _, newValue in
             if case .finished = newValue { dismiss() }
             if let announcement = Self.announcement(for: newValue) {
@@ -323,6 +325,17 @@ public struct RecordingScreen: View {
         .accessibilityLabel(label)
     }
 
+    /// Felt when recording starts or resumes, pauses, stops or fails.
+    nonisolated static func feedback(from old: RecordingSession.State, to new: RecordingSession.State) -> SensoryFeedback? {
+        switch new {
+        case .recording: return .start
+        case .paused: return old == .recording ? .impact(weight: .medium) : nil
+        case .stopping: return (old == .recording || old == .paused) ? .stop : nil
+        case .failed: return .error
+        default: return nil
+        }
+    }
+
     private static func announcement(for state: RecordingSession.State) -> String? {
         switch state {
         case .recording: return "Recording"
@@ -385,6 +398,8 @@ private struct RecordingStatusChip: View {
                     Chip("Reconnecting", tint: .warning, systemImage: "wifi.exclamationmark")
                 case .notSaving:
                     Chip("Not saving", tint: .record, systemImage: "exclamationmark.triangle.fill")
+                case .losingAudio:
+                    Chip("Losing audio", tint: .record, systemImage: "exclamationmark.triangle.fill")
                 case .connecting:
                     Chip("Connecting", tint: .muted, systemImage: "circle.dotted")
                 case .live, .transcriptionOff:
@@ -427,13 +442,25 @@ private struct RecordingNotice: View {
             return held > 0
                 ? "No connection. Holding \(held)s of audio to send when it's back."
                 : "No connection. Audio is held and sent when it's back."
+        case .losingAudio(let lost):
+            let held = Int(session.heldSeconds)
+            return held >= 1
+                ? "No connection for too long. Only the last \(held)s of audio can be held, so \(Self.duration(lost)) has been lost so far."
+                : "No connection. About \(Self.duration(lost)) of audio has been lost so far."
         case .notSaving:
             return "Collabute can't reach the server, so this audio isn't being saved. Stop to keep what was saved."
         case .transcriptionOff:
             return "Live transcription is off in Settings, so this recording won't get a transcript."
-        case .live, .connecting:
+        case .live:
+            let lost = session.lostSeconds
+            return lost > 0 ? "About \(Self.duration(lost)) of this recording couldn't be saved." : nil
+        case .connecting:
             return nil
         }
+    }
+
+    static func duration(_ seconds: Double) -> String {
+        Duration.seconds(Int(seconds.rounded())).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated))
     }
 }
 

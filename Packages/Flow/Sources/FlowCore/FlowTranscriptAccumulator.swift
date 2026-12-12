@@ -3,18 +3,20 @@ import Foundation
 /// Builds the running transcript from stream parts. A port of desktop's
 /// `transcript-accumulator.ts`: per segment id, deltas are committed words,
 /// a partial is the pending tail after them, and a final replaces both.
-struct FlowTranscriptAccumulator {
-    private struct Segment {
+public struct FlowTranscriptAccumulator: Sendable {
+    private struct Segment: Sendable {
         var committed = ""
         var pending = ""
         var final: String?
     }
 
+    public init() {}
+
     private static let noId = "\u{0}"
     private var order: [String] = []
     private var segments: [String: Segment] = [:]
 
-    mutating func delta(_ delta: String, id: String?) {
+    public mutating func delta(_ delta: String, id: String?) {
         update(id) { segment in
             segment.committed += delta
             // The locked-in words came out of the pending tail; keep the rest
@@ -23,11 +25,11 @@ struct FlowTranscriptAccumulator {
         }
     }
 
-    mutating func partial(_ text: String, id: String?) {
+    public mutating func partial(_ text: String, id: String?) {
         update(id) { $0.pending = text }
     }
 
-    mutating func final(_ text: String, id: String?) {
+    public mutating func final(_ text: String, id: String?) {
         update(id) { segment in
             segment.final = text
             segment.pending = ""
@@ -35,7 +37,7 @@ struct FlowTranscriptAccumulator {
     }
 
     /// Everything heard so far, including words that may still change.
-    var text: String {
+    public var text: String {
         Self.join(order.compactMap { segments[$0] }.map { $0.final ?? $0.committed + $0.pending })
     }
 

@@ -128,5 +128,6 @@ struct SettingsCacheOwnerTests {
     @Test func signedOutHasNoCache() {
         #expect(ProfileScreen.cacheOwner(for: .signedOut) == nil)
         #expect(ProfileScreen.cacheOwner(for: .signingIn) == nil)
+        #expect(ProfileScreen.cacheOwner(for: .restoring) == nil)
     }
 }

@@ -1,25 +1,37 @@
 import SwiftUI
 import DesignSystem
 
+/// Content of the system sheet shown when the session ends. Swiping it
+/// down is the same as "Not now".
 public struct SessionExpiredSheet: View {
+    let isSigningIn: Bool
+    let errorMessage: String?
     let onDismiss: () -> Void
     let onReauth: () -> Void
 
-    public init(onDismiss: @escaping () -> Void, onReauth: @escaping () -> Void) {
+    public init(
+        isSigningIn: Bool = false,
+        errorMessage: String? = nil,
+        onDismiss: @escaping () -> Void,
+        onReauth: @escaping () -> Void
+    ) {
+        self.isSigningIn = isSigningIn
+        self.errorMessage = errorMessage
         self.onDismiss = onDismiss
         self.onReauth = onReauth
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Capsule()
-                .fill(CBColors.fg.opacity(0.2))
-                .frame(width: 38, height: 5)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 12)
-                .padding(.bottom, 20)
-                .accessibilityHidden(true)
+        ScrollView {
+            content
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
 
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 0) {
             ZStack {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(CBColors.warning.opacity(0.14))
@@ -48,6 +60,14 @@ public struct SessionExpiredSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 6)
 
+            if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(.cb(size: 13))
+                    .foregroundStyle(CBColors.destructive)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 12)
+            }
+
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     notNowButton
@@ -61,25 +81,8 @@ public struct SessionExpiredSheet: View {
             .padding(.top, 24)
         }
         .padding(.horizontal, 24)
-        .padding(.bottom, 32)
-        .background {
-            UnevenRoundedRectangle(
-                topLeadingRadius: 28, bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0, topTrailingRadius: 28
-            )
-            .fill(CBColors.card)
-            .overlay(
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 28, bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0, topTrailingRadius: 28
-                )
-                .strokeBorder(CBColors.hair, lineWidth: 0.5)
-            )
-            .ignoresSafeArea(edges: .bottom)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape, onDismiss)
+        .padding(.top, 32)
+        .padding(.bottom, 24)
     }
 
     private var notNowButton: some View {
@@ -104,23 +107,31 @@ public struct SessionExpiredSheet: View {
 
     private var reauthButton: some View {
         Button(action: onReauth) {
-            Text("Sign in again")
-                .font(.cb(size: 14, weight: .semibold))
-                .foregroundStyle(CBColors.onAccent)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .background(CBColors.accent, in: RoundedRectangle(cornerRadius: CBRadius.s, style: .continuous))
-                .contentShape(Rectangle())
+            Group {
+                if isSigningIn {
+                    ProgressView().tint(CBColors.onAccent)
+                } else {
+                    Text("Sign in again")
+                }
+            }
+            .font(.cb(size: 14, weight: .semibold))
+            .foregroundStyle(CBColors.onAccent)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .background(CBColors.accent, in: RoundedRectangle(cornerRadius: CBRadius.s, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.cbPress(scale: 0.98, pressedOpacity: 0.9))
+        .disabled(isSigningIn)
+        .accessibilityLabel(isSigningIn ? "Signing in" : "Sign in again")
         .accessibilityHint("Opens a secure sign-in page")
     }
 }
 
 #Preview("SessionExpired") {
-    ZStack {
-        CBColors.bg.ignoresSafeArea()
-        VStack { Spacer(); SessionExpiredSheet(onDismiss: {}, onReauth: {}) }
-    }
-    .preferredColorScheme(.dark)
+    CBColors.bg.ignoresSafeArea()
+        .sheet(isPresented: .constant(true)) {
+            SessionExpiredSheet(onDismiss: {}, onReauth: {})
+        }
+        .preferredColorScheme(.dark)
 }

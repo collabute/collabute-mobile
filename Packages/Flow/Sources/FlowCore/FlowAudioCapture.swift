@@ -1,20 +1,17 @@
 import AVFoundation
+import Audio
 import Foundation
 
 /// Microphone capture for Flow: 24 kHz mono 16-bit PCM, the format desktop
 /// Flow streams (`VOICE_TRANSCRIPTION_SAMPLE_RATE`). Chunks arrive on
 /// `chunks` in order; `level` is a rough 0…1 loudness for the UI.
-final class FlowAudioCapture: @unchecked Sendable {
-    let chunks: AsyncStream<Data>
+public final class FlowAudioCapture: @unchecked Sendable {
+    public let chunks: AsyncStream<Data>
     private let continuation: AsyncStream<Data>.Continuation
 
-    private let engine = AVAudioEngine()
-    private let outFormat = AVAudioFormat(
-        commonFormat: .pcmFormatInt16,
-        sampleRate: Double(FlowTranscriptionStream.sampleRate),
-        channels: 1,
-        interleaved: true
-    )!
+    private var engine: AVAudioEngine?
+    public let sampleRate: Int
+    private let outFormat: AVAudioFormat
     // Only touched on the audio thread after `start()`.
     private var converter: AVAudioConverter?
     #if DEBUG
@@ -26,22 +23,29 @@ final class FlowAudioCapture: @unchecked Sendable {
     private let levelLock = NSLock()
     private var _level: Float = 0
 
-    var level: Float {
+    public var level: Float {
         levelLock.lock(); defer { levelLock.unlock() }
         return _level
     }
 
     /// Called (on any thread) when the microphone can't come back, so the
     /// dictation finishes with what it heard.
-    var onLost: (@Sendable () -> Void)?
+    public var onLost: (@Sendable () -> Void)?
 
-    init() {
+    public init(sampleRate: Int = FlowTranscriptionStream.sampleRate) {
+        self.sampleRate = sampleRate
+        self.outFormat = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: Double(sampleRate),
+            channels: 1,
+            interleaved: true
+        )!
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .unbounded)
         chunks = stream
         self.continuation = continuation
     }
 
-    func start() throws {
+    public func start() throws {
         #if DEBUG
         // CB_DEV_FLOW_AUDIO_FILE=<path to 24 kHz 16-bit mono WAV> plays a file
         // in place of the microphone, in real time, for simulator tests.
@@ -63,6 +67,10 @@ final class FlowAudioCapture: @unchecked Sendable {
         }
         #endif
         let session = AVAudioSession.sharedInstance()
+        #if os(watchOS)
+        try session.setCategory(.record, mode: .default, options: [])
+        try session.setActive(true)
+        #else
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
         do {
             try session.setActive(true)
@@ -74,6 +82,12 @@ final class FlowAudioCapture: @unchecked Sendable {
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers, .duckOthers])
             try session.setActive(true)
         }
+        #endif
+
+        // Create AVAudioEngine AFTER AVAudioSession is active so `inputNode`
+        // binds to the real hardware microphone format (critical on watchOS).
+        let activeEngine = AVAudioEngine()
+        self.engine = activeEngine
 
         observers = [
             NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] note in
@@ -88,7 +102,7 @@ final class FlowAudioCapture: @unchecked Sendable {
             },
             // A route change (AirPods switching to their microphone, a headset
             // plugged in) stops the engine and changes the input format.
-            NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: activeEngine, queue: nil) { [weak self] _ in
                 self?.restart(reason: "configuration change")
             },
             // The media server restarted: this engine is gone for good.
@@ -100,10 +114,14 @@ final class FlowAudioCapture: @unchecked Sendable {
         try startEngine()
     }
 
-    /// Taps the current input, converting to 24 kHz mono 16-bit.
+    /// Taps the current input, converting to mono 16-bit PCM at `sampleRate`.
     private func startEngine() throws {
-        let input = engine.inputNode
-        let inFormat = input.outputFormat(forBus: 0)
+        guard let activeEngine = engine else { throw FlowError.microphoneUnavailable }
+        let input = activeEngine.inputNode
+        let rawInput = input.inputFormat(forBus: 0)
+        let inFormat = (rawInput.sampleRate > 0 && rawInput.channelCount > 0)
+            ? rawInput
+            : input.outputFormat(forBus: 0)
         guard inFormat.sampleRate > 0, inFormat.channelCount > 0,
               let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
             throw FlowError.microphoneUnavailable
@@ -113,16 +131,16 @@ final class FlowAudioCapture: @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 2_048, format: inFormat) { [weak self] buffer, _ in
             self?.convert(buffer)
         }
-        engine.prepare()
-        try engine.start()
-        FlowDiagnostics.note("capture started: input \(Int(inFormat.sampleRate)) Hz, \(inFormat.channelCount) ch")
+        activeEngine.prepare()
+        try activeEngine.start()
+        FlowDiagnostics.note("capture started: input \(Int(inFormat.sampleRate)) Hz, \(inFormat.channelCount) ch -> \(sampleRate) Hz")
     }
 
     private func restart(reason: String) {
         stateLock.lock(); defer { stateLock.unlock() }
         guard !stopped else { return }
         FlowDiagnostics.note("audio restart: \(reason)")
-        engine.stop()
+        engine?.stop()
         do {
             try AVAudioSession.sharedInstance().setActive(true)
             try startEngine()
@@ -132,7 +150,7 @@ final class FlowAudioCapture: @unchecked Sendable {
         }
     }
 
-    func stop() {
+    public func stop() {
         #if DEBUG
         if let fileFeeder {
             fileFeeder.cancel()
@@ -145,8 +163,11 @@ final class FlowAudioCapture: @unchecked Sendable {
         stateLock.unlock()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        if let activeEngine = engine {
+            activeEngine.inputNode.removeTap(onBus: 0)
+            activeEngine.stop()
+            engine = nil
+        }
         continuation.finish()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -157,18 +178,8 @@ final class FlowAudioCapture: @unchecked Sendable {
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
         guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else { return }
 
-        var supplied = false
-        var error: NSError?
-        converter.convert(to: out, error: &error) { _, status in
-            if supplied {
-                status.pointee = .noDataNow
-                return nil
-            }
-            supplied = true
-            status.pointee = .haveData
-            return buffer
-        }
-        guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData?[0] else { return }
+        do { try converter.convert(buffer, into: out) } catch { return }
+        guard out.frameLength > 0, let samples = out.int16ChannelData?[0] else { return }
 
         let count = Int(out.frameLength)
         var peak: Int32 = 0
@@ -181,12 +192,12 @@ final class FlowAudioCapture: @unchecked Sendable {
     }
 }
 
-enum FlowError: LocalizedError {
+public enum FlowError: LocalizedError {
     case microphoneUnavailable
     case microphoneDenied
     case notSignedIn
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .microphoneUnavailable: return "The microphone isn't available right now."
         case .microphoneDenied: return "Collabute needs the microphone. Turn it on in Settings › Collabute."

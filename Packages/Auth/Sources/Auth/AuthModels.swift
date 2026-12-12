@@ -101,7 +101,9 @@ public struct AuthTokens: Codable, Sendable, Hashable {
 
 public enum AuthError: Error, Sendable, Equatable {
     case cancelled
-    case invalidCallback
+    /// `detail` is the callback's route (scheme, host, path, whether a query
+    /// or fragment was present). It never includes query values.
+    case invalidCallback(detail: String)
     case invalidState
     case missingToken
     case exchangeFailed(status: Int, message: String)
@@ -112,7 +114,8 @@ public enum AuthError: Error, Sendable, Equatable {
     public var userMessage: String {
         switch self {
         case .cancelled: return "Sign-in was cancelled."
-        case .invalidCallback: return "The sign-in link looked malformed. Please try again."
+        case .invalidCallback(let detail):
+            return "The sign-in link looked malformed (\(detail)). Please try again."
         case .invalidState: return "The sign-in response couldn't be verified. Please try again."
         case .missingToken: return "No session token was returned. Please try again."
         case .exchangeFailed(let status, _) where status == 0:

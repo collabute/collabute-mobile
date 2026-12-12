@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import AVFoundation
+import UIKit
 import UserNotifications
 
 /// Live read-through for each system permission the app needs: the
@@ -55,6 +56,10 @@ public final class PermissionsService {
         do {
             let granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
             await refreshNotifications()
+            // The token reaches the gateway through the app delegate.
+            #if !targetEnvironment(simulator)
+            if granted { UIApplication.shared.registerForRemoteNotifications() }
+            #endif
             return granted
         } catch {
             notifications = .denied
