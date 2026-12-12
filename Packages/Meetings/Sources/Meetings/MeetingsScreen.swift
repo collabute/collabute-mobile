@@ -642,49 +642,70 @@ struct MeetingRowView: View {
         return parts.joined(separator: ", ")
     }
 
-    /// Desktop's status line (`meeting-library-row.tsx`).
-    @ViewBuilder
     private var statusLine: some View {
-        HStack(spacing: 6) {
-            switch meeting.status {
-            case .inProgress:
-                Circle().fill(CBColors.record).frame(width: 6, height: 6)
-                Text("Live now").foregroundStyle(CBColors.record)
-            case .processing:
-                ProgressView().controlSize(.mini).tint(CBColors.muted)
-                Text("Writing up the notes").foregroundStyle(CBColors.muted)
-            case .failed:
-                Text("Couldn't process").foregroundStyle(CBColors.destructive)
-            case .scheduled:
-                Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)).foregroundStyle(CBColors.muted)
-                TimelineView(.everyMinute) { context in
-                    if let until = Self.relative(to: meeting.scheduledStart ?? meeting.startDateForGrouping, now: context.date) {
-                        Text("· \(until)").foregroundStyle(CBColors.accent)
-                    }
-                }
-            default:
-                Text(meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)).foregroundStyle(CBColors.muted)
-                if let length = Self.length(meeting) {
-                    Text("· \(length)").foregroundStyle(CBColors.muted)
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                status
+                metadata(inline: true)
             }
-            if meeting.prep != nil {
-                Text("· Prep is ready").foregroundStyle(CBColors.accent)
-            }
-            if meeting.isMeetingRoom {
-                Text("Meeting Room")
-                    .font(.cb(size: 11, weight: .medium))
-                    .foregroundStyle(CBColors.mutedStrong)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(CBColors.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    .lineLimit(1)
-            }
-            if let sharedBy = meeting.viewerAccess?.sharedBy, meeting.viewerAccess?.kind != "participant" {
-                Text("· Shared by \(sharedBy.name ?? sharedBy.email ?? "someone")").foregroundStyle(CBColors.muted).lineLimit(1)
+            VStack(alignment: .leading, spacing: CBSpacing.xs) {
+                status
+                metadata(inline: false)
             }
         }
-        .font(.cb(size: 12))
+        .font(CBTypography.footnote)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        let time = meeting.startDateForGrouping.formatted(date: .omitted, time: .shortened)
+        switch meeting.status {
+        case .inProgress:
+            HStack(spacing: 6) {
+                Circle().fill(CBColors.record).frame(width: 6, height: 6)
+                Text("Live now").foregroundStyle(CBColors.record)
+            }
+        case .processing:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini).tint(CBColors.muted)
+                Text("Writing up the notes").foregroundStyle(CBColors.muted)
+            }
+        case .failed:
+            Text("Couldn't process").foregroundStyle(CBColors.destructive)
+        case .scheduled:
+            TimelineView(.everyMinute) { context in
+                if let until = Self.relative(to: meeting.scheduledStart ?? meeting.startDateForGrouping, now: context.date) {
+                    Text("\(time) · \(Text(until).foregroundStyle(CBColors.accent))")
+                        .foregroundStyle(CBColors.muted)
+                } else {
+                    Text(time).foregroundStyle(CBColors.muted)
+                }
+            }
+        default:
+            Text([time, Self.length(meeting)].compactMap { $0 }.joined(separator: " · "))
+                .foregroundStyle(CBColors.muted)
+        }
+    }
+
+    @ViewBuilder
+    private func metadata(inline: Bool) -> some View {
+        let prefix = inline ? "· " : ""
+        if meeting.prep != nil {
+            Text("\(prefix)Prep is ready").foregroundStyle(CBColors.accent)
+        }
+        if meeting.isMeetingRoom {
+            Text("Meeting Room")
+                .font(.cb(size: 11, weight: .medium))
+                .foregroundStyle(CBColors.mutedStrong)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(CBColors.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        if let sharedBy = meeting.viewerAccess?.sharedBy, meeting.viewerAccess?.kind != "participant" {
+            Text("\(prefix)Shared by \(sharedBy.name ?? sharedBy.email ?? "someone")")
+                .foregroundStyle(CBColors.muted)
+        }
     }
 
     static func relative(to date: Date, now: Date) -> String? {

@@ -202,33 +202,45 @@ struct ConnectorsScreen: View {
 
     // MARK: - Who can use (admins, workspace connectors)
 
-    @ViewBuilder
     private func accessRows(_ connector: Connector) -> some View {
         let roles = allowedRoles(connector)
-        HStack(spacing: 8) {
-            Text("Who can use")
-                .font(.cb(size: 12, weight: .medium))
-                .foregroundStyle(CBColors.muted)
-            Spacer()
-            ForEach(["member", "admin", "owner"], id: \.self) { role in
-                let on = roles.contains(role)
-                Button { toggle(role, for: connector) } label: {
-                    Text(role.capitalized)
-                        .font(.cb(size: 12, weight: .semibold))
-                        .foregroundStyle(on ? CBColors.bg : CBColors.fgSoft)
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
-                        .background(on ? CBColors.fg : CBColors.fg.opacity(0.06), in: Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+        let title = Text("Who can use")
+            .font(.cb(size: 12, weight: .medium))
+            .foregroundStyle(CBColors.muted)
+        let choices = ForEach(["member", "admin", "owner"], id: \.self) { role in
+            let on = roles.contains(role)
+            Button { toggle(role, for: connector) } label: {
+                Text(role.capitalized)
+                    .font(.cb(size: 12, weight: .semibold))
+                    .foregroundStyle(on ? CBColors.bg : CBColors.fgSoft)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, CBSpacing.xs)
+                    .frame(minWidth: 44, minHeight: 26)
+                    .background(on ? CBColors.fg : CBColors.fg.opacity(0.06), in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.cbPress(scale: 0.94, pressedOpacity: 0.85))
+            .disabled(busy != nil)
+            .accessibilityAddTraits(on ? .isSelected : [])
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: CBSpacing.s) {
+                title
+                Spacer(minLength: 0)
+                choices
+            }
+            VStack(alignment: .leading, spacing: CBSpacing.xs) {
+                title
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: CBSpacing.s) { choices }
+                    VStack(alignment: .leading, spacing: CBSpacing.xs) { choices }
                 }
-                .buttonStyle(.cbPress(scale: 0.94, pressedOpacity: 0.85))
-                .disabled(busy != nil)
-                .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, CBSpacing.l)
+        .padding(.vertical, CBSpacing.s)
     }
 
     private func allowedRoles(_ connector: Connector) -> [String] {
