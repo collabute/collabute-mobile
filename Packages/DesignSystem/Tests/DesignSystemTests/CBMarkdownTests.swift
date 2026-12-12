@@ -93,6 +93,24 @@ import Testing
         #expect(bullets == ["Follow up"])
     }
 
+    @Test(arguments: ["- ", "* ", "• ", "1. ", "2) ", "## ", "> ", "```"])
+    func tableStopsAtFollowingBlockWithPipe(prefix: String) throws {
+        let text = "Run `build | tee log`"
+        let blocks = CBMarkdown.blocks("Owner | Task\n- | -\n| - item | # title |\n\(prefix)\(text)")
+        try #require(blocks.count == 2)
+        guard case .table(let rows, _) = blocks[0] else {
+            Issue.record("Expected a table")
+            return
+        }
+        #expect(rows == [["Owner", "Task"], ["- item", "# title"]])
+        switch blocks[1] {
+        case .bullets(let items), .numbered(let items): #expect(items == [text])
+        case .quote(let value), .heading(_, let value): #expect(value == text)
+        case .code: #expect(prefix == "```")
+        default: Issue.record("Following block was lost")
+        }
+    }
+
     @Test func streamingTableKeepsPartialRowsAndExtraContent() {
         let header = "Owner | Task\n--- | "
         guard case .paragraph = CBMarkdown.blocks(header).first,

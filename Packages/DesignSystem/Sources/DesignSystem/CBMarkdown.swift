@@ -94,17 +94,12 @@ public struct CBMarkdown: View {
 
             if line.isEmpty { flush(); continue }
             if line == "---" || line == "***" { flush(); blocks.append(.rule); continue }
-            if line.contains("|"), let table = tableBlock(header: line, lines: lines, next: &index) {
-                flush()
-                blocks.append(table)
-                continue
-            }
             if let level = headingLevel(line) {
                 flush()
                 blocks.append(.heading(level: level, text: String(line.drop(while: { $0 == "#" })).trimmingCharacters(in: .whitespaces)))
                 continue
             }
-            if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") {
+            if isBullet(line) {
                 if !paragraph.isEmpty || !numbered.isEmpty || !quote.isEmpty { flush() }
                 bullets.append(String(line.dropFirst(2)))
                 continue
@@ -117,6 +112,11 @@ public struct CBMarkdown: View {
             if line.hasPrefix(">") {
                 if !paragraph.isEmpty || !bullets.isEmpty || !numbered.isEmpty { flush() }
                 quote.append(line.dropFirst().trimmingCharacters(in: .whitespaces))
+                continue
+            }
+            if line.contains("|"), let table = tableBlock(header: line, lines: lines, next: &index) {
+                flush()
+                blocks.append(table)
                 continue
             }
             if !bullets.isEmpty || !numbered.isEmpty || !quote.isEmpty { flush() }
@@ -144,17 +144,22 @@ public struct CBMarkdown: View {
         var rows = [headings]
         // A short row may still be arriving. Leave over-wide lines to the
         // regular parser rather than silently discarding extra cells.
-        while next < lines.count, let row = tableCells(lines[next]), row.count <= headings.count {
+        while next < lines.count, let row = tableCells(lines[next], inBody: true), row.count <= headings.count {
             rows.append(row)
             next += 1
         }
         return .table(rows: rows, alignments: alignments)
     }
 
-    nonisolated private static func tableCells(_ raw: String) -> [String]? {
+    nonisolated private static func tableCells(_ raw: String, inBody: Bool = false) -> [String]? {
         guard raw.contains("|") else { return nil }
         let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !line.hasPrefix("```") else { return nil }
+        // A new block can follow a table without a blank line. Keep single
+        // dashes legal in delimiter rows, and explicit "| - item |" cells.
+        if inBody, isBullet(line) || numberedItem(line) != nil || headingLevel(line) != nil || line.hasPrefix(">") {
+            return nil
+        }
         var cells: [String] = []
         var cell = ""
         var escaped = false
@@ -172,6 +177,10 @@ public struct CBMarkdown: View {
         if !cell.isEmpty { cells.append(cell.trimmingCharacters(in: .whitespaces)) }
         if line.hasPrefix("|") { cells.removeFirst() }
         return cells.isEmpty ? nil : cells
+    }
+
+    nonisolated private static func isBullet(_ line: String) -> Bool {
+        line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ")
     }
 
     nonisolated private static func headingLevel(_ line: String) -> Int? {
