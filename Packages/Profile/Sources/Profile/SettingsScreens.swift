@@ -8,7 +8,7 @@ import UserNotifications
 
 struct AppearanceScreen: View {
     @Bindable var prefs: SettingsPrefs
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private let accentSwatches: [(hex: String, name: String)] = [
         ("B4A5F5", "Lavender"), ("9CC4EE", "Sky"), ("86D6A8", "Mint"),
@@ -16,24 +16,17 @@ struct AppearanceScreen: View {
     ]
 
     var body: some View {
-        VStack(spacing: 0) {
-            SettingsTopBar(title: "Appearance") { dismiss() }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    pageHeader("Appearance", subtitle: "How Collabute looks on this device.")
-                    themeSwatches
-                    accentGroup
-                    Color.clear.frame(height: 120)
-                }
-                .cbReadableWidth(CBLayout.formWidth)
-            }
+        SettingsPage(title: "Appearance", subtitle: "How Collabute looks on this device.") {
+            themeSwatches
+            accentGroup
         }
-        .background(CBColors.bg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
     }
 
     private var themeSwatches: some View {
-        HStack(spacing: 12) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: CBSpacing.m))
+            : AnyLayout(HStackLayout(spacing: CBSpacing.m))
+        return layout {
             ForEach(AppTheme.allCases, id: \.self) { mode in
                 Button {
                     prefs.theme = mode
@@ -46,8 +39,8 @@ struct AppearanceScreen: View {
                 .accessibilityAddTraits(prefs.theme == mode ? [.isButton, .isSelected] : .isButton)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 24)
+        .padding(.horizontal, CBSpacing.page)
+        .padding(.bottom, CBSpacing.xl)
     }
 
     private func themeCard(_ mode: AppTheme) -> some View {
@@ -96,33 +89,38 @@ struct AppearanceScreen: View {
 
     private var accentGroup: some View {
         SettingsGroup(label: "Accent", footer: "Text size and contrast follow your iPhone's settings in Accessibility › Display & Text Size.") {
-            HStack(spacing: 4) {
-                ForEach(accentSwatches, id: \.hex) { swatch in
-                    let hex = swatch.hex
-                    let selected = hex == prefs.accentHex
-                    Button { prefs.accentHex = hex } label: {
-                        Circle()
-                            .fill(Color(hex: UInt32(hex, radix: 16) ?? 0xB4A5F5))
-                            .frame(width: 34, height: 34)
-                            .overlay(
-                                Circle().strokeBorder(.white, lineWidth: selected ? 2 : 0)
-                            )
-                            .shadow(
-                                color: selected ? Color(hex: UInt32(hex, radix: 16) ?? 0xB4A5F5).opacity(0.6) : .clear,
-                                radius: 6
-                            )
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
-                    .accessibilityLabel(swatch.name)
-                    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-                    .frame(maxWidth: .infinity)
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) { accentButtons }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) { accentButtons }
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, CBSpacing.s)
+        }
+    }
+
+    private var accentButtons: some View {
+        ForEach(accentSwatches, id: \.hex) { swatch in
+            let hex = swatch.hex
+            let selected = hex == prefs.accentHex
+            Button { prefs.accentHex = hex } label: {
+                Circle()
+                    .fill(Color(hex: UInt32(hex, radix: 16) ?? 0xB4A5F5))
+                    .frame(width: 34, height: 34)
+                    .overlay(
+                        Circle().strokeBorder(.white, lineWidth: selected ? 2 : 0)
+                    )
+                    .shadow(
+                        color: selected ? Color(hex: UInt32(hex, radix: 16) ?? 0xB4A5F5).opacity(0.6) : .clear,
+                        radius: 6
+                    )
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.cbPress(scale: 0.92, pressedOpacity: 0.82))
+            .accessibilityLabel(swatch.name)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .frame(maxWidth: .infinity)
         }
     }
 }
@@ -133,7 +131,6 @@ struct NotificationsSettingsScreen: View {
     @Bindable var prefs: SettingsPrefs
     @Bindable var permissions: PermissionsService
     let teamAPI: TeamAPI
-    @Environment(\.dismiss) private var dismiss
 
     /// Mode per category, as the gateway has it. Nil until loaded.
     @State private var modes: [NotificationCategoryOption: NotificationDelivery]?
@@ -141,73 +138,62 @@ struct NotificationsSettingsScreen: View {
     @State private var notice: SettingsNotice?
 
     var body: some View {
-        VStack(spacing: 0) {
-            SettingsTopBar(title: "Notifications") { dismiss() }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    pageHeader("Notifications", subtitle: nil)
-                    if let notice { SettingsNoticeBanner(notice: notice) }
+        SettingsPage(title: "Notifications") {
+            if let notice { SettingsNoticeBanner(notice: notice) }
 
-                    SettingsGroup(
-                        label: "Delivery",
-                        footer: "Right away, gathered into an hourly digest, or not at all. Applies to your inbox and digests, here and on your Mac."
-                    ) {
-                        if let modes {
-                            ForEach(NotificationCategoryOption.allCases.filter { modes[$0] != nil }, id: \.self) { category in
-                                deliveryRow(category, mode: modes[category] ?? .immediate)
-                            }
-                        } else if let loadError {
-                            SettingsRow(systemImage: "exclamationmark.triangle", title: "Couldn't load", detail: loadError, action: { Task { await load() } }, trailing: {
-                                Text("Retry").font(.cb(size: 13, weight: .semibold)).foregroundStyle(CBColors.accent)
-                            })
-                        } else {
-                            SettingsRow(title: "Loading", detail: nil, trailing: { ProgressView().controlSize(.small) })
-                        }
+            SettingsGroup(
+                label: "Delivery",
+                footer: "Right away, gathered into an hourly digest, or not at all. Applies to your inbox and digests, here and on your Mac."
+            ) {
+                if let modes {
+                    ForEach(NotificationCategoryOption.allCases.filter { modes[$0] != nil }, id: \.self) { category in
+                        deliveryRow(category, mode: modes[category] ?? .immediate)
                     }
-                    .padding(.bottom, CBSpacing.l)
-
-                    SettingsGroup(
-                        label: "On this iPhone",
-                        footer: permissions.notifications == .denied
-                            ? "Notifications are off for Collabute, so reminders can't show. Turn them on in iOS Settings."
-                            : "A reminder two minutes before each meeting on your connected calendars, with a Record button."
-                    ) {
-                        toggleRow(title: "Meeting reminders", detail: "Before meetings on your calendar start", binding: $prefs.notifUpcoming)
-                        if permissions.notifications == .denied {
-                            SettingsRow(
-                                systemImage: "bell.slash",
-                                title: "Notifications are off",
-                                detail: "Open iOS Settings",
-                                action: { openSystemSettings() }
-                            ) { SettingsChevron() }
-                        } else if permissions.notifications == .notDetermined {
-                            SettingsRow(
-                                systemImage: "bell",
-                                title: "Allow notifications",
-                                detail: "Needed for reminders",
-                                action: { Task { _ = await permissions.requestNotifications() } }
-                            ) { SettingsChevron() }
-                        }
-                    }
-                    .padding(.bottom, CBSpacing.l)
-
-                    SettingsGroup(
-                        label: "Quiet hours",
-                        footer: "While you're using Collabute, its banners stay hidden during these hours; meeting reminders and mentions still show. To silence your whole iPhone, use a Focus in iOS Settings."
-                    ) {
-                        toggleRow(title: "Enabled", binding: $prefs.quietEnabled)
-                        QuietHoursTimeRow(title: "From", minutes: $prefs.quietStartMinutes)
-                        QuietHoursTimeRow(title: "To",   minutes: $prefs.quietEndMinutes)
-                    }
-
-                    Color.clear.frame(height: 120)
+                } else if let loadError {
+                    SettingsRow(systemImage: "exclamationmark.triangle", title: "Couldn't load", detail: loadError, action: { Task { await load() } }, trailing: {
+                        Text("Retry").font(.cb(size: 13, weight: .semibold)).foregroundStyle(CBColors.accent)
+                    })
+                } else {
+                    SettingsRow(title: "Loading", detail: nil, trailing: { ProgressView().controlSize(.small) })
                 }
-                .cbReadableWidth(CBLayout.formWidth)
             }
-            .refreshable { await load() }
+
+            SettingsGroup(
+                label: "On this iPhone",
+                footer: permissions.notifications == .denied
+                    ? "Notifications are off for Collabute, so reminders can't show. Turn them on in iOS Settings."
+                    : "A reminder two minutes before each meeting on your connected calendars, with a Record button."
+            ) {
+                toggleRow(title: "Meeting reminders", detail: "Before meetings on your calendar start", binding: $prefs.notifUpcoming)
+                if permissions.notifications == .denied {
+                    SettingsRow(
+                        systemImage: "bell.slash",
+                        title: "Notifications are off",
+                        detail: "Open iOS Settings",
+                        action: { openSystemSettings() },
+                        trailing: { SettingsChevron() }
+                    )
+                } else if permissions.notifications == .notDetermined {
+                    SettingsRow(
+                        systemImage: "bell",
+                        title: "Allow notifications",
+                        detail: "Needed for reminders",
+                        action: { Task { _ = await permissions.requestNotifications() } },
+                        trailing: { SettingsChevron() }
+                    )
+                }
+            }
+
+            SettingsGroup(
+                label: "Quiet hours",
+                footer: "While you're using Collabute, its banners stay hidden during these hours; meeting reminders and mentions still show. To silence your whole iPhone, use a Focus in iOS Settings."
+            ) {
+                toggleRow(title: "Enabled", binding: $prefs.quietEnabled)
+                QuietHoursTimeRow(title: "From", minutes: $prefs.quietStartMinutes)
+                QuietHoursTimeRow(title: "To",   minutes: $prefs.quietEndMinutes)
+            }
         }
-        .background(CBColors.bg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
+        .refreshable { await load() }
         .task { await load() }
         .onAppear { permissions.refresh() }
         .onChange(of: prefs.notifUpcoming) { _, on in
@@ -339,39 +325,26 @@ private struct QuietHoursTimeRow: View {
 
 struct PermissionsScreen: View {
     @Bindable var permissions: PermissionsService
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(spacing: 0) {
-            SettingsTopBar(title: "Permissions") { dismiss() }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    pageHeader("Permissions", subtitle: "Collabute needs these to record meetings and remind you before they start.")
-
-                    SettingsGroup {
-                        permissionRow(
-                            title: "Microphone",
-                            detail: "Capture your voice during meetings",
-                            icon: "mic",
-                            status: permissions.microphone,
-                            action: { _ = await permissions.requestMicrophone() }
-                        )
-                        permissionRow(
-                            title: "Notifications",
-                            detail: "Meeting reminders and summaries",
-                            icon: "bell",
-                            status: permissions.notifications,
-                            action: { _ = await permissions.requestNotifications() }
-                        )
-                    }
-
-                    Color.clear.frame(height: 120)
-                }
-                .cbReadableWidth(CBLayout.formWidth)
+        SettingsPage(title: "Permissions", subtitle: "Collabute needs these to record meetings and remind you before they start.") {
+            SettingsGroup {
+                permissionRow(
+                    title: "Microphone",
+                    detail: "Capture your voice during meetings",
+                    icon: "mic",
+                    status: permissions.microphone,
+                    action: { _ = await permissions.requestMicrophone() }
+                )
+                permissionRow(
+                    title: "Notifications",
+                    detail: "Meeting reminders and summaries",
+                    icon: "bell",
+                    status: permissions.notifications,
+                    action: { _ = await permissions.requestNotifications() }
+                )
             }
         }
-        .background(CBColors.bg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
         .onAppear { permissions.refresh() }
     }
 
@@ -423,32 +396,24 @@ func openSystemSettings() {
     }
 }
 
-// MARK: - Shared helpers (file-private)
-
-@ViewBuilder
-func pageHeader(_ title: String, subtitle: String?) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-        Text(title)
-            .font(.cb(size: 28, weight: .bold))
-            .tracking(-0.6)
-            .foregroundStyle(CBColors.fg)
-        if let subtitle {
-            Text(subtitle)
-                .font(.cb(size: 13))
-                .foregroundStyle(CBColors.muted)
-                .lineSpacing(3)
+@MainActor
+private func toggleRow(title: String, detail: String? = nil, binding: Binding<Bool>) -> some View {
+    Toggle(isOn: binding) {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.cb(size: 15, weight: .medium))
+                .foregroundStyle(CBColors.fg)
+            if let detail {
+                Text(detail)
+                    .font(CBTypography.footnote)
+                    .foregroundStyle(CBColors.muted)
+            }
         }
     }
-    .padding(.horizontal, 24)
-    .padding(.top, 12)
-    .padding(.bottom, 20)
-    .frame(maxWidth: .infinity, alignment: .leading)
-}
-
-@ViewBuilder
-@MainActor
-func toggleRow(icon: String? = nil, title: String, detail: String? = nil, binding: Binding<Bool>) -> some View {
-    SettingsToggleRow(systemImage: icon, title: title, detail: detail, isOn: binding)
+    .toggleStyle(.switch)
+    .tint(CBColors.accent)
+    .padding(.horizontal, CBSpacing.l)
+    .padding(.vertical, CBSpacing.m)
 }
 
 // MARK: - Plan
@@ -458,7 +423,6 @@ func toggleRow(icon: String? = nil, title: String, detail: String? = nil, bindin
 struct BillingScreen: View {
     let teamAPI: TeamAPI
     let cacheOwner: String?
-    @Environment(\.dismiss) private var dismiss
     @State private var status: BillingStatusResponse?
     @State private var entitlement: BillingEntitlementResponse?
     @State private var isLoading = false
@@ -482,39 +446,27 @@ struct BillingScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            SettingsTopBar(title: "Plan") { dismiss() }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    pageHeader("Plan", subtitle: "Your workspace's current plan.")
-
-                    if let status {
-                        planCard(status)
-                        if let entitlement, status.currentTier == "free" {
-                            usageGroup(entitlement)
-                        }
-                    } else if let loadError {
-                        SettingsErrorCard(
-                            title: "Couldn't load your plan",
-                            message: loadError,
-                            retry: { Task { await load() } }
-                        )
-                    } else if isLoading {
-                        ProgressView()
-                            .tint(CBColors.accent)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                            .accessibilityLabel("Loading your plan")
-                    }
-
-                    Color.clear.frame(height: 120)
+        SettingsPage(title: "Plan", subtitle: "Your workspace's current plan.") {
+            if let status {
+                planCard(status)
+                if let entitlement, status.currentTier == "free" {
+                    usageGroup(entitlement)
                 }
-                .cbReadableWidth(CBLayout.formWidth)
+            } else if let loadError {
+                SettingsErrorCard(
+                    title: "Couldn't load your plan",
+                    message: loadError,
+                    retry: { Task { await load() } }
+                )
+            } else if isLoading {
+                ProgressView()
+                    .tint(CBColors.accent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+                    .accessibilityLabel("Loading your plan")
             }
-            .refreshable { await load() }
         }
-        .background(CBColors.bg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
+        .refreshable { await load() }
         .task { await load() }
     }
 

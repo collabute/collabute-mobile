@@ -131,8 +131,19 @@ struct RootView: View {
         .background(CBColors.cardElev)
     }
 
+    // Record presents a cover. Never navigate to its placeholder, even for
+    // one frame, or save it as the restored tab.
+    private var tabSelection: Binding<AppTab> {
+        Binding(
+            get: { selection == .record ? .chat : selection },
+            set: { tab in
+                if tab == .record { record(nil) } else { selection = tab }
+            }
+        )
+    }
+
     private var mainTabs: some View {
-        TabView(selection: $selection) {
+        TabView(selection: tabSelection) {
             // No badge on Collabute — inbox notifications belong on a (future)
             // Inbox tab, not on the AI assistant tab. A badge here would
             // only make sense if Collabute had an unread reply from the AI while
@@ -165,7 +176,7 @@ struct RootView: View {
             .badge(notificationCenter.unseenMeetingEvents)
 
             Tab(value: AppTab.record) {
-                Color.clear  // never shown — tap bounces back to previous tab
+                Color.clear
             } label: {
                 Label {
                     Text("Record")
@@ -188,16 +199,8 @@ struct RootView: View {
         // The default accent is night lavender, which washes out on paper:
         // keep the themed token unless the user picked their own colour.
         .tint(prefs.accentHex.uppercased() == "B4A5F5" ? CBColors.accent : prefs.accentColor)
-        .onChange(of: selection) { old, newTab in
-            if newTab == .record {
-                record(nil)
-                withAnimation(reduceMotion ? nil : CBMotion.fast) { selection = old == .record ? .chat : old }
-                return
-            }
-            switch newTab {
-            case .meetings: notificationCenter.clearMeetingBadge()
-            default: break
-            }
+        .onChange(of: selection) { _, tab in
+            if tab == .meetings { notificationCenter.clearMeetingBadge() }
         }
         // Obvee started by Hey Obvee, Control Center or Siri shows whenever the
         // app is in front while it runs, including when the intent opened the

@@ -4,7 +4,34 @@ import UIKit
 import DesignSystem
 import Networking
 
-/// Matches `auth-profile.jsx:Row` — icon square + title + optional detail + trailing content.
+/// Native navigation owns the title, back button and scroll edge.
+struct SettingsPage<Content: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if let subtitle {
+                    Text(subtitle)
+                        .font(CBTypography.callout)
+                        .foregroundStyle(CBColors.muted)
+                        .padding(.horizontal, CBSpacing.page)
+                        .padding(.bottom, CBSpacing.l)
+                }
+                content
+            }
+            .padding(.top, CBSpacing.l)
+            .cbReadableWidth(CBLayout.formWidth)
+        }
+        .background(CBColors.bg.ignoresSafeArea())
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+    }
+}
+
 struct SettingsRow<Trailing: View, Leading: View>: View {
     let systemImage: String?
     let title: String
@@ -13,6 +40,7 @@ struct SettingsRow<Trailing: View, Leading: View>: View {
     let action: (() -> Void)?
     let trailing: Trailing
     let leading: Leading
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(
         systemImage: String? = nil,
@@ -46,7 +74,8 @@ struct SettingsRow<Trailing: View, Leading: View>: View {
         HStack(spacing: 12) {
             if let systemImage {
                 Image(systemName: systemImage)
-                    .font(.cb(size: 15))
+                    .font(.system(size: 15))
+                    .accessibilityHidden(true)
                     .foregroundStyle(danger ? CBColors.destructive : CBColors.fgSoft)
                     .frame(width: 30, height: 30)
                     .background(
@@ -61,27 +90,34 @@ struct SettingsRow<Trailing: View, Leading: View>: View {
                 leading
             }
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.cb(size: 15, weight: .medium))
-                    .foregroundStyle(danger ? CBColors.destructive : CBColors.fg)
-                if let detail {
-                    Text(detail)
-                        .font(.cb(size: 12))
-                        .foregroundStyle(CBColors.muted)
-                        .lineLimit(1)
+            let layout = typeSize.isAccessibilitySize && !(trailing is SettingsChevron)
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: CBSpacing.s))
+                : AnyLayout(HStackLayout(spacing: CBSpacing.s))
+            layout {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.cb(size: 15, weight: .medium))
+                        .foregroundStyle(danger ? CBColors.destructive : CBColors.fg)
+                    if let detail {
+                        Text(detail)
+                            .font(CBTypography.footnote)
+                            .foregroundStyle(CBColors.muted)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    }
                 }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                trailing
             }
-            Spacer(minLength: 8)
-            trailing
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .padding(.horizontal, CBSpacing.l)
+        .padding(.vertical, CBSpacing.m)
+        .frame(minHeight: 48)
         .contentShape(Rectangle())
     }
 }
 
-/// Matches `auth-profile.jsx:Group` — label above a glass card of rows, with optional footer.
+/// Grouped settings, with separators only between visible rows.
 struct SettingsGroup<Content: View>: View {
     let label: String?
     let footer: String?
@@ -104,39 +140,35 @@ struct SettingsGroup<Content: View>: View {
                     .font(.cb(size: 11, weight: .bold))
                     .tracking(0.4)
                     .foregroundStyle(CBColors.mutedStrong)
-                    .padding(.horizontal, 24)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, CBSpacing.page + CBSpacing.l)
             }
-            // Plain rounded container. We previously wrapped this in
-            // GlassSurface — `.glassEffect` on iOS 26 silently ate the
-            // tap-target registration on Buttons inside. Reverting to a
-            // straight RoundedRectangle keeps rows interactive. The visual
-            // delta is minor (no liquid-glass shimmer on settings cards),
-            // and the meeting list still uses GlassSurface where it works.
-            VStack(spacing: 0) { content }
-                .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(CBColors.card.opacity(0.55))
-                )
-                .overlay(
-                    // .allowsHitTesting(false) is critical — without it, the
-                    // overlay shape's bounding rect covers the whole rounded
-                    // card and absorbs every tap inside, making Buttons
-                    // visually present but completely non-interactive.
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(CBColors.fg.opacity(0.06), lineWidth: 0.5)
-                        .allowsHitTesting(false)
-                )
-                .padding(.horizontal, 16)
+            // A plain background preserves button hit testing on iOS 26.
+            VStack(spacing: 0) {
+                Group(subviews: content) { rows in
+                    ForEach(rows) { row in
+                        if row.id != rows.first?.id {
+                            Divider().padding(.leading, CBSpacing.l)
+                        }
+                        row
+                    }
+                }
+            }
+            .background(CBColors.card, in: .rect(cornerRadius: CBRadius.l))
+            .overlay {
+                RoundedRectangle(cornerRadius: CBRadius.l)
+                    .strokeBorder(CBColors.hair, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+            .padding(.horizontal, CBSpacing.page)
             if let footer {
                 Text(footer)
-                    .font(.cb(size: 11))
+                    .font(CBTypography.footnote)
                     .foregroundStyle(CBColors.muted)
-                    .lineSpacing(3)
-                    .padding(.horizontal, 24)
-                    .padding(.top, 4)
+                    .padding(.horizontal, CBSpacing.page + CBSpacing.l)
             }
         }
-        .padding(.bottom, 24)
+        .padding(.bottom, CBSpacing.xl)
     }
 }
 
@@ -153,84 +185,10 @@ struct SettingsCheckmark: View {
 /// Horizontal padding-only chevron trailing (glass-bar-style screens).
 struct SettingsChevron: View {
     var body: some View {
-        Image(systemName: "chevron.right")
-            .font(.cb(size: 12, weight: .semibold))
+        Image(systemName: "chevron.forward")
+            .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(CBColors.muted)
-    }
-}
-
-/// Toggle row — a plain `SettingsRow` with the trailing view fixed to a
-/// clearly-sized iOS switch. Bypasses the generic-trailing inference that
-/// caused toggles to vanish when nested inside `_VariadicRows`.
-struct SettingsToggleRow: View {
-    let systemImage: String?
-    let title: String
-    let detail: String?
-    @Binding var isOn: Bool
-
-    init(systemImage: String? = nil, title: String, detail: String? = nil, isOn: Binding<Bool>) {
-        self.systemImage = systemImage
-        self.title = title
-        self.detail = detail
-        self._isOn = isOn
-    }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            if let systemImage {
-                Image(systemName: systemImage)
-                    .font(.cb(size: 15))
-                    .foregroundStyle(CBColors.fgSoft)
-                    .frame(width: 30, height: 30)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(CBColors.fg.opacity(0.05))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(CBColors.hair, lineWidth: 0.5)
-                            )
-                    )
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.cb(size: 15, weight: .medium))
-                    .foregroundStyle(CBColors.fg)
-                if let detail {
-                    Text(detail)
-                        .font(.cb(size: 12))
-                        .foregroundStyle(CBColors.muted)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 8)
-            Toggle("", isOn: $isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(CBColors.accent)
-                .fixedSize()
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
-    }
-}
-
-/// Small settings screen header: back button + center title.
-struct SettingsTopBar: View {
-    let title: String
-    let onBack: () -> Void
-    var body: some View {
-        HStack {
-            GlassPillButton(systemImage: "chevron.left", action: onBack)
-                .accessibilityLabel("Back")
-            Spacer()
-            Text(title)
-                .font(.cb(size: 15, weight: .semibold))
-                .foregroundStyle(CBColors.fg)
-            Spacer()
-            Color.clear.frame(width: 38, height: 38)  // balance
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
+            .accessibilityHidden(true)
     }
 }
 

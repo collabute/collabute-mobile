@@ -17,10 +17,6 @@ public struct FlowScreen: View {
     /// A quick tap started it: keep listening until the next tap.
     @State private var locked = false
     @State private var copiedId: UUID?
-    @ScaledMetric(relativeTo: .title2) private var liveTextSize: CGFloat = 22
-    @ScaledMetric(relativeTo: .body) private var statusSize: CGFloat = 15
-    @ScaledMetric(relativeTo: .callout) private var rowTextSize: CGFloat = 14
-    @ScaledMetric(relativeTo: .caption) private var hintSize: CGFloat = 12
     @State private var confirmClear = false
     @State private var micStatus = AVAudioApplication.shared.recordPermission
     @State private var activitiesOn = ActivityAuthorizationInfo().areActivitiesEnabled
@@ -38,7 +34,7 @@ public struct FlowScreen: View {
             page {
                 header(phase)
                 hero
-                    .padding(.top, CBSpacing.xl)
+                    .padding(.top, CBSpacing.s)
                 panel
                     .padding(.top, CBSpacing.xl)
                 historySection
@@ -49,7 +45,7 @@ public struct FlowScreen: View {
             page {
                 header(phase)
                 hero
-                    .padding(.top, CBSpacing.xl)
+                    .padding(.top, CBSpacing.s)
                 panel
                     .padding(.top, CBSpacing.xl)
             }
@@ -63,7 +59,8 @@ public struct FlowScreen: View {
         .background(alignment: .top) {
             ZStack(alignment: .top) {
                 CBColors.bg
-                CBLandscape(phase: phase).frame(height: 460)
+                CBLandscape(phase: phase)
+                    .containerRelativeFrame(.vertical) { height, _ in min(400, height * 0.72) }
             }
             .ignoresSafeArea()
         }
@@ -96,7 +93,7 @@ public struct FlowScreen: View {
                 content()
             }
             .padding(.horizontal, CBSpacing.page)
-            .padding(.bottom, 120)
+            .padding(.bottom, CBSpacing.xl)
             .cbReadableWidth()
         }
         .scrollIndicators(.hidden)
@@ -113,16 +110,10 @@ public struct FlowScreen: View {
     // MARK: - Header
 
     private func header(_ phase: CBDayPhase) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Flow")
-                .font(CBTypography.largeTitle)
-                .tracking(-0.4)
-                .foregroundStyle(phase.ink)
-            Text("Talk. It's cleaned up and copied, ready to paste anywhere.")
-                .font(CBTypography.subhead)
-                .foregroundStyle(phase.inkMuted)
-        }
-        .padding(.top, CBSpacing.l)
+        BigHeader(
+            "Flow", subtitle: "Talk. It's cleaned up and copied, ready to paste anywhere.",
+            ink: phase.ink, inkMuted: phase.inkMuted
+        )
     }
 
     // MARK: - The orb
@@ -139,18 +130,18 @@ public struct FlowScreen: View {
 
             VStack(spacing: 4) {
                 Text(statusLine)
-                    .font(.cb(size: statusSize, weight: .semibold))
+                    .font(.cb(size: 15, weight: .semibold))
                     .foregroundStyle(statusColor)
                     .contentTransition(.opacity)
                 if flow.phase == .listening {
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
                         Text(elapsed)
-                            .font(.cbMono(size: hintSize))
+                            .font(.cbMono(size: 12))
                             .foregroundStyle(CBColors.muted)
                     }
                 } else {
                     Text(hint)
-                        .font(.cb(size: hintSize))
+                        .font(.cb(size: 12))
                         .foregroundStyle(CBColors.muted)
                 }
             }
@@ -232,7 +223,7 @@ public struct FlowScreen: View {
         switch flow.phase {
         case .starting, .listening, .finishing:
             Text(flow.liveText.isEmpty ? "Start talking…" : flow.liveText)
-                .font(.cbDisplay(size: liveTextSize, weight: .regular))
+                .font(.cbDisplay(size: 22, weight: .regular))
                 .foregroundStyle(flow.liveText.isEmpty ? CBColors.muted : CBColors.fg)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(CBSpacing.l)
@@ -265,7 +256,7 @@ public struct FlowScreen: View {
             .foregroundStyle(CBColors.success)
 
             Text(text)
-                .font(.cbDisplay(size: liveTextSize - 2, weight: .regular))
+                .font(.cbDisplay(size: 20, weight: .regular))
                 .foregroundStyle(CBColors.fg)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -299,7 +290,7 @@ public struct FlowScreen: View {
                 sectionLabel("Recent")
                 Spacer()
                 Button("Clear") { confirmClear = true }
-                    .font(.cb(size: hintSize, weight: .medium))
+                    .font(.cb(size: 12, weight: .medium))
                     .foregroundStyle(CBColors.muted)
                     .frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel("Clear recent dictations")
@@ -339,7 +330,7 @@ public struct FlowScreen: View {
             HStack(alignment: .top, spacing: CBSpacing.m) {
                 VStack(alignment: .leading, spacing: CBSpacing.xs) {
                     Text(entry.text)
-                        .font(.cb(size: rowTextSize))
+                        .font(.cb(size: 14))
                         .foregroundStyle(CBColors.fg)
                         .lineLimit(3)
                         .multilineTextAlignment(.leading)
@@ -460,6 +451,7 @@ public struct FlowScreen: View {
             .font(CBTypography.caption)
             .tracking(0.6)
             .foregroundStyle(CBColors.mutedStrong)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func refreshSetup() {

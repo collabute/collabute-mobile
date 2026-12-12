@@ -14,10 +14,10 @@ public struct ChatHomeScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    private static let starters = [
-        "What did we decide this week?",
-        "Prep me for my next meeting",
-        "Summarize my last meeting",
+    private static let starters: [(title: String, symbol: String)] = [
+        ("What did we decide this week?", "checklist"),
+        ("Prep me for my next meeting", "calendar"),
+        ("Summarize my last meeting", "text.alignleft"),
     ]
 
     public init(
@@ -41,19 +41,33 @@ public struct ChatHomeScreen: View {
         let onField = conversation.messages.isEmpty && !conversation.isLoadingHistory
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                header(phase: phase, onField: onField)
                 if onField {
-                    // Nothing said yet: Today and the starters sit just above the
-                    // message box, not in the middle of the page.
-                    VStack(alignment: .leading, spacing: 0) {
-                        Spacer(minLength: 0)
-                        starters
+                    // Keep suggestions by the composer. When the keyboard, Today
+                    // or larger text fills the space, the entire page can scroll.
+                    GeometryReader { viewport in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 0) {
+                                BigHeader(
+                                    Self.greeting(phase),
+                                    subtitle: "Ask across every meeting and connected tool.",
+                                    ink: phase.ink, inkMuted: phase.inkMuted
+                                ) {
+                                    HStack(spacing: CBSpacing.s) { actions }
+                                        .environment(\.colorScheme, phase == .night ? .dark : .light)
+                                }
+                                Spacer(minLength: CBSpacing.s)
+                                starters
+                            }
+                            .padding(.horizontal, CBSpacing.page)
+                            .padding(.bottom, CBSpacing.m)
+                            .frame(minHeight: viewport.size.height)
+                            .cbReadableWidth()
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .scrollDismissesKeyboard(.interactively)
                     }
-                    .padding(.horizontal, CBSpacing.page)
-                    .padding(.bottom, CBSpacing.m)
-                    .frame(maxWidth: CBLayout.readableWidth, maxHeight: .infinity, alignment: .bottomLeading)
-                    .frame(maxWidth: .infinity)
                 } else {
+                    conversationHeader
                     ChatThreadView(conversation: conversation, onConnect: onConnect)
                 }
             }
@@ -68,7 +82,9 @@ public struct ChatHomeScreen: View {
             ZStack(alignment: .top) {
                 CBColors.bg
                 if onField {
-                    CBLandscape(phase: phase).frame(height: 520).transition(.opacity)
+                    CBLandscape(phase: phase)
+                        .containerRelativeFrame(.vertical) { height, _ in min(520, height * 0.72) }
+                        .transition(.opacity)
                 }
             }
             .ignoresSafeArea()
@@ -94,37 +110,30 @@ public struct ChatHomeScreen: View {
         }
     }
 
-    private func header(phase: CBDayPhase, onField: Bool) -> some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(onField ? Self.greeting(phase) : (conversation.currentTitle ?? "Collabute"))
-                    .font(onField ? CBTypography.largeTitle : .cbDisplay(size: 22, weight: .medium))
-                    .tracking(-0.4)
-                    .foregroundStyle(onField ? phase.ink : CBColors.fg)
-                    .lineLimit(onField ? 2 : 1)
-                    .minimumScaleFactor(0.7)
-                    .accessibilityAddTraits(.isHeader)
-                if onField {
-                    Text("Ask across every meeting and connected tool.")
-                        .font(CBTypography.subhead)
-                        .foregroundStyle(phase.inkMuted)
-                }
-            }
-            Spacer()
-            HStack(spacing: CBSpacing.s) {
-                if let onInboxTap {
-                    GlassPillButton(systemImage: "bell", badge: inboxBadge, label: "Activity", action: onInboxTap)
-                }
-                GlassPillButton(systemImage: "clock.arrow.circlepath", label: "Conversations") { showHistory = true }
-                if !conversation.messages.isEmpty {
-                    GlassPillButton(systemImage: "square.and.pencil", label: "New chat") { conversation.newChat() }
-                }
-            }
+    private var conversationHeader: some View {
+        HStack(spacing: CBSpacing.s) {
+            Text(conversation.currentTitle ?? "Collabute")
+                .font(.cbDisplay(size: 22, weight: .medium))
+                .foregroundStyle(CBColors.fg)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+            actions
         }
         .padding(.horizontal, CBSpacing.page)
-        .padding(.top, onField ? CBSpacing.l : CBSpacing.s)
-        .padding(.bottom, CBSpacing.s)
+        .padding(.vertical, CBSpacing.s)
         .cbReadableWidth()
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if let onInboxTap {
+            GlassPillButton(systemImage: "bell", badge: inboxBadge, label: "Activity", action: onInboxTap)
+        }
+        GlassPillButton(systemImage: "clock.arrow.circlepath", label: "Conversations") { showHistory = true }
+        if !conversation.messages.isEmpty {
+            GlassPillButton(systemImage: "square.and.pencil", label: "New chat") { conversation.newChat() }
+        }
     }
 
     private var starters: some View {
@@ -132,23 +141,29 @@ public struct ChatHomeScreen: View {
             if let today {
                 today.padding(.bottom, CBSpacing.m)
             }
-            ForEach(Self.starters, id: \.self) { starter in
-                Button { conversation.send(starter) } label: {
-                    Text(starter)
-                        .font(.cb(size: 14, weight: .medium))
-                        .foregroundStyle(CBColors.fg)
-                        .multilineTextAlignment(.leading)
-                        .padding(.horizontal, CBSpacing.l)
-                        .padding(.vertical, CBSpacing.m)
-                        .frame(minHeight: 44)
-                        .background {
-                            if reduceTransparency {
-                                RoundedRectangle(cornerRadius: CBRadius.m, style: .continuous).fill(CBColors.cardElev)
-                            }
-                        }
-                        .glassEffect(reduceTransparency ? .identity : .regular.interactive(), in: .rect(cornerRadius: CBRadius.m))
+            ForEach(Self.starters, id: \.title) { starter in
+                Button { conversation.send(starter.title) } label: {
+                    HStack(spacing: CBSpacing.m) {
+                        Image(systemName: starter.symbol)
+                            .foregroundStyle(CBColors.accent)
+                            .frame(width: 20)
+                            .accessibilityHidden(true)
+                        Text(starter.title)
+                            .foregroundStyle(CBColors.fg)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .font(.cb(size: 14, weight: .medium))
+                    .padding(.horizontal, CBSpacing.l)
+                    .padding(.vertical, CBSpacing.m)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(CBColors.card.opacity(reduceTransparency ? 1 : 0.92), in: .rect(cornerRadius: CBRadius.m))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: CBRadius.m)
+                            .strokeBorder(CBColors.hairStrong, lineWidth: 0.5)
+                    }
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.cbPress(scale: 0.985, pressedOpacity: 0.85))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -310,7 +325,7 @@ struct ChatNoticeBanner: View {
                 Spacer(minLength: 0)
                 Button { conversation.notice = nil } label: {
                     Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
-                        .frame(width: 32, height: 32).contentShape(Rectangle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(CBColors.muted)
@@ -319,8 +334,8 @@ struct ChatNoticeBanner: View {
             .padding(.leading, CBSpacing.m)
             .padding(.vertical, CBSpacing.xs)
             .background(CBColors.cardElev, in: RoundedRectangle(cornerRadius: CBRadius.s, style: .continuous))
-            .padding(.horizontal, CBSpacing.m)
-            .padding(.bottom, CBSpacing.xs)
+            .padding(.horizontal, CBSpacing.page)
+            .padding(.bottom, CBSpacing.s)
             .onAppear { AccessibilityNotification.Announcement(notice).post() }
             .task(id: notice) {
                 try? await Task.sleep(for: .seconds(6))

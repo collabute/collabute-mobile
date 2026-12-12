@@ -9,7 +9,6 @@ import SwiftUI
 struct ConnectorsScreen: View {
     let teamAPI: TeamAPI
     let cacheOwner: String?
-    @Environment(\.dismiss) private var dismiss
 
     @State private var snapshot: ConnectorsSnapshot
     @State private var hasLoaded: Bool
@@ -31,35 +30,29 @@ struct ConnectorsScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            SettingsTopBar(title: "Connectors") { dismiss() }
-            ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    pageHeader("Connectors", subtitle: "The apps Collabute reads from and works in for you.")
-                    if let notice { SettingsNoticeBanner(notice: notice) }
-                    if loading && !hasLoaded { checkingLine }
+        ScrollViewReader { proxy in
+            SettingsPage(title: "Connectors", subtitle: "The apps Collabute reads from and works in for you.") {
+                if let notice { SettingsNoticeBanner(notice: notice) }
+                if loading && !hasLoaded { checkingLine }
 
-                    section("Calendars", [.google, .outlook, .icloud, .caldav].filter { $0 != .outlook || snapshot[$0].connected })
-                    section(
-                        "Scheduling",
-                        [.calendly, .calcom].filter { snapshot[$0].connected || snapshot[$0].available },
-                        footer: "Adds booking details — invitee answers, event type — to your meetings. Works with or without a connected calendar."
-                    )
-                    if !snapshot.mcp.isEmpty {
-                        SettingsGroup(label: "Flow connectors", footer: "Apps Flow can work in for you. Each connection is personal to you.") {
-                            ForEach(snapshot.mcp) { mcpRow($0) }
-                        }
-                        .padding(.bottom, CBSpacing.l)
+                section("Calendars", [.google, .outlook, .icloud, .caldav].filter { $0 != .outlook || snapshot[$0].connected })
+                section(
+                    "Scheduling",
+                    [.calendly, .calcom].filter { snapshot[$0].connected || snapshot[$0].available },
+                    footer: "Adds booking details — invitee answers, event type — to your meetings. Works with or without a connected calendar."
+                )
+                if !snapshot.mcp.isEmpty {
+                    SettingsGroup(label: "Flow connectors", footer: "Apps Flow can work in for you. Each connection is personal to you.") {
+                        ForEach(snapshot.mcp) { mcpRow($0) }
                     }
-                    section("Infrastructure", [.vercel, .github])
-                    section("Communication", [.slack])
-                    section("Analytics", [.posthog])
-                    section("Docs & Knowledge", [.notion])
-
-                    Color.clear.frame(height: 120).id("end")
                 }
-                .cbReadableWidth(CBLayout.formWidth)
+                section("Infrastructure", [.vercel, .github])
+                section("Communication", [.slack])
+                section("Analytics", [.posthog])
+                section("Docs & Knowledge", [.notion])
+                #if DEBUG
+                Color.clear.frame(height: 1).id("end")
+                #endif
             }
             .refreshable { await load() }
             #if DEBUG
@@ -70,10 +63,7 @@ struct ConnectorsScreen: View {
                 proxy.scrollTo("end", anchor: .bottom)
             }
             #endif
-            }
         }
-        .background(CBColors.bg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
         .task { await load() }
         #if DEBUG
         // CB_DEV_CALDAV=1 opens the CalDAV sheet.
@@ -120,7 +110,6 @@ struct ConnectorsScreen: View {
                     }
                 }
             }
-            .padding(.bottom, CBSpacing.l)
         }
     }
 
